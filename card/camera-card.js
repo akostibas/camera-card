@@ -761,7 +761,11 @@ function mount(host, config) {
   }
   bflag.addEventListener('click', async () => {
     const c = S.view.clip;
-    if (!c || F.has(c.key)) return;
+    if (!c) return;
+    if (F.has(c.key)) { // flagged already: tapping again reopens the note box, not a second flag
+      if (F.get(c.key)) { noteFor = c.key; fnin.value = ''; fnote.hidden = false; fnin.focus(); }
+      return;
+    }
     F.set(c.key, null); drawFlag(c);
     try {
       const r = await host.hass.callApi('POST', 'reolink/report', { ch: c.cam, start: c.start, end: c.end, said: c.said, at: vid.currentTime || S.view.t || 0 });
