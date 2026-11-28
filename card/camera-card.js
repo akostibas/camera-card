@@ -141,7 +141,7 @@ const HTML = `
       <div id="video">
         <span id="vcam"></span>
         <button id="bflag" aria-label="This description is wrong" hidden></button>
-        <form id="fnote" hidden><input id="fnin" maxlength="500" placeholder="What was wrong? (optional)" enterkeyhint="send" aria-label="What was wrong"><button type="submit">Add</button><button type="button" id="fnx" aria-label="Done"></button></form>
+        <form id="fnote" hidden><input id="fnin" maxlength="500" placeholder="What was wrong? (optional)" enterkeyhint="send" aria-label="What was wrong"><button type="submit">Add</button><button type="button" id="fnx" aria-label="Remove the flag"></button></form>
         <video id="vid" playsinline muted hidden></video>
         <img id="liveimg" alt="" hidden>
         <div id="live"></div>
@@ -762,10 +762,7 @@ function mount(host, config) {
   bflag.addEventListener('click', async () => {
     const c = S.view.clip;
     if (!c) return;
-    if (F.has(c.key)) { // flagged already: tapping again reopens the note box, not a second flag
-      if (F.get(c.key)) { noteFor = c.key; fnin.value = ''; fnote.hidden = false; fnin.focus(); }
-      return;
-    }
+    if (F.has(c.key)) return F.get(c.key) && unflag(c.key); // null: the flag is still being saved
     F.set(c.key, null); drawFlag(c);
     try {
       const r = await host.hass.callApi('POST', 'reolink/report', { ch: c.cam, start: c.start, end: c.end, said: c.said, at: vid.currentTime || S.view.t || 0 });
@@ -782,7 +779,13 @@ function mount(host, config) {
     if (!note || !ref) return;
     try { await host.hass.callApi('POST', 'reolink/report', { ref, note }); toast('Note added'); } catch (err) { toast(`Couldn't add the note (${errText(err)})`); }
   });
-  $('#fnx').addEventListener('click', () => { fnote.hidden = true; noteFor = null; });
+  async function unflag(key) {
+    const ref = F.get(key);
+    F.delete(key); fnote.hidden = true; noteFor = null; draw();
+    try { await host.hass.callApi('POST', 'reolink/report', { ref, undo: true }); toast('Flag removed'); }
+    catch (e) { F.set(key, ref); draw(); toast(`Couldn't remove the flag (${errText(e)})`); }
+  }
+  $('#fnx').addEventListener('click', () => noteFor && F.get(noteFor) && unflag(noteFor));
 
   // ---- auto-tune (#3): admins only; the integration refuses everyone else too
   const tuneEl = $('#tune'), tlist = $('#tlist'), btune = $('#btune');

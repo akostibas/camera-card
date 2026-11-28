@@ -1,7 +1,7 @@
 """Reports of a wrong description, flagged from the card (#22), kept for the next tuning session.
 
 Not part of upstream HA: added by camera-card. One JSON line per flag in /config/reolink_reports.jsonl;
-a note added after the flag is a later line carrying the flag's ref. bin/testdata reports reads them.
+a note added after the flag, or taking the flag back, is a later line carrying the flag's ref. bin/testdata reports reads them.
 """
 import json
 import threading
@@ -29,6 +29,8 @@ def merged(lines) -> list[dict]:
             d = json.loads(line)
             if "ch" in d:
                 flags[d["ref"]] = {**d, "notes": [d["note"]] if d.get("note") else []}
+            elif d.get("undo"):
+                flags.pop(d.get("ref"), None)
             elif d.get("ref") in flags and d.get("note"):
                 flags[d["ref"]]["notes"].append(d["note"])
         except (ValueError, KeyError, TypeError):
@@ -51,7 +53,7 @@ def async_setup_reports(hass) -> None:
     iso = lambda s: dt_util.as_local(dt.datetime.fromtimestamp(s, dt.UTC)).isoformat(timespec="seconds")  # noqa: E731
 
     class ReportView(HomeAssistantView):
-        """POST {ch, start, end, said, at[, note]} (times in epoch ms, at in seconds) -> {ref}; or {ref, note}. Admins only."""
+        """POST {ch, start, end, said, at[, note]} (times in epoch ms, at in seconds) -> {ref}; {ref, note}; {ref, undo}. Admins only."""
 
         requires_auth = True
         url = "/api/reolink/report"
@@ -65,7 +67,7 @@ def async_setup_reports(hass) -> None:
                 b = await request.json()
                 note = str(b.get("note") or "").strip()[:NOTE_MAX]
                 if "ref" in b:
-                    row = {"ref": str(b["ref"]), "note": note}
+                    row = {"ref": str(b["ref"])} | ({"undo": True} if b.get("undo") else {"note": note})
                 else:
                     ch = int(b["ch"])
                     said = [str(s) for s in b["said"]]
@@ -94,6 +96,8 @@ if __name__ == "__main__":  # python3 reports.py
         add(p, {"ref": "b", "ch": 0, "start": "S2", "said": ["A car."], "note": "no car"})
         add(p, {"ref": "a", "note": "no dog, it was a cart"})
         add(p, {"ref": "zzz", "note": "for a flag that isn't there"})
+        add(p, {"ref": "c", "ch": 3, "start": "S3", "said": ["Oops."], "note": ""})
+        add(p, {"ref": "c", "undo": True})
         with p.open("a") as f:
             f.write('{"ref": "a", "no')  # torn line
         m = merged(p.read_text().splitlines())
