@@ -140,8 +140,8 @@ const HTML = `
     <div id="single" hidden>
       <div id="video">
         <span id="vcam"></span>
-        <button id="bflag" aria-label="This description is wrong" hidden></button>
-        <form id="fnote" hidden><input id="fnin" maxlength="500" placeholder="What was wrong? (optional)" enterkeyhint="send" aria-label="What was wrong"><button type="submit">Add</button><button type="button" id="fnx" aria-label="Remove the flag"></button></form>
+        <button id="bflag" aria-label="Something is wrong with this clip" hidden></button>
+        <form id="fnote" hidden><input id="fnin" maxlength="500" placeholder="What's wrong with this clip? (optional)" enterkeyhint="send" aria-label="What's wrong with this clip"><button type="submit">Add</button><button type="button" id="fnx" aria-label="Remove the flag"></button></form>
         <video id="vid" playsinline muted hidden></video>
         <img id="liveimg" alt="" hidden>
         <div id="live"></div>
@@ -748,13 +748,13 @@ function mount(host, config) {
   let toastT;
   function toast(s) { const t = $('#toast'); t.textContent = s; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2400); }
 
-  // ---- flag a wrong description (#22): admins only, like auto-tune; the integration refuses others too
+  // ---- flag a clip that's wrong in any way (#22): admins only, like auto-tune; the integration refuses others too
   const bflag = $('#bflag'), fnote = $('#fnote'), fnin = $('#fnin');
   const F = new Map(); // clip key -> report ref, this session only: a repeat after a reload is merged by key later
   let noteFor = null; // the clip key the open note box belongs to
   bflag.innerHTML = svg('down'); $('#fnx').innerHTML = svg('x');
   function drawFlag(c) {
-    const on = !!(c && c.said.length && host.hass.user?.is_admin);
+    const on = !!(c && host.hass.user?.is_admin);
     bflag.hidden = !on; $('#vcam').classList.toggle('fl', on);
     if (on) bflag.setAttribute('aria-pressed', F.has(c.key));
     if (!on || noteFor !== c.key) { fnote.hidden = true; noteFor = null; }
@@ -765,7 +765,7 @@ function mount(host, config) {
     if (F.has(c.key)) return F.get(c.key) && unflag(c.key); // null: the flag is still being saved
     F.set(c.key, null); drawFlag(c);
     try {
-      const r = await host.hass.callApi('POST', 'reolink/report', { ch: c.cam, start: c.start, end: c.end, said: c.said, at: vid.currentTime || S.view.t || 0 });
+      const r = await host.hass.callApi('POST', 'reolink/report', { ch: c.cam, start: c.start, end: c.end, shown: label(c), said: c.said, tags: c.tags, at: vid.currentTime || S.view.t || 0 });
       F.set(c.key, r.ref);
       if (S.view.clip?.key === c.key) { noteFor = c.key; fnin.value = ''; fnote.hidden = false; }
       toast('Flagged for tuning');

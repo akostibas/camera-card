@@ -1,4 +1,4 @@
-"""Reports of a wrong description, flagged from the card (#22), kept for the next tuning session.
+"""Clips flagged on the card as wrong in some way (#22), kept for the next tuning session.
 
 Not part of upstream HA: added by camera-card. One JSON line per flag in /config/reolink_reports.jsonl;
 a note added after the flag, or taking the flag back, is a later line carrying the flag's ref. bin/testdata reports reads them.
@@ -53,7 +53,7 @@ def async_setup_reports(hass) -> None:
     iso = lambda s: dt_util.as_local(dt.datetime.fromtimestamp(s, dt.UTC)).isoformat(timespec="seconds")  # noqa: E731
 
     class ReportView(HomeAssistantView):
-        """POST {ch, start, end, said, at[, note]} (times in epoch ms, at in seconds) -> {ref}; {ref, note}; {ref, undo}. Admins only."""
+        """POST {ch, start, end, shown, said, tags, at[, note]} (times in epoch ms, at in seconds) -> {ref}; {ref, note}; {ref, undo}. Admins only."""
 
         requires_auth = True
         url = "/api/reolink/report"
@@ -70,15 +70,13 @@ def async_setup_reports(hass) -> None:
                     row = {"ref": str(b["ref"])} | ({"undo": True} if b.get("undo") else {"note": note})
                 else:
                     ch = int(b["ch"])
-                    said = [str(s) for s in b["said"]]
-                    if not said:
-                        raise ValueError("nothing was said")
                     entries = hass.config_entries.async_loaded_entries(DOMAIN)
                     name = get_host(hass, entries[0].entry_id).api.camera_name(ch) if entries else str(ch)
                     row = {"ref": uuid.uuid4().hex[:12], "on": dt_util.now().isoformat(timespec="seconds"),
                            "by": user.name, "ch": ch, "camera": name,
                            "start": iso(float(b["start"]) / 1000), "end": iso(float(b["end"]) / 1000),
-                           "at": round(float(b["at"]), 1), "said": said, "note": note}
+                           "at": round(float(b["at"]), 1), "shown": str(b["shown"]),
+                           "said": [str(s) for s in b.get("said", [])], "tags": [str(t) for t in b.get("tags", [])], "note": note}
             except (ValueError, KeyError, TypeError, AttributeError) as err:
                 return web.Response(status=400, text=f"bad request: {err}")
             await hass.async_add_executor_job(add, path, row)
