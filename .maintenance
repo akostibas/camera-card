@@ -6,4 +6,4 @@ reolink-integration | 30d | 2026-11-21 | compare the Home Assistant version in u
 # One-off (camera-card#3, started 2026-11-27): review the first Auto-Tune run, then delete this line.
 autotune-review | 2d | 2026-11-27 | GET /api/reolink/tuning (the card's Auto-tune view) and home-assistant.log "Tuning ch": where each camera settled, false alarms per camera, the day's Gemini count in camera_alerts.yaml.count; use them to pick monthly budgets for #19 and add the findings there
 # Clips flagged as wrong on the card (camera-card#22) roll off the NVR after about a month.
-clip-reports | 14d | 2026-11-28 | bin/testdata reports; file each open one (save_keyframes, bin/testdata import) and label what was wrong before the NVR overwrites it
+clip-reports | 14d | 2026-11-28 | bin/testdata reports; for each flag, find out what went wrong (file the clip into the library and label it, or file a bug), then bin/testdata reviewed REF -m "what was done"; do it before the NVR overwrites the clip (~30 days)

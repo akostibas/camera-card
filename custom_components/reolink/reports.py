@@ -42,7 +42,6 @@ def async_setup_reports(hass) -> None:
     import datetime as dt
 
     from aiohttp import web
-
     from homeassistant.components.http import HomeAssistantView
     from homeassistant.util import dt as dt_util
 
@@ -50,7 +49,7 @@ def async_setup_reports(hass) -> None:
     from .util import get_host
 
     path = Path(hass.config.path(FILE))
-    iso = lambda s: dt_util.as_local(dt.datetime.fromtimestamp(s, dt.UTC)).isoformat(timespec="seconds")  # noqa: E731
+    iso = lambda s: dt_util.as_local(dt.datetime.fromtimestamp(s, dt.UTC)).isoformat(timespec="seconds")
 
     class ReportView(HomeAssistantView):
         """POST {ch, start, end, shown, said, tags, at[, note]} (times in epoch ms, at in seconds) -> {ref}; {ref, note}; {ref, undo}. Admins only."""
