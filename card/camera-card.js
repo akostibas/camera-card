@@ -62,7 +62,7 @@ svg.f{fill:currentColor;stroke:none}
 .pill.red{background:var(--red);color:#fff}
 .r2{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--mut);font-variant-numeric:tabular-nums}
 .r2 span{min-width:44px}.r2 span:last-child{text-align:right}
-#seek{flex:1;height:24px;accent-color:var(--txt);margin:0}
+#seek{flex:1;height:24px;margin:0;-webkit-appearance:none;appearance:none;background:transparent;--v:0%;--got:100%}#seek::-webkit-slider-runnable-track{height:4px;border-radius:2px;background:linear-gradient(to right,var(--txt) var(--v),var(--mut) var(--v) var(--got),var(--cell2) var(--got))}#seek::-moz-range-track{height:4px;border-radius:2px;background:linear-gradient(to right,var(--txt) var(--v),var(--mut) var(--v) var(--got),var(--cell2) var(--got))}#seek::-webkit-slider-thumb{-webkit-appearance:none;width:16px;height:16px;border:0;border-radius:50%;background:var(--txt);margin-top:-6px}#seek::-moz-range-thumb{width:16px;height:16px;border:0;border-radius:50%;background:var(--txt)}#seek:disabled{opacity:.4}
 .r3{display:flex;align-items:center;gap:2px}.r3 .sp{flex:1}
 .r3 button:not(.pill){flex:0 1 46px;min-width:34px;height:36px;display:grid;place-items:center;border-radius:20px;font-size:13px;font-weight:600}
 .r3 button:active,.pill:active,.row:active{background:var(--cell2)}
@@ -535,6 +535,7 @@ function mount(host, config) {
   async function playClip(c) {
     if (!c) return;
     const my = ++S.playSeq;
+    parked = false; clearTimeout(kick);
     S.view = { mode: 'clip', clip: c, t: 0, status: 'Loading…' };
     unload();
     draw(); markPlaying(true);
@@ -573,15 +574,32 @@ function mount(host, config) {
     if (c) playClip(c);
   }
   const skipBy = () => len(S.view.clip) > 600 ? 300 : 10;
-  // A long event is still downloading from the NVR (~1 min per hour of video): only what's
-  // arrived can be seeked to.
+  // A long event is still downloading from the NVR (~1 min per hour of video): only what's arrived can be
+  // seeked to. Waiting at its end can wedge iPhone's player, so seeking back in restarts it (#23).
+  let parked = false, warned = false, kick;
   function seek(t) {
     const r = vid.seekable, max = r.length ? r.end(r.length - 1) : 0;
-    if (t > max + 1) toast(`Still loading: ${clock(max)} of ${clock(len(S.view.clip))} so far`);
-    vid.currentTime = Math.min(Math.max(0, t), max);
+    t = Math.max(0, t);
+    if (t > max + 1) {
+      if (!warned) toast(`Still loading: ${clock(max)} of ${clock(len(S.view.clip))} so far`);
+      warned = S.seeking; parked = true; // one message per drag
+    } else if (parked) { parked = false; restart(t); return draw(); }
+    vid.currentTime = Math.min(t, max);
     draw();
   }
+  function restart(t) {
+    const my = S.playSeq;
+    vid.currentTime = t; vid.play().catch(() => {});
+    clearTimeout(kick);
+    kick = setTimeout(() => { if (my === S.playSeq && !parked && vid.readyState < 3) reload(vid.currentTime); }, 2000);
+  }
+  function reload(t) { // the player still hasn't moved: load the clip again, from there
+    if (hls) { hls.stopLoad(); hls.startLoad(t); vid.currentTime = t; }
+    else { vid.addEventListener('loadedmetadata', () => { vid.currentTime = t; }, { once: true }); vid.src = vid.src; }
+    vid.play().catch(() => {});
+  }
 
+  for (const ev of ['progress', 'durationchange']) vid.addEventListener(ev, () => { if (S.view.mode === 'clip') draw(); });
   vid.addEventListener('timeupdate', () => { if (S.view.mode === 'clip') { S.view.t = vid.currentTime; draw(); } });
   for (const ev of ['playing', 'pause', 'ended', 'waiting']) vid.addEventListener(ev, () => { if (S.view.mode === 'clip') { S.view.status = ev === 'waiting' ? 'Loading…' : ''; draw(); } });
   vid.addEventListener('error', () => { if (S.view.mode === 'clip' && vid.getAttribute('src')) { S.view.status = "Couldn't play this recording"; draw(); } });
@@ -593,7 +611,7 @@ function mount(host, config) {
   $('#blive').onclick = () => { if (S.view.mode === 'clip') goLive(S.view.clip.cam); };
   $('#bspeed').onclick = () => { S.speed = { 1: 2, 2: 4, 4: 1 }[S.speed]; vid.playbackRate = S.speed; draw(); };
   seekEl.addEventListener('input', () => { S.seeking = true; seek(+seekEl.value); });
-  seekEl.addEventListener('change', () => { S.seeking = false; });
+  seekEl.addEventListener('change', () => { S.seeking = false; warned = false; });
   // taps on the flag and its note box aren't taps on the video
   $('#video').addEventListener('click', (e) => {
     if (e.target.closest('#bflag, #fnote')) return;
@@ -668,6 +686,9 @@ function mount(host, config) {
     const L = isClip ? len(c) : 1;
     seekEl.disabled = !isClip; seekEl.max = L;
     if (!S.seeking) seekEl.value = isClip ? v.t : 1;
+    const r = vid.seekable, got = isClip && r.length ? r.end(r.length - 1) : isClip ? 0 : L; // shaded: what has arrived
+    seekEl.style.setProperty('--v', `${100 * seekEl.value / L}%`);
+    seekEl.style.setProperty('--got', `${Math.min(100, 100 * got / L)}%`);
     setText($('#tel'), isClip ? clock(v.t) : '');
     setText($('#ttot'), isClip ? clock(L) : 'Live');
     const playing = isClip && !vid.paused;
