@@ -173,7 +173,7 @@ def cmd_reports(_):
             by_clip[key]["notes"] += r["notes"]
         else:
             by_clip[key] = r
-    open_ = [r for r in by_clip.values() if not is_filed(r)]
+    open_ = sorted((r for r in by_clip.values() if not is_filed(r)), key=lambda r: datetime.fromisoformat(r["start"]))
     print(f"{len(open_)} open of {len(by_clip)} flagged (oldest first; the NVR keeps recordings about {KEEP_DAYS} days)")
     for r in open_:
         age = (datetime.now().astimezone() - datetime.fromisoformat(r["start"])).days
