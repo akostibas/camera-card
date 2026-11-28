@@ -9,6 +9,10 @@
   bin/testdata note PATH --by WHO --for ISSUE < FIELDS.yaml      add a note to a picture or a recording
   bin/testdata todo RECORDING --for ISSUE                        what in a recording still lacks a note for ISSUE
   bin/testdata list                                              recordings filed, and the space they use
+  bin/testdata reports                                           clips flagged as wrong on the card, not yet reviewed
+  bin/testdata reviewed REF -m WHAT                              take a flag off that list, saying what was done about it
+
+Which flags were reviewed is kept in testdata/reviewed.yaml: the host's file is Home Assistant's to write.
 
 The library is testdata/ in the main checkout (gitignored: this repo is public and the pictures show
 the house). One folder per recording, testdata/CAMERA/START/, holding:
@@ -24,13 +28,14 @@ than the recording (so every keyframe comes back, with `times` and `seen`), plus
 it was called with. The host to copy from is HA_SSH in .dev-push.env. The library stops at 250 MB.
 """
 import argparse
+import importlib.util
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import yaml
@@ -40,6 +45,8 @@ MAIN = Path(subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git
                            capture_output=True, text=True, check=True, cwd=Path(__file__).parent).stdout.strip()).parent
 LIB = MAIN / "testdata"
 HOST_CACHE = "/opt/homeassistant/cache"  # the container's /cache
+HOST_CONFIG = "/opt/homeassistant/config"
+KEEP_DAYS = 30  # about how long the NVR keeps a recording
 
 
 def die(msg):
@@ -139,6 +146,63 @@ def cmd_todo(a):
     print(f"{len(left)} still need a note for {getattr(a, 'for')}: {' '.join(left)}" if left else "all noted")
 
 
+def ssh_read(path):
+    host = env("HA_SSH")
+    r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ControlMaster=auto",
+                        "-o", "ControlPath=~/.ssh/cm-%C", "-o", "ControlPersist=2h", host,
+                        f"cat {path} 2>/dev/null || true"], capture_output=True, text=True, check=False)
+    if r.returncode:
+        die(f"reading {host}:{path} failed: {r.stderr.strip()}")
+    return r.stdout
+
+
+REVIEWED = LIB / "reviewed.yaml"
+
+
+def flagged_clips():
+    """Each flagged clip once, oldest first: a clip flagged twice is one report, under each of its refs."""
+    spec = importlib.util.spec_from_file_location("reports", Path(__file__).parent.parent / "custom_components/reolink/reports.py")
+    reports = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(reports)
+    by_clip = {}
+    for r in reports.merged(ssh_read(f"{HOST_CONFIG}/{reports.FILE}").splitlines()):
+        key = (r["ch"], r["start"])
+        if key in by_clip:
+            by_clip[key]["notes"] += r["notes"]
+            by_clip[key]["refs"].append(r["ref"])
+        else:
+            by_clip[key] = {**r, "refs": [r["ref"]]}
+    return sorted(by_clip.values(), key=lambda r: datetime.fromisoformat(r["start"]))
+
+
+def cmd_reports(_):
+    done = {d["ref"] for d in load(REVIEWED).get("reviewed", [])}
+    clips = flagged_clips()
+    open_ = [r for r in clips if not done & set(r["refs"])]
+    print(f"{len(open_)} to review of {len(clips)} flagged (oldest first; the NVR keeps recordings about {KEEP_DAYS} days)")
+    for r in open_:
+        age = (datetime.now().astimezone() - datetime.fromisoformat(r["start"])).days
+        at = int(r["at"])
+        print(f"\n  {r['ref']}  {r['camera']} (ch {r['ch']})  {r['start']} to {r['end'][11:19]}  paused at {at // 60}:{at % 60:02d}"
+              f"  {age} days ago{'  LIKELY GONE' if age >= KEEP_DAYS else ''}  by {r['by']}")
+        print(f"    showed: {r.get('shown') or ' '.join(r['said'])}")  # COMPAT: rc2 flags lack shown; remove after 2026-12-28
+        for n in r["notes"]:
+            print(f"    note: {n}")
+    if open_:
+        print("\nFor each: work out what went wrong (a wrong sentence or tag: save_keyframes over its start and end,\n"
+              "`bin/testdata import`, then label it; a bug: `work new`), then `bin/testdata reviewed REF -m WHAT`.")
+
+
+def cmd_reviewed(a):
+    if not any(a.ref in r["refs"] for r in flagged_clips()):
+        die(f"no flag {a.ref} on the host; `bin/testdata reports` lists them")
+    LIB.mkdir(exist_ok=True)
+    d = load(REVIEWED)
+    d.setdefault("reviewed", []).append({"ref": a.ref, "on": date.today().isoformat(), "what": a.m})
+    dump(REVIEWED, d)
+    print(f"{a.ref}: reviewed ({a.m})")
+
+
 def cmd_list(_):
     for clip in sorted(LIB.glob("*/*/clip.yaml")):
         d = load(clip)
@@ -166,5 +230,10 @@ s.add_argument("recording")
 s.add_argument("--for", required=True)
 s.set_defaults(fn=cmd_todo)
 sub.add_parser("list").set_defaults(fn=cmd_list)
+sub.add_parser("reports").set_defaults(fn=cmd_reports)
+s = sub.add_parser("reviewed")
+s.add_argument("ref")
+s.add_argument("-m", required=True, help="what was done about it")
+s.set_defaults(fn=cmd_reviewed)
 a = p.parse_args()
 a.fn(a)
