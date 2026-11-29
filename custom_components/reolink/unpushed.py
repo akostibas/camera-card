@@ -13,7 +13,7 @@ SETTINGS_FILE = "camera_alerts.yaml"
 DESCRIBER = "/config/camera-alerts/describe.py"
 TRIGGERS = {"person": "Person", "vehicle": "Vehicle", "pet": "Animal", "visitor": "Visitor", "motion": "Motion"}
 WRITE = 5  # seconds for the NVR to finish writing a recording
-IN_FLIGHT = 4  # detections waiting on footage at once, all cameras
+IN_FLIGHT = 4  # footage fetches at once, all cameras
 
 
 def covers(level: str, trigger: str) -> bool:
@@ -113,11 +113,9 @@ def async_setup_unpushed(hass) -> None:
         if at.timestamp() - last.get((name, trigger), 0) < clip:
             return
         last[(name, trigger)] = at.timestamp()
-        if slots.locked():
-            log.debug("Unpushed %s %s: too many waiting, skipped", name, trigger)
-            return
+        # waiting holds no slot: detections the NVR never records (doorbell cars) mustn't crowd out people
+        await asyncio.sleep(clip + WRITE)
         async with slots:
-            await asyncio.sleep(clip + WRITE)
             try:
                 # no lead-in: the NVR refuses a range that starts before the recording does
                 frames = await _call("save_keyframes", {
