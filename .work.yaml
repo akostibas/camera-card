@@ -3,6 +3,8 @@ board:
   planned_cap: 5
   in_progress_cap: 3
   open_issue_warning: 100
+  initiative_planned_cap: 1
+  initiative_in_progress_cap: 1   # initiatives in review have no cap
 
 # deploy:
 #   batch_after: "17:00"    # local time; before this, changes wait
