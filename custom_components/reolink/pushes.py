@@ -30,8 +30,9 @@ def entries(settings: dict) -> tuple[list[dict], list[str]]:
     for key, cfg in ((settings or {}).get("cameras") or {}).items():
         if not (cfg or {}).get("push"):
             continue
-        kinds = [k for k in cfg["push"] if k in KINDS]
-        if bad := [k for k in cfg["push"] if k not in KINDS]:
+        named = [str(k).lower() for k in cfg["push"]]  # as unpushed.py reads it
+        kinds = [k for k in named if k in KINDS]
+        if bad := [k for k in named if k not in KINDS]:
             errors.append(f"{key}: push can't be {', '.join(map(str, bad))} (choose from {', '.join(KINDS)})")
         if not isinstance(cfg.get("channel"), int):
             errors.append(f"{key}: push needs the camera's NVR channel, e.g. channel: 0")

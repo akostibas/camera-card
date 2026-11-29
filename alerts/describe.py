@@ -1,6 +1,6 @@
 """Print the alert text for what a camera saw.
 
-  python3 describe.py [--unpushed] [--json] SETTINGS.yaml CAMERA TRIGGER [PICTURE...]
+  python3 describe.py [--unpushed [--anyway]] [--json] SETTINGS.yaml CAMERA TRIGGER [PICTURE...]
 
 TRIGGER is what the camera detected ("Person"). With pictures this makes ONE PAID model call
 (Gemini's decisions API, GEMINI_API_KEY set) and lists the answers on stderr. With no pictures, or
@@ -10,8 +10,8 @@ if the model fails or is slow, it prints the plain wording and costs nothing.
 auto-tuning (camera-card#3) can tell a false alarm. seen is all null when the model wasn't asked.
 
 --unpushed is for an event nobody is being alerted about, described only so it can be shown
-later. It prints nothing unless the camera's `describe` setting covers the event and the model
-had something to say.
+later. It prints nothing unless the camera's `describe` list has the event and the model had
+something to say. --anyway describes it whatever that list says: auto-tuning is paying for the call.
 
 Paid calls are counted in SETTINGS.yaml.count and stop for the day at the settings' daily_limit.
 The first call refused says so: on the end of a pushed alert, or alone with exit status 3 when
@@ -30,7 +30,6 @@ import yaml
 
 from message import message, questions, seen
 
-LEVELS = ("push", "event", "motion")  # each describes everything the one before it does
 DECISIONS = "https://generativelanguage.googleapis.com/v1beta/decisions"
 MODEL = "gemini-decision-1"
 
@@ -134,19 +133,29 @@ def _describe(settings, camera, trigger, files, ask, spend):
         return message(cfg, t, None, trigger), warning, None
 
 
+KINDS = ("person", "vehicle", "animal", "visitor", "motion")
+# COMPAT: remove after 2026-12-28 (the levels `describe` took before it was a list)
+OLD_LEVELS = {"push": [], "event": ["person", "vehicle", "animal", "visitor"], "motion": list(KINDS)}
+
+
+def covers(describe, trigger):
+    """Whether a camera's `describe` list (what to describe that isn't pushed) has this trigger."""
+    kinds = OLD_LEVELS.get(describe, describe) if isinstance(describe, str) else describe or []
+    if bad := [k for k in kinds if str(k).lower() not in KINDS]:
+        raise ValueError(f"describe lists {', '.join(map(str, bad))}: each must be one of {', '.join(KINDS)}")
+    return trigger.lower() in [str(k).lower() for k in kinds]
+
+
 def describe(settings, camera, trigger, files, ask=ask, spend=None):
     """(the text of a pushed alert, what the model saw)."""
     text, warning, answers = _describe(settings, camera, trigger, files, ask, spend)
     return " ".join(filter(None, (text, warning))), seen(answers, settings["thresholds"])
 
 
-def describe_unpushed(settings, camera, trigger, files, ask=ask, spend=None):
+def describe_unpushed(settings, camera, trigger, files, ask=ask, spend=None, anyway=False):
     """(text, exit status, what the model saw) for an event nobody is alerted about: text '' when there is nothing to keep."""
     cfg = settings["cameras"][camera]
-    level = cfg.get("describe", "push")
-    if level not in LEVELS:
-        raise ValueError(f"{camera}: describe must be one of {', '.join(LEVELS)}, not {level!r}")
-    if level == "push" or (level == "event" and trigger == "Motion") or not files:
+    if not (covers(cfg.get("describe"), trigger) or anyway) or not files:
         return "", 0, seen(None, settings["thresholds"])
     # the fallback is worded for the push ("Someone is at the door"); here the plain wording is never shown
     quiet = {**settings, "cameras": {camera: {k: v for k, v in cfg.items() if k != "fallback"}}}
@@ -160,15 +169,16 @@ def describe_unpushed(settings, camera, trigger, files, ask=ask, spend=None):
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    unpushed, as_json = "--unpushed" in args[:2], "--json" in args[:2]
-    args = [a for a in args[:2] if a not in ("--unpushed", "--json")] + args[2:]
+    flags = ("--unpushed", "--anyway", "--json")
+    unpushed, anyway, as_json = (f in args[:3] for f in flags)
+    args = [a for a in args[:3] if a not in flags] + args[3:]
     if len(args) < 3:
         sys.exit(__doc__)
     with open(args[0]) as f:
         settings = yaml.safe_load(f)
     spend = budget(args[0] + ".count", settings.get("daily_limit", 500), date.today().isoformat())
     if unpushed:
-        text, status, saw = describe_unpushed(settings, args[1], args[2], args[3:], spend=spend)
+        text, status, saw = describe_unpushed(settings, args[1], args[2], args[3:], spend=spend, anyway=anyway)
     else:
         (text, saw), status = describe(settings, args[1], args[2], args[3:], spend=spend), 0
     print(json.dumps({"text": text, "seen": saw}) if as_json else text)

@@ -15,10 +15,10 @@ the next alert. Each alert with pictures is one paid model call, up to the setti
 
 To try the wording by hand: `python3 alerts/describe.py SETTINGS.yaml CAMERA TRIGGER PICTURE...`.
 
-An event nobody is alerted about can still be described so the card can show it: the same
-command with `--unpushed` first prints a sentence only when the camera's `describe` setting
-covers the event, and nothing otherwise. Exit status 3 means the day's limit was just reached
-and the printed line is the warning to send.
+An event nobody is alerted about can still be described so the card can show it. The Reolink
+integration below does this on its own for any camera whose settings entry has a `channel`: it
+leaves the detections listed under `push` to the alert, and describes the ones listed under
+`describe` (see `alerts/example.yaml`). Nothing needs adding to Home Assistant per camera.
 
 Both need `custom_components/reolink`: Home Assistant's own Reolink integration with our changes
 on top, which plays NVR clips, keeps the recording lists fast, and serves what the card and alerts
