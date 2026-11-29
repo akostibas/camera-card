@@ -44,7 +44,7 @@ def labeled_seen(notes):
 
 
 def main(argv):
-    # ask-gemini runs its key command per call: one 1Password prompt per recording otherwise
+    # describe.ask reads only GEMINI_API_KEY: fetch it once, not one 1Password prompt per recording
     if not os.environ.get("GEMINI_API_KEY") and (cmd := os.environ.get("ASK_GEMINI_KEY_COMMAND")):
         os.environ["GEMINI_API_KEY"] = subprocess.run(cmd, shell=True, capture_output=True, text=True, check=True).stdout.strip()
     save = argv[argv.index("--save") + 1] if "--save" in argv else None

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import yaml
 
-from describe import budget, describe, describe_unpushed
+from describe import budget, decide_request, describe, describe_unpushed
 from message import message, questions
 
 EXAMPLE = yaml.safe_load((Path(__file__).parent / "example.yaml").read_text())
@@ -198,6 +198,18 @@ def demo():
     # One picture is a snapshot; several are footage, and the model is told they are in order.
     assert questions(CAMERAS[door], ["a.jpg"])[-1] == CAMERAS[door]["scene"]
     assert questions(CAMERAS[crawl], ["a.jpg", "b.jpg"])[-1].endswith(" Images are in time order.")
+
+    # The request is what `ask-gemini decide` sent: pictures first, then the scene, one question per key.
+    with tempfile.TemporaryDirectory() as d:
+        Path(f"{d}/a.jpg").write_bytes(b"\xff\xd8")
+        req = decide_request(questions(CAMERAS[garage], [f"{d}/a.jpg"]))
+    assert req["model"] == "gemini-decision-1"
+    assert req["input"] == [{"type": "image", "data": "/9g=", "mime_type": "image/jpeg"},
+                            {"type": "text", "text": CAMERAS[garage]["scene"].strip()}]
+    assert req["questions"]["person"] == {"type": "noul", "instructions": "Is a person visible in any image?"}
+    assert req["questions"]["move"] == {"type": "choice", "instructions": "Over the images, a car in the garage or on its driveway",
+                                        "criteria": dict.fromkeys(["gets closer to the camera", "gets farther from the camera",
+                                                                   "stays still", "no car there"], "")}
     print("ok")
 
 

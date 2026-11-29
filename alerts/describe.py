@@ -3,7 +3,7 @@
   python3 describe.py [--unpushed] [--json] SETTINGS.yaml CAMERA TRIGGER [PICTURE...]
 
 TRIGGER is what the camera detected ("Person"). With pictures this makes ONE PAID model call
-(ask-gemini on PATH, GEMINI_API_KEY set) and lists the answers on stderr. With no pictures, or
+(Gemini's decisions API, GEMINI_API_KEY set) and lists the answers on stderr. With no pictures, or
 if the model fails or is slow, it prints the plain wording and costs nothing.
 
 --json prints {"text": ..., "seen": {"person"|"vehicle"|"animal": "yes"|"no"|null}} instead, so
@@ -17,10 +17,13 @@ Paid calls are counted in SETTINGS.yaml.count and stop for the day at the settin
 The first call refused says so: on the end of a pushed alert, or alone with exit status 3 when
 --unpushed.
 """
+import base64
 import fcntl
 import json
-import subprocess
+import mimetypes
+import os
 import sys
+import urllib.request
 from datetime import date
 
 import yaml
@@ -28,13 +31,49 @@ import yaml
 from message import message, questions, seen
 
 LEVELS = ("push", "event", "motion")  # each describes everything the one before it does
+DECISIONS = "https://generativelanguage.googleapis.com/v1beta/decisions"
+MODEL = "gemini-decision-1"
+
+
+def decide_request(args):
+    """questions()' --file/--yesno/--choice list as a decisions API request, as `ask-gemini decide` sent it."""
+    files, qs, text, it = [], {}, [], iter(args)
+    for a in it:
+        if a == "--file":
+            files.append(next(it))
+        elif a == "--yesno":
+            key, q = next(it).split("=", 1)
+            qs[key] = {"type": "noul", "instructions": q.strip()}
+        elif a == "--choice":
+            key, rest = next(it).split("=", 1)
+            q, opts = rest.rsplit(":", 1)  # the LAST colon splits the options
+            qs[key] = {"type": "choice", "instructions": q.strip(),
+                       "criteria": {o.strip(): "" for o in opts.split(",") if o.strip()}}
+        else:
+            text.append(a)
+    blocks = []
+    for f in files:
+        with open(f, "rb") as fh:
+            data = base64.b64encode(fh.read()).decode()
+        blocks.append({"type": "image", "data": data, "mime_type": mimetypes.guess_type(f)[0] or "image/jpeg"})
+    if " ".join(text).strip():
+        blocks.append({"type": "text", "text": " ".join(text).strip()})
+    return {"model": MODEL, "input": blocks, "questions": qs}
 
 
 def ask(cfg, files, timeout=15):
     """The model's answers about these pictures, keyed by question. Paid."""
-    out = subprocess.run(["ask-gemini", "decide", *questions(cfg, files)],
-                         capture_output=True, text=True, check=True, timeout=timeout).stdout
-    return {k: v for k, v in json.loads(out).items() if isinstance(v, dict)}
+    req = urllib.request.Request(DECISIONS, json.dumps(decide_request(questions(cfg, files))).encode(),
+                                 {"Content-Type": "application/json", "x-goog-api-key": os.environ["GEMINI_API_KEY"]})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        body = json.loads(r.read())
+    if body.get("error") or not body.get("answers"):
+        raise RuntimeError(f"decisions API: {str(body)[:500]}")
+    answers = {k: v for k, v in body["answers"].items() if isinstance(v, dict)}
+    for a in answers.values():
+        if isinstance(a.get("noul"), (int, float)):
+            a["answer"] = "yes" if a["noul"] >= 0.5 else "no"  # confidence is for whichever side won
+    return answers
 
 
 def named(cfg, answers):
