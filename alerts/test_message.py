@@ -161,18 +161,19 @@ def demo():
     seen = []
     describe(EXAMPLE, crawl, "Person", [f"{i}.jpg" for i in range(75)], ask=lambda cfg, files: seen.extend(files) or tech)
     assert len(seen) == 15 and seen[:2] == ["0.jpg", "5.jpg"]
-    # Not pushed: described only at the camera's level, and only kept when there is something to say.
+    # Not pushed: described only when the camera's list names it, and only kept when there is something to say.
     passing = traffic("car", parking_at_the_near_curb=0.9)
 
     def unpushed(camera, trigger, answers=passing, files=("a.jpg",), **kw):
         return describe_unpushed(EXAMPLE, camera, trigger, list(files), ask=lambda cfg, files: answers, **kw)[:2]
     assert unpushed(street, "Vehicle") == ("A car is parking at the near curb.", 0)
-    assert unpushed(street, "Motion") == ("", 0), "event level leaves plain motion alone"
+    assert unpushed(street, "Motion") == ("", 0), "only what the list names"
     assert unpushed(crawl, "Animal", pest) == ("", 0), "cameras describe on push unless told otherwise"
+    assert unpushed(crawl, "Animal", pest, anyway=True)[0], "auto-tuning's call is kept whatever the list says"
     assert unpushed(street, "Vehicle", files=()) == ("", 0)
     assert unpushed(street, "Vehicle", still) == ("Vehicle detected, but it looks like a false alarm.", 0)
     assert describe_unpushed(EXAMPLE, street, "Vehicle", ["a.jpg"], ask=fail)[:2] == ("", 0), "plain wording is not worth keeping"
-    motion = {**EXAMPLE, "cameras": {street: {**CAMERAS[street], "describe": "motion"}}}
+    motion = {**EXAMPLE, "cameras": {street: {**CAMERAS[street], "describe": ["vehicle", "motion"]}}}
     assert describe_unpushed(motion, street, "Motion", ["a.jpg"], ask=lambda cfg, files: passing)[:2] == ("A car is parking at the near curb.", 0)
 
     # The day's limit: the first call refused carries the warning, later ones are just plain, tomorrow starts over.

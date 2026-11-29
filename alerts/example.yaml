@@ -34,6 +34,11 @@ tuning:
   cap: 150
   cap_each: 25
 
+# Detections that don't push are described by the Reolink integration. A limit warning goes to this
+# notify service, and `describer` is where it finds describe.py.
+notify: pushover
+describer: /config/camera-alerts/describe.py
+
 # Per camera:
 #   scene          one-line description of the view, sent with the pictures
 #   actions_list   ask who is there and what they are doing. Entries must read after "is", in the
@@ -52,9 +57,13 @@ tuning:
 #   car_names      ask whether a car drove in or out, and name it by shade: {dark: ..., light: ...}
 #   door_check     ask whether the garage door was left open
 #   fallback       what to say when the model can't be asked (default "<what the camera detected> detected")
-#   describe       which events get described: push (default: only what is sent to the phone), event
-#                  (also every person, vehicle, animal or doorbell detection that is not pushed), or
-#                  motion (also motion the camera recognised nothing in). Each one costs a model call
+#   describe       detections to describe that aren't pushed, from person, vehicle, animal, visitor,
+#                  motion, so the card can say what happened (default: none). Each one costs a model call
+#   channel        the camera's NVR channel. Only entries with one have their unpushed detections
+#                  described or judged for tuning; two entries may share a channel
+#   push           detections an alert already pushes and describes, from person, vehicle, animal,
+#                  visitor, motion. List every one, or it is described twice
+#   clip_seconds   footage to describe an unpushed detection from (default 15)
 #
 # One camera can have two entries, e.g. a doorbell that alerts when rung and also watches the street.
 cameras:
@@ -68,6 +77,8 @@ cameras:
     max_actions: 1  # the doorbell sends one still picture: a second activity is a second guess, not a second event
     action_min: {delivering a package: 0.8}
     fallback: Someone is at the door
+    channel: 5
+    push: [visitor]
 
   garage:
     scene: >-
@@ -83,6 +94,8 @@ cameras:
     animals_list: [rat, mouse, cat, dog, raccoon, other]
     car_names: {dark: wagon, light: hatchback}
     door_check: true
+    channel: 0
+    push: [person, vehicle, animal]
 
   side_yard:
     scene: Security camera looking down a side yard, with a shed on the left and a gate at the far end.
@@ -98,7 +111,9 @@ cameras:
     scene: >-
       Camera by a front door, looking across the front yard at the street. The near curb is on
       this side of the street and the far curb is across it. Vehicles are usually parked at both.
-    describe: event
+    channel: 5
+    describe: [person, vehicle]
+    clip_seconds: 130  # the doorbell records about this long when it sees a person
     tally:
       things:
         walking a dog: a live dog with a person
