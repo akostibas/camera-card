@@ -169,6 +169,7 @@ def demo():
     assert unpushed(street, "Vehicle") == ("A car is parking at the near curb.", 0)
     assert unpushed(street, "Motion") == ("", 0), "event level leaves plain motion alone"
     assert unpushed(crawl, "Animal", pest) == ("", 0), "cameras describe on push unless told otherwise"
+    assert unpushed(crawl, "Animal", pest, any_level=True)[0], "auto-tuning's call is kept whatever the level"
     assert unpushed(street, "Vehicle", files=()) == ("", 0)
     assert unpushed(street, "Vehicle", still) == ("Vehicle detected, but it looks like a false alarm.", 0)
     assert describe_unpushed(EXAMPLE, street, "Vehicle", ["a.jpg"], ask=fail)[:2] == ("", 0), "plain wording is not worth keeping"

@@ -1,6 +1,6 @@
 """Print the alert text for what a camera saw.
 
-  python3 describe.py [--unpushed] [--json] SETTINGS.yaml CAMERA TRIGGER [PICTURE...]
+  python3 describe.py [--unpushed [--any-level]] [--json] SETTINGS.yaml CAMERA TRIGGER [PICTURE...]
 
 TRIGGER is what the camera detected ("Person"). With pictures this makes ONE PAID model call
 (ask-gemini on PATH, GEMINI_API_KEY set) and lists the answers on stderr. With no pictures, or
@@ -11,7 +11,8 @@ auto-tuning (camera-card#3) can tell a false alarm. seen is all null when the mo
 
 --unpushed is for an event nobody is being alerted about, described only so it can be shown
 later. It prints nothing unless the camera's `describe` setting covers the event and the model
-had something to say.
+had something to say. --any-level describes it whatever that setting says: auto-tuning is paying for
+the call anyway.
 
 Paid calls are counted in SETTINGS.yaml.count and stop for the day at the settings' daily_limit.
 The first call refused says so: on the end of a pushed alert, or alone with exit status 3 when
@@ -95,19 +96,24 @@ def _describe(settings, camera, trigger, files, ask, spend):
         return message(cfg, t, None, trigger), warning, None
 
 
+def covers(level, trigger):
+    """Whether a camera's `describe` level asks for this unpushed event to be described."""
+    return level == "motion" or (level == "event" and trigger != "Motion")
+
+
 def describe(settings, camera, trigger, files, ask=ask, spend=None):
     """(the text of a pushed alert, what the model saw)."""
     text, warning, answers = _describe(settings, camera, trigger, files, ask, spend)
     return " ".join(filter(None, (text, warning))), seen(answers, settings["thresholds"])
 
 
-def describe_unpushed(settings, camera, trigger, files, ask=ask, spend=None):
+def describe_unpushed(settings, camera, trigger, files, ask=ask, spend=None, any_level=False):
     """(text, exit status, what the model saw) for an event nobody is alerted about: text '' when there is nothing to keep."""
     cfg = settings["cameras"][camera]
     level = cfg.get("describe", "push")
     if level not in LEVELS:
         raise ValueError(f"{camera}: describe must be one of {', '.join(LEVELS)}, not {level!r}")
-    if level == "push" or (level == "event" and trigger == "Motion") or not files:
+    if not files or not (any_level or covers(level, trigger)):
         return "", 0, seen(None, settings["thresholds"])
     # the fallback is worded for the push ("Someone is at the door"); here the plain wording is never shown
     quiet = {**settings, "cameras": {camera: {k: v for k, v in cfg.items() if k != "fallback"}}}
@@ -121,15 +127,16 @@ def describe_unpushed(settings, camera, trigger, files, ask=ask, spend=None):
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    unpushed, as_json = "--unpushed" in args[:2], "--json" in args[:2]
-    args = [a for a in args[:2] if a not in ("--unpushed", "--json")] + args[2:]
+    flags = ("--unpushed", "--any-level", "--json")
+    unpushed, any_level, as_json = (f in args[:3] for f in flags)
+    args = [a for a in args[:3] if a not in flags] + args[3:]
     if len(args) < 3:
         sys.exit(__doc__)
     with open(args[0]) as f:
         settings = yaml.safe_load(f)
     spend = budget(args[0] + ".count", settings.get("daily_limit", 500), date.today().isoformat())
     if unpushed:
-        text, status, saw = describe_unpushed(settings, args[1], args[2], args[3:], spend=spend)
+        text, status, saw = describe_unpushed(settings, args[1], args[2], args[3:], spend=spend, any_level=any_level)
     else:
         (text, saw), status = describe(settings, args[1], args[2], args[3:], spend=spend), 0
     print(json.dumps({"text": text, "seen": saw}) if as_json else text)
