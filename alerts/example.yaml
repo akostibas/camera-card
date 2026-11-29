@@ -15,6 +15,12 @@ thresholds:
 # plain wording until tomorrow, and the first one refused says so.
 daily_limit: 500
 
+# Where alerts go: Home Assistant's notify service (notify.pushover here). Pushover shows the snapshot
+# and, with `dashboard` set, a link to the camera card's live view of that camera.
+notify: pushover
+dashboard: dashboard-cameras/0
+# describer: /config/camera-alerts/describe.py   # where Home Assistant finds describe.py (this is the default)
+
 # Auto-tuning (the camera card's Tuning view, admins only). Each chosen kind starts at `start`%
 # sensitivity. A false alarm adds 1 to a bucket that drains `per_week` a week and `real_credit` per real
 # detection; one arriving with the bucket over `allow` lowers sensitivity by `step`, never below `floor`
@@ -65,9 +71,26 @@ describer: /config/camera-alerts/describe.py
 #                  visitor, motion. List every one, or it is described twice
 #   clip_seconds   footage to describe an unpushed detection from (default 15)
 #
+# When to alert (read when Home Assistant starts, so restart after changing these):
+#   channel        the camera's NVR channel
+#   push           which of the camera's detections send an alert: person, vehicle, animal, visitor
+#                  (the doorbell button), motion. Without it, nothing from this entry is pushed
+#   title          the alert's title (default: the entry's name)
+#   clip           true (default): wait for footage and describe it; false: describe the snapshot taken
+#                  when it fired, with no wait
+#   clip_seconds   how much footage after the detection to wait for and describe (default 15)
+#   priority       Pushover priority (default 0)
+#   cooldown       seconds to ignore this camera's detections after an alert (default 600)
+#
 # One camera can have two entries, e.g. a doorbell that alerts when rung and also watches the street.
 cameras:
   doorbell:
+    channel: 5
+    push: [visitor]
+    title: Front door
+    clip: false  # someone is waiting at the door: don't hold the alert for footage
+    priority: 1
+    cooldown: 0
     scene: Doorbell camera looking out from the front door.
     actions_list:
       - delivering a package
@@ -81,6 +104,9 @@ cameras:
     push: [visitor]
 
   garage:
+    channel: 0
+    push: [person, vehicle, animal]
+    clip_seconds: 60  # a car driving in or out takes most of a minute
     scene: >-
       Security camera on the back wall of a garage, looking out through the garage door at the
       driveway and the street. Cars on the street are not in the garage or driveway: ignore them.
@@ -98,6 +124,8 @@ cameras:
     push: [person, vehicle, animal]
 
   side_yard:
+    channel: 3
+    push: [person]
     scene: Security camera looking down a side yard, with a shed on the left and a gate at the far end.
     actions_list:
       - arriving through the gate
@@ -108,6 +136,7 @@ cameras:
       - standing or working in the yard
 
   street:
+    channel: 5  # the doorbell's camera: never pushed, only described for the card
     scene: >-
       Camera by a front door, looking across the front yard at the street. The near curb is on
       this side of the street and the far curb is across it. Vehicles are usually parked at both.
@@ -141,6 +170,8 @@ cameras:
       - passing by
 
   crawl_space:
+    channel: 2
+    push: [person, animal]
     scene: Security camera in a dark crawl space under a house, often in infrared black and white.
     actions_list: [working on equipment or wiring, looking around, in the crawl space]
     animals_list: [rat, mouse, cat, opossum, other]

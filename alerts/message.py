@@ -6,7 +6,7 @@ cfg is one camera's settings and t the thresholds, both from the household's set
 
 
 def questions(cfg, files):
-    """Arguments for `ask-gemini decide`: the pictures, one question each, then the scene."""
+    """The questions in `ask-gemini decide`'s flag form: the pictures, one question each, then the scene."""
     args = [x for f in files for x in ("--file", f)]
     args += ["--yesno", "person=Is a person visible in any image?"]
     acts = cfg.get("actions_list")
