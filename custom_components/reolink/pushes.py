@@ -88,6 +88,7 @@ def async_setup_pushes(hass, config_entry) -> None:
     import yaml
 
     from homeassistant.components.camera import async_get_image
+    from homeassistant.core import callback
     from homeassistant.helpers import entity_registry as er
     from homeassistant.helpers.event import async_track_state_change_event
 
@@ -215,6 +216,8 @@ def async_setup_pushes(hass, config_entry) -> None:
             if not sensors:
                 continue
 
+            # @callback: without it HA runs this in a worker thread, and the alert task is dropped unstarted
+            @callback
             def _on(event, e=e, sensors=sensors, camera=camera) -> None:
                 old, new = event.data["old_state"], event.data["new_state"]
                 if new is None or new.state != "on" or old is None or old.state == "on" or e["key"] in busy:
