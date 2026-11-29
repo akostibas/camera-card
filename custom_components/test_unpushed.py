@@ -24,10 +24,10 @@ notify: phone
 describer: {describer}
 cameras:
   door: {{channel: 5, push: [visitor]}}
-  street: {{channel: 5, describe: event, clip_seconds: 1}}
+  street: {{channel: 5, describe: [person], clip_seconds: 1}}
   shed: {{channel: 3, push: [person], clip_seconds: 1}}
 """
-# prints what it was asked, as the text: --any-level shows when Auto-Tune paid for the call
+# prints what it was asked, as the text: --anyway shows when Auto-Tune paid for the call
 DESCRIBER = """import json, sys
 a = sys.argv[1:]
 status = 3 if "limit" in a else 0
@@ -87,7 +87,7 @@ async def main() -> None:
         tuning["tuning_mode"] = True
         got = await fire("shed_pet")
         assert got == [("verdict", None), ("frames", "binary_sensor.shed_pet"), ("verdict", True),
-                       ("verdict", "yes"), ("keep", f"--unpushed --any-level shed Animal {d}/3.jpg")], got
+                       ("verdict", "yes"), ("keep", f"--unpushed --anyway shed Animal {d}/3.jpg")], got
         assert await fire("shed_person", 0.2) == [("verdict", None)]
         tuning["judge"] = False
         await asyncio.sleep(1)  # past the last shed footage

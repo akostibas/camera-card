@@ -2,7 +2,7 @@
 
 Not part of upstream HA: added by camera-card (#10). Settings entries in /config/camera_alerts.yaml
 with a `channel` take part; one that lists a detection under `push` leaves it to the alert that
-pushes it. Otherwise the camera's `describe` level decides, and Auto-Tune (#3) may ask too: one
+pushes it. Otherwise the camera's `describe` list decides, and Auto-Tune (#3) may ask too: one
 paid call serves both, and its sentence is kept either way.
 """
 from datetime import timedelta
@@ -16,18 +16,27 @@ WRITE = 5  # seconds for the NVR to finish writing a recording
 IN_FLIGHT = 4  # footage fetches at once, all cameras
 
 
-def covers(level: str, trigger: str) -> bool:
-    """As alerts/describe.py: whether a `describe` level asks for this trigger."""
-    return level == "motion" or (level == "event" and trigger != "Motion")
+# kept in step with alerts/describe.py, which isn't installed next to the integration
+KINDS = ("person", "vehicle", "animal", "visitor", "motion")
+# COMPAT: remove after 2026-12-28 (the levels `describe` took before it was a list)
+OLD_LEVELS = {"push": [], "event": ["person", "vehicle", "animal", "visitor"], "motion": list(KINDS)}
+
+
+def covers(describe, trigger: str) -> bool:
+    """Whether a camera's `describe` list (what to describe that isn't pushed) has this trigger."""
+    kinds = OLD_LEVELS.get(describe, describe) if isinstance(describe, str) else describe or []
+    if bad := [k for k in kinds if str(k).lower() not in KINDS]:
+        raise ValueError(f"describe lists {', '.join(map(str, bad))}: each must be one of {', '.join(KINDS)}")
+    return trigger.lower() in [str(k).lower() for k in kinds]
 
 
 def plan(cameras: dict, ch: int, trigger: str, tuning: bool) -> tuple[str, bool] | None:
-    """(settings entry to ask, whether its level wants it described), or None when there's nothing to do."""
+    """(settings entry to ask, whether its `describe` list wants it), or None when there's nothing to do."""
     here = [(name, cfg) for name, cfg in (cameras or {}).items() if (cfg or {}).get("channel") == ch]
     if any(trigger.lower() in [p.lower() for p in cfg.get("push") or []] for _, cfg in here):
         return None
     for name, cfg in here:
-        if covers(cfg.get("describe", "push"), trigger):
+        if covers(cfg.get("describe"), trigger):
             return name, True
     return (here[0][0], False) if tuning and here else None
 
@@ -87,8 +96,8 @@ def async_setup_unpushed(hass) -> None:
             log.warning("Tuning verdict ch %s %s: %s", ch, trigger, err)
             return {}
 
-    async def _describe(settings: dict, name: str, trigger: str, files: list[str], any_level: bool):
-        args = ["--unpushed", *(["--any-level"] if any_level else []), "--json",
+    async def _describe(settings: dict, name: str, trigger: str, files: list[str], anyway: bool):
+        args = ["--unpushed", *(["--anyway"] if anyway else []), "--json",
                 hass.config.path(SETTINGS_FILE), name, trigger, *files]
         proc = await asyncio.create_subprocess_exec(
             "python3", settings.get("describer", DESCRIBER), *args,
@@ -129,7 +138,7 @@ def async_setup_unpushed(hass) -> None:
             return
         if not wanted and not (await _verdict(ch, trigger, judge=True)).get("judge"):
             return
-        status, out = await _describe(settings, name, trigger, files, any_level=not wanted)
+        status, out = await _describe(settings, name, trigger, files, anyway=not wanted)
         seen = out.get("seen") or {}
         if tune.get("tuning_mode") and any(seen.values()):
             await _verdict(ch, trigger, **{k: v or "" for k, v in seen.items()})
@@ -158,20 +167,27 @@ def async_setup_unpushed(hass) -> None:
 if __name__ == "__main__":  # python3 unpushed.py
     cams = {
         "door": {"channel": 5, "push": ["visitor"]},
-        "street": {"channel": 5, "describe": "event"},
-        "yard": {"channel": 1, "push": ["person"], "describe": "motion"},
+        "street": {"channel": 5, "describe": ["person"]},
+        "yard": {"channel": 1, "push": ["person"], "describe": ["Vehicle", "motion"]},
+        "old": {"channel": 7, "describe": "event"},
         "shed": {"channel": 3, "push": ["Person"]},
         "loose": {"describe": "motion"},
     }
     assert plan(cams, 5, "Visitor", True) is None, "pushed: the alert describes and judges it"
     assert plan(cams, 5, "Person", False) == ("street", True), "a second entry on one channel"
-    assert plan(cams, 5, "Motion", False) is None, "event level leaves plain motion alone"
+    assert plan(cams, 5, "Vehicle", False) is None, "only what the list names"
     assert plan(cams, 5, "Motion", True) == ("door", False), "auto-tune alone still gets its call"
     assert plan(cams, 1, "Person", True) is None
     assert plan(cams, 1, "Motion", False) == ("yard", True)
     assert plan(cams, 3, "person", True) is None, "push names are not case sensitive"
     assert plan(cams, 3, "Animal", False) is None, "describes on push unless told otherwise"
     assert plan(cams, 3, "Animal", True) == ("shed", False)
-    assert plan(cams, 7, "Person", True) is None, "no entry has this channel"
+    assert plan(cams, 7, "Person", False) == ("old", True) and plan(cams, 7, "Motion", False) is None, "old levels"
+    assert plan(cams, 8, "Person", True) is None, "no entry has this channel"
+    try:
+        covers(["people"], "Person")
+        raise AssertionError("a misspelt kind must not quietly describe nothing")
+    except ValueError:
+        pass
     assert plan(None, 5, "Person", True) is None
     print("ok")

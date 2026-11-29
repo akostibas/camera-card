@@ -57,9 +57,8 @@ describer: /config/camera-alerts/describe.py
 #   car_names      ask whether a car drove in or out, and name it by shade: {dark: ..., light: ...}
 #   door_check     ask whether the garage door was left open
 #   fallback       what to say when the model can't be asked (default "<what the camera detected> detected")
-#   describe       which events get described: push (default: only what is sent to the phone), event
-#                  (also every person, vehicle, animal or doorbell detection that is not pushed), or
-#                  motion (also motion the camera recognised nothing in). Each one costs a model call
+#   describe       detections to describe that aren't pushed, from person, vehicle, animal, visitor,
+#                  motion, so the card can say what happened (default: none). Each one costs a model call
 #   channel        the camera's NVR channel. Only entries with one have their unpushed detections
 #                  described or judged for tuning; two entries may share a channel
 #   push           detections an alert already pushes and describes, from person, vehicle, animal,
@@ -113,7 +112,7 @@ cameras:
       Camera by a front door, looking across the front yard at the street. The near curb is on
       this side of the street and the far curb is across it. Vehicles are usually parked at both.
     channel: 5
-    describe: event
+    describe: [person, vehicle]
     clip_seconds: 130  # the doorbell records about this long when it sees a person
     tally:
       things:
