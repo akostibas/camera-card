@@ -151,10 +151,12 @@ cameras:
       questions:
         car: Is a car parked inside the garage?
         dark: Is the car inside the garage dark (black or dark grey)? In black and white, it looks black.
+        light: Is the car inside the garage light-colored (silver or white)? In black and white, it looks pale.
         open: Is the garage door open?
       facts:
-        wagon_in_garage: [car, dark]
-        hatchback_in_garage: [car, not dark]
+        # Ask dark and light both: on their own, "not dark" called a pale car dark now and then.
+        wagon_in_garage: [car, dark, not light]
+        hatchback_in_garage: [car, light]
         garage_door_open: open
     channel: 0
     push: [person, vehicle, animal]

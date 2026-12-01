@@ -22,13 +22,13 @@ def yes(**p):
 def main():
     garage, door = EXAMPLE["cameras"]["garage"], EXAMPLE["cameras"]["doorbell"]
 
-    f = facts(garage, yes(car=0.95, dark=0.9, open=0.1), 0.7)
+    f = facts(garage, yes(car=0.95, dark=0.9, light=0.05, open=0.1), 0.7)
     assert f["wagon_in_garage"]["says"] == "yes" and f["hatchback_in_garage"]["says"] == "no", f
     assert f["garage_door_open"] == {"p": 0.1, "says": "no"}
     assert list(f) == list(garage["state"]["facts"]), "in settings order"
-    f = facts(garage, yes(car=0.9, dark=0.5, open=0.5), 0.7)
+    f = facts(garage, yes(car=0.9, dark=0.5, light=0.3, open=0.5), 0.7)
     assert f["wagon_in_garage"]["says"] == "not sure" and f["garage_door_open"]["says"] == "not sure"
-    assert facts(garage, yes(car=0.05, dark=0.9, open=0), 0.7)["wagon_in_garage"]["says"] == "no", "no car, any shade"
+    assert facts(garage, yes(car=0.05, dark=0.9, light=0, open=0), 0.7)["wagon_in_garage"]["says"] == "no", "no car, any shade"
 
     # either side of the driveway; a dark car on one side doesn't hide a light one on the other
     f = facts(door, yes(left=0.95, left_light=0.1, right=0.9, right_light=0.95), 0.7)
@@ -51,7 +51,7 @@ def main():
 
     # a misspelt fact is refused before the paid call; a spent budget is refused without one
     paid = []
-    post = lambda a, timeout: paid.append(1) or yes(car=1, dark=1, open=0)  # noqa: E731
+    post = lambda a, timeout: paid.append(1) or yes(car=1, dark=1, light=0, open=0)  # noqa: E731
     broken = {"cameras": {"g": {"state": {"questions": {"car": "?"}, "facts": {"x": "cra"}}}}}
     try:
         check(broken, "g", ["p.jpg"], post=post)

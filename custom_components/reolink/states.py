@@ -62,7 +62,6 @@ def async_setup_states(hass, config_entry) -> None:
 
     import yaml
 
-    from homeassistant.components.camera import async_get_image
     from homeassistant.core import callback
     from homeassistant.helpers import entity_registry as er
     from homeassistant.helpers.dispatcher import async_dispatcher_send
@@ -108,16 +107,20 @@ def async_setup_states(hass, config_entry) -> None:
         finally:
             Path(f.name).unlink(missing_ok=True)
 
-    async def _look(settings: dict, e: dict, camera: str, why: str) -> None:
+    async def _look(settings: dict, e: dict, camera, why: str) -> None:
         if e["key"] in busy:
             return
         busy.add(e["key"])
         try:
             last[e["key"]] = dt_util.utcnow()  # a failed look waits its turn too: no retry storm
             try:
-                image = (await async_get_image(hass, camera)).content
+                # full size straight from the NVR: the main-stream camera entities ship disabled, and a
+                # car at the curb is a few pixels wide in the sub stream
+                image = await config_entry.runtime_data.host.api.get_snapshot(e["channel"], "main")
+                if not image:
+                    raise ValueError("empty picture")
             except Exception as err:  # noqa: BLE001 - the facts keep their last answer
-                log.warning("State %s: no picture from %s: %s", e["key"], camera, err)
+                log.warning("State %s: no picture from channel %s: %s", e["key"], e["channel"], err)
                 return
             script = str(Path(settings.get("describer") or hass.config.path("camera-alerts", "describe.py")).with_name("state.py"))
             status, out = await _ask(script, e["key"], image)
@@ -149,13 +152,12 @@ def async_setup_states(hass, config_entry) -> None:
 
         cams = {}
         for e in found:
-            # main: a parked car at the curb is a few pixels wide in the sub stream
-            if camera := _entity("camera", e["channel"], "main") or _entity("camera", e["channel"], "sub"):
-                cams[e["key"]] = (e, camera)
+            if e["channel"] in host.api.channels:
+                cams[e["key"]] = (e, e["channel"])
             else:
-                log.error("%s: %s: no camera on channel %s", SETTINGS_FILE, e["key"], e["channel"])
+                log.error("%s: %s: the NVR has no channel %s", SETTINGS_FILE, e["key"], e["channel"])
 
-        def _go(e: dict, camera: str, why: str) -> None:
+        def _go(e: dict, camera, why: str) -> None:
             config_entry.async_create_background_task(hass, _look(settings, e, camera, why), f"reolink state {e['key']}")
 
         @callback
