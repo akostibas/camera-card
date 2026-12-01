@@ -45,6 +45,17 @@ tuning:
 notify: pushover
 describer: /config/camera-alerts/describe.py
 
+# Camera state (camera-card#6): look at a camera on a schedule and keep yes/no facts about what it
+# shows ("is the garage door open?", "is our car out front?") as Home Assistant sensors. Read when
+# Home Assistant starts. Each look is one paid call, counted apart from the alerts' daily_limit.
+state_checks:
+  every: 15            # minutes between looks
+  night: {from: "22:00", to: "06:00", every: 60}
+  after_vehicle: 60    # seconds after the camera detects a vehicle, look again (0: don't)
+  gap: 5               # minutes: no extra look within this long of the last one
+  sure: 0.7            # a fact says yes at or above this, no at or below 1 - sure, otherwise not sure
+  daily_limit: 250
+
 # Per camera:
 #   scene          one-line description of the view, sent with the pictures
 #   actions_list   ask who is there and what they are doing. Entries must read after "is", in the
@@ -67,6 +78,12 @@ describer: /config/camera-alerts/describe.py
 #                  motion, so the card can say what happened (default: none). Each one costs a model call
 #   channel        the camera's NVR channel. Only entries with one have their unpushed detections
 #                  described or judged for tuning; two entries may share a channel
+#   state          facts to keep about what the camera shows (see state_checks above):
+#                    scene      what the view is, if not the camera's own scene
+#                    questions  {name: a yes/no question about one picture}
+#                    facts      {sensor name: how it follows from the answers}. A name is a question or
+#                               an earlier fact, "not x" its opposite; a list means all of them; {any:
+#                               [...]} at least one. Each becomes sensor.<name>: yes, no or not sure
 #   push           detections an alert already pushes and describes, from person, vehicle, animal,
 #                  visitor, motion. List every one, or it is described twice
 #   clip_seconds   footage to describe an unpushed detection from (default 15)
@@ -100,6 +117,14 @@ cameras:
     max_actions: 1  # the doorbell sends one still picture: a second activity is a second guess, not a second event
     action_min: {delivering a package: 0.8}
     fallback: Someone is at the door
+    state:
+      questions:
+        left: Is a car parked at the near curb, left of the driveway?
+        left_light: Is the car parked at the near curb left of the driveway light-colored (white or silver)?
+        right: Is a car parked at the near curb, right of the driveway?
+        right_light: Is the car parked at the near curb right of the driveway light-colored (white or silver)?
+      facts:
+        hatchback_out_front: {any: [[left, left_light], [right, right_light]]}
     channel: 5
     push: [visitor]
 
@@ -120,6 +145,15 @@ cameras:
     animals_list: [rat, mouse, cat, dog, raccoon, other]
     car_names: {dark: wagon, light: hatchback}
     door_check: true
+    state:
+      questions:
+        car: Is a car parked inside the garage?
+        dark: Is the car inside the garage dark (black or dark grey)? In black and white, it looks black.
+        open: Is the garage door open?
+      facts:
+        wagon_in_garage: [car, dark]
+        hatchback_in_garage: [car, not dark]
+        garage_door_open: open
     channel: 0
     push: [person, vehicle, animal]
 
