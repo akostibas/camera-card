@@ -5,11 +5,12 @@ It names what we value, not how to deliver it.
 
 **Who and why:** a household with Reolink cameras and Home Assistant that
 wants to know what happens around the house without Reolink's own software.
-That means two things, each with its own intent:
+That means three things, each with its own intent:
 
 - [Looking](intent-card.md): "what happened around the house, and what's
   happening now?"
 - [Being told](intent-alerts.md): "do I need to look at this?"
+- [Knowing how things are](intent-state.md): "is it so right now?"
 
 ## Whose needs
 

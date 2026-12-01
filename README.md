@@ -20,6 +20,15 @@ integration below does this on its own for any camera whose settings entry has a
 leaves the detections listed under `push` to the alert, and describes the ones listed under
 `describe` (see `alerts/example.yaml`). Nothing needs adding to Home Assistant per camera.
 
+A camera's settings entry can also keep standing yes/no facts about what it shows ("is our car
+parked out front?", "is the garage door open?"): its `state:` block lists questions about one
+picture and how each fact follows from the answers (shape in `alerts/example.yaml`). Each fact
+becomes `sensor.<fact>` (yes, no or not sure), refreshed on `state_checks`' schedule and soon after
+the camera sees a vehicle. Each look is one paid call, capped by `state_checks.daily_limit` apart
+from the alerts. `alerts/state.py` must sit next to `describe.py`. `uv run alerts/test_state.py`
+checks the math and costs nothing; `python3 alerts/state.py SETTINGS.yaml CAMERA PICTURE` tries it
+by hand (paid).
+
 Both need `custom_components/reolink`: Home Assistant's own Reolink integration with our changes
 on top, which plays NVR clips, keeps the recording lists fast, and serves what the card and alerts
 ask for. Copy the folder into Home Assistant's `config/custom_components/` and restart; it takes the
