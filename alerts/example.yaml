@@ -80,6 +80,7 @@ state_checks:
 #                  described or judged for tuning; two entries may share a channel
 #   state          facts to keep about what the camera shows (see state_checks above):
 #                    scene      what the view is, if not the camera's own scene
+#                    after_vehicle  this camera's own (0 for a street view that sees every passing car)
 #                    questions  {name: a yes/no question about one picture}
 #                    facts      {sensor name: how it follows from the answers}. A name is a question or
 #                               an earlier fact, "not x" its opposite; a list means all of them; {any:
@@ -123,6 +124,7 @@ cameras:
         left_light: Is the car parked at the near curb left of the driveway light-colored (white or silver)?
         right: Is a car parked at the near curb, right of the driveway?
         right_light: Is the car parked at the near curb right of the driveway light-colored (white or silver)?
+      after_vehicle: 0  # the street's traffic would set it off all day
       facts:
         hatchback_out_front: {any: [[left, left_light], [right, right_light]]}
     channel: 5

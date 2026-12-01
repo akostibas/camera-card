@@ -27,7 +27,8 @@ def looks(settings: dict) -> tuple[list[dict], list[str]]:
         elif not st.get("questions") or not st.get("facts"):
             errors.append(f"{key}: state needs both questions and facts")
         else:
-            out.append({"key": key, "channel": cfg["channel"], "facts": list(st["facts"])})
+            out.append({"key": key, "channel": cfg["channel"], "facts": list(st["facts"]),
+                        "after_vehicle": st.get("after_vehicle")})
     names = [f for e in out for f in e["facts"]]
     if dup := sorted({f for f in names if names.count(f) > 1}):
         errors.append(f"facts must be named once across all cameras: {', '.join(dup)}")
@@ -166,11 +167,9 @@ def async_setup_states(hass, config_entry) -> None:
         config_entry.async_on_unload(async_track_time_interval(hass, _tick, timedelta(minutes=1)))
         _tick(dt_util.utcnow())
 
-        if not opts["after_vehicle"]:
-            return
         vehicles = {}
         for e, camera in cams.values():
-            if sensor := _entity("binary_sensor", e["channel"], "vehicle"):
+            if (e["after_vehicle"] if e["after_vehicle"] is not None else opts["after_vehicle"]) and (sensor := _entity("binary_sensor", e["channel"], "vehicle")):
                 vehicles.setdefault(sensor, []).append((e, camera))
 
         @callback
@@ -188,7 +187,8 @@ def async_setup_states(hass, config_entry) -> None:
                     seen = last.get(e["key"])
                     if seen is None or dt_util.utcnow() - seen >= timedelta(minutes=opts["gap"]):
                         _go(e, camera, "a vehicle moved")
-                pending[e["key"]] = async_call_later(hass, opts["after_vehicle"], _later)
+                wait = e["after_vehicle"] if e["after_vehicle"] is not None else opts["after_vehicle"]
+                pending[e["key"]] = async_call_later(hass, wait, _later)
 
         pending: dict = {}  # entry -> cancel its extra look
         config_entry.async_on_unload(lambda: [cancel() for cancel in pending.values()])
@@ -257,6 +257,7 @@ if __name__ == "__main__":  # python3 states.py
         "shed": {"channel": 3, "push": ["person"]},
     }})
     assert [e["key"] for e in found] == ["garage", "door"] and found[1]["facts"] == ["out_front", "car_in"]
+    assert found[0]["after_vehicle"] is None, "the camera's own, else state_checks'"
     assert len(errors) == 3 and "channel" in errors[0] and "both" in errors[1] and "car_in" in errors[2], errors
     assert looks(None) == ([], [])
 
