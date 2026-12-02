@@ -29,6 +29,12 @@ repos:
         entry: node card/test_time.mjs
         files: ^card/
         pass_filenames: false
+    -   id: card-feed-settings
+        name: card feed settings hide the right clips
+        language: system
+        entry: sh -c 'node card/test_prefs.mjs && python3 custom_components/reolink/prefs.py'
+        files: ^(card/|custom_components/reolink/prefs\.py$)
+        pass_filenames: false
     -   id: keyframe-pick
         name: street descriptions picture every passerby
         language: system

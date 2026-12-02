@@ -24,9 +24,12 @@ const I = {
   unknown: '<circle cx="12" cy="12" r="8"/><path d="M9.8 9.5a2.3 2.3 0 1 1 3.2 2.1c-.6.3-1 .8-1 1.4v.5M12 16.5v.01"/>',
   tune: '<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
   x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  cam: '<rect x="2.5" y="6.5" width="14" height="11" rx="2"/><path d="M16.5 10.5l5-3v9l-5-3"/>',
+  grip: '<circle cx="9" cy="6" r="1.3"/><circle cx="15" cy="6" r="1.3"/><circle cx="9" cy="12" r="1.3"/><circle cx="15" cy="12" r="1.3"/><circle cx="9" cy="18" r="1.3"/><circle cx="15" cy="18" r="1.3"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
   down: '<path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.7a2 2 0 0 0-2 1.7l-1.4 9a2 2 0 0 0 2 2.3zM17 2h3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-3"/>',
 };
-const FILLED = new Set(['play', 'pause', 'prev', 'next']);
+const FILLED = new Set(['play', 'pause', 'prev', 'next', 'grip']);
 const svg = (k, cls = '') => `<svg class="${FILLED.has(k) ? 'f ' : ''}${cls}" viewBox="0 0 24 24">${I[k]}</svg>`;
 
 const STYLE = `
@@ -77,7 +80,7 @@ svg.f{fill:currentColor;stroke:none}
 #cams .chip{padding:0 6px}
 .chip svg{width:15px;height:15px}
 #filters .chip{padding:0 12px}
-#bdate{position:relative;overflow:hidden}  /* iOS sizes date fields wider than the chip; unclipped, it covered #btune */
+#bdate{position:relative;overflow:hidden}  /* iOS sizes date fields wider than the chip; unclipped, it covered #bset */
 #date{position:absolute;inset:0;opacity:0;width:100%;min-width:0;-webkit-appearance:none;appearance:none}
 #feed{flex:1;overflow-y:auto;overflow-anchor:none;overscroll-behavior:contain;padding-bottom:calc(16px + env(safe-area-inset-bottom,0px))}
 .dh{position:sticky;top:0;z-index:2;background:var(--pg);padding:8px 16px 6px}
@@ -112,12 +115,12 @@ svg.f{fill:currentColor;stroke:none}
 .end{padding:20px;text-align:center;font-size:12px;color:var(--mut)}
 #toast{position:absolute;left:50%;bottom:calc(24px + env(safe-area-inset-bottom,0px));transform:translate(-50%,20px);opacity:0;transition:.25s;background:#2c2c2ef2;color:#fff;padding:10px 16px;border-radius:14px;font-size:14px;white-space:nowrap;pointer-events:none;z-index:9}
 #toast.show{opacity:1;transform:translate(-50%,0)}
-#tune{position:absolute;inset:0;z-index:8;background:var(--pg);display:flex;flex-direction:column}
-#tune header{flex:none;display:flex;align-items:center;gap:8px;padding:12px 16px 8px;border-bottom:.5px solid var(--sep)}
-#tune header h2{flex:1;margin:0;font-size:17px}
-#tune header button{width:36px;height:36px;display:grid;place-items:center;border-radius:18px}
-#tune .how{font-size:13px;color:var(--mut);padding:10px 16px 4px}
-#tlist{flex:1;overflow-y:auto;padding:0 16px}
+.panel{position:absolute;inset:0;z-index:8;background:var(--pg);display:flex;flex-direction:column}
+.panel>header{flex:none;display:flex;align-items:center;gap:8px;padding:12px 16px 8px;border-bottom:.5px solid var(--sep)}
+.panel>header h2{flex:1;margin:0;font-size:17px}
+.panel>header button{width:36px;height:36px;display:grid;place-items:center;border-radius:18px}
+.panel .how{font-size:13px;color:var(--mut);padding:10px 16px 4px}
+#tlist,#plist{flex:1;overflow-y:auto;padding:0 16px}
 .tc{padding:10px 0;border-bottom:.5px solid var(--sep)}
 .tc h3{margin:0 0 6px;font-size:15px;display:flex;align-items:center;gap:6px}
 .tc h3 .tg{font-size:10px;font-weight:700;letter-spacing:.05em;color:#fff;background:var(--acc);border-radius:3px;padding:1px 5px}
@@ -128,9 +131,35 @@ svg.f{fill:currentColor;stroke:none}
 .tm .nm{flex:none;width:64px}
 .tm .st{flex:1;min-width:0;color:var(--mut);font-size:13px;font-variant-numeric:tabular-nums}
 .tm .st.on{color:var(--acc)}
-#tune footer{flex:none;display:flex;gap:8px;padding:10px 16px calc(12px + env(safe-area-inset-bottom,0px));border-top:.5px solid var(--sep)}
-#tune footer button{flex:1;height:44px;border-radius:22px;font-weight:600;background:var(--cell2)}
-#tgo{background:var(--acc)!important;color:#fff}
+.panel footer{flex:none;display:flex;gap:8px;padding:10px 16px calc(12px + env(safe-area-inset-bottom,0px));border-top:.5px solid var(--sep)}
+.panel footer button{flex:1;height:44px;border-radius:22px;font-weight:600;background:var(--cell2)}
+#tgo,#psave{background:var(--acc)!important;color:#fff}
+.tabs{flex:none;display:flex;gap:4px;padding:8px 16px 0;border-bottom:.5px solid var(--sep)}
+.tabs button{padding:8px 12px;font-size:14px;font-weight:600;color:var(--mut);border-bottom:2px solid transparent}
+.tabs button[aria-selected=true]{color:var(--txt);border-color:var(--acc)}
+.pane{flex:1;min-height:0;display:flex;flex-direction:column}
+.pg{padding:14px 0;border-bottom:.5px solid var(--sep)}
+.pg header{display:flex;align-items:center;gap:6px;margin-bottom:8px}
+.pg input{flex:1;min-width:0;font:inherit;font-size:16px;font-weight:600;color:inherit;background:none;border:0;border-bottom:1px dashed var(--sep);padding:2px 0}
+.pg .pdel{width:32px;height:32px;display:grid;place-items:center;border-radius:16px;color:var(--mut)}
+.pcams{display:flex;flex-wrap:wrap;gap:8px;min-height:60px;padding:8px;border-radius:12px;background:var(--cell2);border:1.5px dashed transparent}
+.pcams.over,.pnew.over{border-color:var(--acc)}
+.pcams .none{font-size:13px;color:var(--mut);align-self:center;padding:0 6px}
+.pcam{display:flex;align-items:center;gap:6px;height:44px;padding:0 14px 0 6px;border-radius:10px;font-size:14px;font-weight:500;background:var(--pg);border:.5px solid var(--sep);box-shadow:0 1px 3px #0003;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab}
+.pcam svg{width:18px;height:18px}
+.pcam .gr{color:var(--mut);width:14px}
+.pcam.lift{opacity:.3}
+#pghost{position:fixed;z-index:10;pointer-events:none;transform:translate(-50%,-50%) scale(1.06);box-shadow:0 6px 18px #0006}
+.pnew{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:60px;margin:14px 0;border-radius:12px;border:1.5px dashed var(--sep);color:var(--acc);font-size:14px;font-weight:600}
+.pnew small{font-weight:400;color:var(--mut)}
+.pk{width:100%;max-width:440px;border-collapse:collapse;margin-top:10px;font-size:14px}
+.pk th{font-size:12px;font-weight:600;color:var(--mut);text-align:center;padding:4px;width:96px}
+.pk th:first-child{text-align:left;width:auto}
+.pk td{padding:3px 4px;border-top:.5px solid var(--sep)}
+.pk td+td{text-align:center}
+.ck{width:24px;height:24px;border-radius:6px;border:2px solid var(--mut);display:inline-grid;place-items:center;vertical-align:middle}
+.ck[aria-pressed=true]{background:var(--acc);border-color:var(--acc)}
+.ck[aria-pressed=true]::after{content:"";width:10px;height:5px;border:2px solid #fff;border-top:0;border-right:0;transform:translateY(-1px) rotate(-45deg)}
 @media (min-width:900px){
 #app{max-width:none;display:grid;grid-template-columns:minmax(0,1fr) clamp(360px,32vw,460px);grid-template-rows:auto auto minmax(0,1fr)}
 #player{grid-column:1;grid-row:1/4;height:auto;border-right:.5px solid var(--sep)}
@@ -179,14 +208,22 @@ const HTML = `
     <button class="chip" data-tag="doorbell" aria-label="Rang the doorbell">Rang</button>
     <span class="sp"></span>
     <button class="chip" id="bdate" aria-label="Jump to a day"><input type="date" id="date" aria-label="Jump to a day"></button>
-    <button class="chip" id="btune" aria-label="Auto-tune detection" hidden></button>
+    <button class="chip" id="bset" aria-label="Settings"></button>
   </div>
   <main id="feed"><div id="more"></div></main>
-  <section id="tune" hidden>
-    <header><h2>Auto-tune detection</h2><button id="tclose" aria-label="Close"></button></header>
-    <div class="how">Pick what each camera should tune. Tuning starts at full sensitivity and turns it down while false alarms come more than about once a week. It takes at least two days, so it sees nights too. False alarms stay silent while a camera tunes; its real alerts say [TUNING].</div>
-    <div id="tlist"></div>
-    <footer><button id="tstop">Cancel tuning</button><button id="tgo">Auto-Tune</button></footer>
+  <section id="settings" class="panel" hidden>
+    <header><h2>Settings</h2><button id="sclose" aria-label="Close"></button></header>
+    <nav class="tabs" role="tablist"><button role="tab" data-tab="prefs" aria-selected="true">My feed</button><button role="tab" data-tab="tune" aria-selected="false" hidden>Auto-tune</button></nav>
+    <div class="pane" id="prefs">
+      <div class="how">Just for you. Drag cameras between groups, then pick what each group shows. Hidden clips aren't deleted: each day lists how many, and the People, Cars, Animals and Rang buttons still find them.</div>
+      <div id="plist"></div>
+      <footer><button id="psave">Save</button></footer>
+    </div>
+    <div class="pane" id="tune" hidden>
+      <div class="how">Pick what each camera should tune. Tuning starts at full sensitivity and turns it down while false alarms come more than about once a week. It takes at least two days, so it sees nights too. False alarms stay silent while a camera tunes; its real alerts say [TUNING].</div>
+      <div id="tlist"></div>
+      <footer><button id="tstop">Cancel tuning</button><button id="tgo">Auto-Tune</button></footer>
+    </div>
   </section>
   <div id="toast"></div>
 </div>`;
@@ -225,6 +262,23 @@ const label = (c) => c.said.join(' ') || kind(c.tags, c.sched);
 const icons = (c) => (c.sched ? svg('clock') : '') + (c.tags.length ? ordered(c.tags).map((t) => svg(t)).join('') : c.sched ? '' : svg('motion'));
 const esc = (s) => String(s).replace(/[&<>"]/g, (ch) => `&#${ch.charCodeAt(0)};`);
 
+// ---- feed settings (#24): each person's camera groups, and which kinds of clip each group shows
+const KINDS = { person: 'People', vehicle: 'Cars', animal: 'Animals', doorbell: 'Bell', motion: 'Motion only', sched: 'Scheduled' };
+const FEED_DEFAULT = ['person', 'vehicle', 'animal', 'doorbell', 'motion'];
+// A scheduled recording with tags counts as what was tagged; only a plain one is 'sched'.
+const kindsOf = (e) => e.tags.length ? e.tags : [e.sched ? 'sched' : 'motion'];
+// Saved groups, minus cameras that are gone; a camera no group names joins the first.
+function groupsFor(prefs, chs) {
+  const gs = prefs?.groups?.length
+    ? prefs.groups.map((g) => ({ name: g.name, feed: [...g.feed], cams: g.cams.filter((c) => chs.includes(c)) }))
+    : [{ name: 'All cameras', feed: [...FEED_DEFAULT], cams: [] }];
+  const named = new Set(gs.flatMap((g) => g.cams));
+  gs[0].cams.push(...chs.filter((c) => !named.has(c)));
+  return gs;
+}
+const feedOf = (gs) => new Map(gs.flatMap((g) => g.cams.map((c) => [c, new Set(g.feed)])));
+const shown = (e, feed) => kindsOf(e).some((k) => feed.get(e.cam)?.has(k) ?? true);
+
 class CameraCard extends HTMLElement {
   setConfig(config) { this._config = config || {}; }
   getCardSize() { return 12; }
@@ -243,7 +297,7 @@ function mount(host, config) {
   root.innerHTML = `<style>${STYLE}</style>${HTML}`;
   const $ = (s) => root.querySelector(s);
   const api = (path) => Promise.race([host.hass.callApi('GET', path), new Promise((_, no) => setTimeout(() => no(new Error('timed out')), 15000))]);
-  const S = { cams: [], recs: new Map(), byId: new Map(), hiddenSched: [], loaded: -1, oldest: 0, sched: false, pick: new Set(), tags: new Set(), view: { mode: 'grid' }, speed: 1, all: [], next: 0, quiet: null, open: new Set(), seeking: false, playSeq: 0, gen: 0, muted: true };
+  const S = { cams: [], recs: new Map(), byId: new Map(), hidden: [], loaded: -1, oldest: 0, showHidden: false, groups: [], pick: new Set(), tags: new Set(), view: { mode: 'grid' }, speed: 1, all: [], next: 0, quiet: null, open: new Set(), seeking: false, playSeq: 0, gen: 0, muted: true };
   const cam = {};
   const camDot = (ch) => PALETTE[S.cams.findIndex((c) => c.ch === ch) % PALETTE.length];
 
@@ -264,9 +318,10 @@ function mount(host, config) {
     const ids = S.pick.size ? S.pick : new Set(S.cams.map((c) => c.ch));
     const events = merge([...S.recs.values()].filter((c) => ids.has(c.cam)).sort((a, b) => a.start - b.start));
     S.byId = new Map(events.map((e) => [e.key, e]));
-    const plain = (e) => e.sched && !e.tags.length;
-    S.hiddenSched = !S.tags.size && !S.sched ? events.filter(plain) : [];
-    S.all = events.filter((e) => S.tags.size ? e.tags.some((t) => S.tags.has(t)) : S.sched || !plain(e));
+    // A kind chip asks for those clips, so it overrides the settings; otherwise the settings hide what they hide.
+    const fd = feedOf(S.groups);
+    S.hidden = !S.tags.size && !S.showHidden ? events.filter((e) => !shown(e, fd)) : [];
+    S.all = events.filter((e) => S.tags.size ? e.tags.some((t) => S.tags.has(t)) : S.showHidden || shown(e, fd));
   }
   // The integration hands out recordings in 5-minute slices; the NVR's own files are what count.
   // A motion file is one event: merge its slices and their tags. An always-save file (about an hour,
@@ -382,12 +437,12 @@ function mount(host, config) {
     const fut = i === 0 ? `<span class="fut" style="left:${(Date.now() - d.a) / DAYMS * 100}%"></span>` : '';
     return `<div class="rib" data-a="${d.a}" aria-label="Day timeline">${bars}${fut}</div><div class="hl"><span>12a</span><span>6a</span><span>12p</span><span>6p</span><span>12a</span></div>`;
   }
-  const hiddenOn = (i) => { const a = dayStart(i), b = dayStart(i - 1); return S.hiddenSched.filter((c) => c.start >= a && c.start < b).length; };
+  const hiddenOn = (i) => { const a = dayStart(i), b = dayStart(i - 1); return S.hidden.filter((c) => c.start >= a && c.start < b).length; };
   function daySection(i, d = dayUnits(i)) {
     const el = document.createElement('section');
     el.dataset.day = i;
     const n = d.inDay.length, hid = hiddenOn(i);
-    const untg = !S.tags.size && (hid || S.sched) ? `<button class="untg" data-untagged>${S.sched ? 'Hide scheduled recordings' : `+ ${hid} scheduled`}</button>` : '';
+    const untg = !S.tags.size && (hid || S.showHidden) ? `<button class="untg" data-untagged>${S.showHidden ? 'Hide them again' : `+ ${hid} hidden by your settings`}</button>` : '';
     el.innerHTML = `<div class="dh"><div class="tt">${dayName(i)}<span>${n ? `${n} clip${n > 1 ? 's' : ''}` : i ? 'No clips' : 'No activity yet'}</span></div>${ribbonHTML(d, i)}${untg}</div>`
       + d.units.map((u) => u.length > 1 ? burstHTML(u) : rowHTML(u[0])).join('');
     el.querySelectorAll('[data-still]').forEach((s) => stillIO.observe(s));
@@ -399,7 +454,7 @@ function mount(host, config) {
     el.className = 'quiet'; el.dataset.from = q.from; el.dataset.to = q.to;
     const nm = (i) => wmd(dayStart(i));
     el.textContent = `Nothing ${S.tags.size ? 'matching ' : ''}${q.from === q.to ? 'on ' + nm(q.from) : `from ${nm(q.to)} to ${nm(q.from)}`}`;
-    if (q.untg) { const b = document.createElement('button'); b.className = 'untg'; b.dataset.untagged = ''; b.dataset.day = q.from; b.textContent = `+ ${q.untg} scheduled`; el.append(document.createElement('br'), b); }
+    if (q.untg) { const b = document.createElement('button'); b.className = 'untg'; b.dataset.untagged = ''; b.dataset.day = q.from; b.textContent = `+ ${q.untg} hidden by your settings`; el.append(document.createElement('br'), b); }
     feed.insertBefore(el, more); S.quiet = null;
   }
   // One render at a time. rebuild() bumps gen, so a render waiting on the network gives up.
@@ -504,7 +559,7 @@ function mount(host, config) {
     }
     const u = e.target.closest('[data-untagged]');
     if (u) { // stay on the day the user tapped, rather than jumping to the top
-      S.sched = !S.sched;
+      S.showHidden = !S.showHidden;
       rebuild(+(u.dataset.day ?? u.closest('section')?.dataset.day ?? 0));
       return;
     }
@@ -814,8 +869,103 @@ function mount(host, config) {
   }
   $('#fnx').addEventListener('click', () => noteFor && F.get(noteFor) && unflag(noteFor));
 
+  // ---- settings: one panel, a tab each. My feed (#24) is anyone's own; Auto-tune is admins' (below)
+  const setEl = $('#settings'), tabsEl = setEl.querySelector('.tabs'), onTab = {};
+  function showTab(t) {
+    for (const b of tabsEl.children) {
+      const on = b.dataset.tab === t;
+      b.setAttribute('aria-selected', on);
+      setEl.querySelector(`#${b.dataset.tab}`).hidden = !on;
+      onTab[b.dataset.tab]?.(on && !setEl.hidden);
+    }
+  }
+  tabsEl.addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) showTab(b.dataset.tab); });
+  $('#bset').innerHTML = svg('tune'); $('#sclose').innerHTML = svg('x');
+  $('#bset').addEventListener('click', () => {
+    draft = S.groups.map((g) => ({ ...g, cams: [...g.cams], feed: [...g.feed] }));
+    drawPrefs(); setEl.hidden = false; showTab('prefs');
+  });
+  $('#sclose').addEventListener('click', () => { setEl.hidden = true; showTab('prefs'); });
+
+  // My feed: each person's camera groups and the kinds of clip each shows, saved per Home Assistant user
+  const plist = $('#plist');
+  let draft = [];
+  const tile = (ch) => `<button class="pcam" data-ch="${ch}" style="box-shadow:inset 3px 0 ${camDot(ch)},0 1px 3px #0003">`
+    + `${svg('grip', 'gr')}${svg('cam')}${esc(cam[ch].short)}</button>`;
+  function drawPrefs() {
+    plist.innerHTML = draft.map((g, i) => `<div class="pg" data-g="${i}"><header>`
+      + `<input value="${esc(g.name)}" aria-label="Group name" maxlength="40">`
+      + (draft.length > 1 ? `<button class="pdel" data-del="${i}" aria-label="Remove group">${svg('x')}</button>` : '') + '</header>'
+      + `<div class="pcams" data-g="${i}">${g.cams.map(tile).join('') || '<span class="none">Drag cameras here</span>'}</div>`
+      + '<table class="pk"><thead><tr><th></th><th>Show in feed</th><th>Push me<br>(soon)</th></tr></thead><tbody>'
+      + Object.entries(KINDS).map(([k, n]) => `<tr><td>${n}</td>`
+        + `<td><button class="ck" data-kind="${k}" aria-pressed="${g.feed.includes(k)}" aria-label="Show ${n} in feed"></button></td>`
+        + `<td><button class="ck" disabled aria-label="Push ${n} (coming soon)"></button></td></tr>`).join('')
+      + '</tbody></table></div>').join('')
+      + `<button class="pnew" data-g="new">${svg('plus')}New group <small>tap, or drop a camera here</small></button>`;
+  }
+  // Names are typed into inputs that aren't redrawn: read them back before anything redraws.
+  const keepNames = () => plist.querySelectorAll('.pg input').forEach((x, i) => { draft[i].name = x.value; });
+  const newGroup = (cams = []) => { draft.push({ name: `Group ${draft.length + 1}`, cams, feed: [...FEED_DEFAULT] }); };
+  plist.addEventListener('click', (e) => {
+    const k = e.target.closest('[data-kind]'), d = e.target.closest('[data-del]');
+    if (k) {
+      const f = draft[+k.closest('.pg').dataset.g].feed, x = k.dataset.kind;
+      f.includes(x) ? f.splice(f.indexOf(x), 1) : f.push(x);
+      k.setAttribute('aria-pressed', f.includes(x));
+    } else if (d) {
+      keepNames();
+      const [g] = draft.splice(+d.dataset.del, 1);
+      draft[0].cams.push(...g.cams); // a removed group's cameras go to the first group
+      drawPrefs();
+    } else if (e.target.closest('.pnew')) {
+      keepNames(); newGroup(); drawPrefs(); plist.scrollTop = plist.scrollHeight;
+    }
+  });
+  // Pointer events rather than HTML drag-and-drop, which phones don't do.
+  let drag = null;
+  function moveDrag(e) {
+    if (!drag) return;
+    drag.ghost.style.left = `${e.clientX}px`; drag.ghost.style.top = `${e.clientY}px`;
+    const at = root.elementFromPoint(e.clientX, e.clientY);
+    const over = at?.closest('.pnew') || at?.closest('.pg')?.querySelector('.pcams') || null;
+    if (over !== drag.over) { drag.over?.classList.remove('over'); over?.classList.add('over'); drag.over = over; }
+  }
+  function endDrag() {
+    if (!drag) return;
+    const { ch, ghost, over, c } = drag; drag = null;
+    ghost.remove(); c.classList.remove('lift'); over?.classList.remove('over');
+    if (!over) return;
+    keepNames();
+    for (const g of draft) g.cams = g.cams.filter((x) => x !== ch);
+    over.dataset.g === 'new' ? newGroup([ch]) : draft[+over.dataset.g].cams.push(ch);
+    drawPrefs();
+  }
+  plist.addEventListener('pointerdown', (e) => {
+    const c = e.target.closest('.pcam'); if (!c) return;
+    e.preventDefault();
+    const ghost = c.cloneNode(true); ghost.id = 'pghost'; setEl.append(ghost);
+    drag = { c, ch: +c.dataset.ch, ghost, over: null };
+    c.classList.add('lift'); c.setPointerCapture(e.pointerId);
+    moveDrag(e);
+  });
+  plist.addEventListener('pointermove', moveDrag);
+  plist.addEventListener('pointerup', endDrag);
+  plist.addEventListener('pointercancel', endDrag);
+  $('#psave').addEventListener('click', async () => {
+    keepNames();
+    const b = $('#psave'); b.disabled = true;
+    try {
+      S.prefs = await host.hass.callApi('POST', 'reolink/prefs', { groups: draft });
+      S.groups = groupsFor(S.prefs, S.cams.map((c) => c.ch));
+      setEl.hidden = true; S.showHidden = false;
+      await rebuild();
+      toast('Saved');
+    } catch (e) { toast(`Couldn't save (${errText(e)})`); } finally { b.disabled = false; }
+  });
+
   // ---- auto-tune (#3): admins only; the integration refuses everyone else too
-  const tuneEl = $('#tune'), tlist = $('#tlist'), btune = $('#btune');
+  const tlist = $('#tlist');
   const TMODES = { person: 'People', vehicle: 'Cars', animal: 'Animals' };
   const T = { cams: [], pick: new Map(), timer: null, busy: false };
   const tstat = (m) => {
@@ -860,14 +1010,13 @@ function mount(host, config) {
   }
   const tuning = (pred) => Object.fromEntries(T.cams.map((c) => [c.ch, Object.keys(c.modes).filter((k) => pred(c, k))]).filter(([, ms]) => ms.length));
   if (host.hass.user?.is_admin) {
-    btune.hidden = false; btune.innerHTML = svg('tune');
-    $('#tclose').innerHTML = svg('x');
-    btune.addEventListener('click', () => {
-      tuneEl.hidden = false; tlist.innerHTML = '<div class="end">Loading…</div>';
+    tabsEl.querySelector('[data-tab=tune]').hidden = false;
+    onTab.tune = (on) => {
+      if (!on) { clearInterval(T.timer); T.timer = null; return; }
+      tlist.innerHTML = '<div class="end">Loading…</div>';
       loadTune().catch((e) => { tlist.innerHTML = `<div class="end">Couldn't load tuning (${esc(errText(e))}).</div>`; });
       T.timer ??= setInterval(() => { if (!document.hidden && !T.busy) loadTune().catch(() => {}); }, 10000);
-    });
-    $('#tclose').addEventListener('click', () => { tuneEl.hidden = true; clearInterval(T.timer); T.timer = null; });
+    };
     tlist.addEventListener('click', (e) => {
       const b = e.target.closest('.tm');
       if (!b) return;
@@ -889,6 +1038,7 @@ function mount(host, config) {
     $('#cap').textContent = '';
     more.className = 'end'; more.textContent = 'Loading…';
     let j;
+    const prefs = api('reolink/prefs').catch(() => null); // an older integration has none: everything shows
     try { j = await fetchDays(0, 0); } catch (e) { more.textContent = `Couldn't reach the cameras (${errText(e)}).`; return; }
     const ents = host.hass.entities || {}, devs = host.hass.devices || {};
     for (const c of j.cameras) {
@@ -900,6 +1050,8 @@ function mount(host, config) {
       };
     }
     S.cams = j.cameras;
+    S.prefs = await prefs;
+    S.groups = groupsFor(S.prefs, S.cams.map((c) => c.ch));
     const oldest = Math.min(...j.cameras.map((c) => c.oldest ? fromIso(c.oldest) : Date.now()));
     S.oldest = oldest; S.days = dayIndex(oldest); S.t0 = dayStart(0);
     for (const r of j.recordings) S.recs.set(r.id, toRec(r));
