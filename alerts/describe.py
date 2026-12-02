@@ -62,7 +62,12 @@ def decide_request(args):
 
 def ask(cfg, files, timeout=15):
     """The model's answers about these pictures, keyed by question. Paid."""
-    req = urllib.request.Request(DECISIONS, json.dumps(decide_request(questions(cfg, files))).encode(),
+    return post(questions(cfg, files), timeout)
+
+
+def post(args, timeout=15):
+    """The decisions API's answers to questions()-style args. Paid."""
+    req = urllib.request.Request(DECISIONS, json.dumps(decide_request(args)).encode(),
                                  {"Content-Type": "application/json", "x-goog-api-key": os.environ["GEMINI_API_KEY"]})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         body = json.loads(r.read())
@@ -83,7 +88,7 @@ def named(cfg, answers):
     return [(names.get(k, k), v.get("answer") or v.get("choice"), v["confidence"]) for k, v in answers.items()]
 
 
-def budget(path, limit, today):
+def budget(path, limit, today, what="Descriptions"):
     """A check to run before each paid call: budget(...)(camera) -> (go ahead, warning to pass on)."""
     def spend(camera):
         with open(path, "a+") as f:
@@ -100,7 +105,7 @@ def budget(path, limit, today):
                 s["by"][camera] = s["by"].get(camera, 0) + 1
             elif not s["warned"]:
                 top = max(s["by"], key=s["by"].get, default=camera)
-                warning = (f"Descriptions have stopped until tomorrow: today's limit of {limit} is used up. "
+                warning = (f"{what} have stopped until tomorrow: today's limit of {limit} is used up. "
                            f"{top.replace('_', ' ').capitalize()} used the most ({s['by'].get(top, 0)}).")
                 s["warned"] = True
             f.seek(0)

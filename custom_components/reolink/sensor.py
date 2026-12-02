@@ -33,6 +33,7 @@ from .entity import (
     ReolinkHostEntityDescription,
 )
 from .util import ReolinkConfigEntry, ReolinkData
+from .states import async_state_sensors  # camera-card#6
 
 PARALLEL_UPDATES = 0
 
@@ -240,6 +241,7 @@ async def async_setup_entry(
         for hdd_index in reolink_data.host.api.hdd_list
         if entity_description.supported(reolink_data.host.api, hdd_index)
     )
+    entities.extend(await async_state_sensors(hass, config_entry))  # camera-card#6
     async_add_entities(entities)
 
 

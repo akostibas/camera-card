@@ -54,6 +54,7 @@ from .exceptions import (
 )
 from .host import ReolinkHost
 from .pushes import async_setup_pushes
+from .states import async_setup_states
 from .services import async_setup_services
 from .util import ReolinkConfigEntry, ReolinkData, get_device_uid_and_ch, get_store
 from .card_api import RecordingsView, StillView
@@ -320,6 +321,7 @@ async def async_setup_entry(
 
     await hass.config_entries.async_forward_entry_setups(config_entry, PLATFORMS)
     async_setup_pushes(hass, config_entry)  # camera-card#2: after the platforms, whose entities it follows
+    async_setup_states(hass, config_entry)  # camera-card#6: likewise
 
 
 async def register_callbacks(
