@@ -263,7 +263,7 @@ const icons = (c) => (c.sched ? svg('clock') : '') + (c.tags.length ? ordered(c.
 const esc = (s) => String(s).replace(/[&<>"]/g, (ch) => `&#${ch.charCodeAt(0)};`);
 
 // ---- feed settings (#24): each person's camera groups, and which kinds of clip each group shows
-const KINDS = { person: 'People', vehicle: 'Cars', animal: 'Animals', doorbell: 'Bell', motion: 'Motion only', sched: 'Scheduled' };
+const KINDS = { person: 'People', vehicle: 'Cars', animal: 'Animals', doorbell: 'Door bell', motion: 'Motion only', sched: 'Scheduled recordings' };
 const FEED_DEFAULT = ['person', 'vehicle', 'animal', 'doorbell', 'motion'];
 // A scheduled recording with tags counts as what was tagged; only a plain one is 'sched'.
 const kindsOf = (e) => e.tags.length ? e.tags : [e.sched ? 'sched' : 'motion'];
