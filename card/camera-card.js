@@ -157,6 +157,7 @@ svg.f{fill:currentColor;stroke:none}
 .pk th:first-child{text-align:left;width:auto}
 .pk td{padding:3px 4px;border-top:.5px solid var(--sep)}
 .pk td+td{text-align:center}
+.pnote{font-size:12px;color:var(--mut);padding:6px 4px 0}
 .ck{width:24px;height:24px;border-radius:6px;border:2px solid var(--mut);display:inline-grid;place-items:center;vertical-align:middle}
 .ck[aria-pressed=true]{background:var(--acc);border-color:var(--acc)}
 .ck[aria-pressed=true]::after{content:"";width:10px;height:5px;border:2px solid #fff;border-top:0;border-right:0;transform:translateY(-1px) rotate(-45deg)}
@@ -215,7 +216,7 @@ const HTML = `
     <header><h2>Settings</h2><button id="sclose" aria-label="Close"></button></header>
     <nav class="tabs" role="tablist"><button role="tab" data-tab="prefs" aria-selected="true">My feed</button><button role="tab" data-tab="tune" aria-selected="false" hidden>Auto-tune</button></nav>
     <div class="pane" id="prefs">
-      <div class="how">Just for you. Drag cameras between groups, then pick what each group shows. Hidden clips aren't deleted: each day lists how many, and the People, Cars, Animals and Rang buttons still find them.</div>
+      <div class="how">Just for you. Drag cameras between groups, then pick what each group shows and what it pushes to the Home Assistant app on your phone. Hidden clips aren't deleted: each day lists how many, and the People, Cars, Animals and Rang buttons still find them.</div>
       <div id="plist"></div>
       <footer><button id="psave">Save</button></footer>
     </div>
@@ -263,15 +264,15 @@ const icons = (c) => (c.sched ? svg('clock') : '') + (c.tags.length ? ordered(c.
 const esc = (s) => String(s).replace(/[&<>"]/g, (ch) => `&#${ch.charCodeAt(0)};`);
 
 // ---- feed settings (#24): each person's camera groups, and which kinds of clip each group shows
-const KINDS = { person: 'People', vehicle: 'Cars', animal: 'Animals', doorbell: 'Bell', motion: 'Motion only', sched: 'Scheduled' };
+const KINDS = { person: 'People', vehicle: 'Cars', animal: 'Animals', doorbell: 'Door bell', motion: 'Motion only', sched: 'Scheduled recordings' };
 const FEED_DEFAULT = ['person', 'vehicle', 'animal', 'doorbell', 'motion'];
 // A scheduled recording with tags counts as what was tagged; only a plain one is 'sched'.
 const kindsOf = (e) => e.tags.length ? e.tags : [e.sched ? 'sched' : 'motion'];
 // Saved groups, minus cameras that are gone; a camera no group names joins the first.
 function groupsFor(prefs, chs) {
   const gs = prefs?.groups?.length
-    ? prefs.groups.map((g) => ({ name: g.name, feed: [...g.feed], cams: g.cams.filter((c) => chs.includes(c)) }))
-    : [{ name: 'All cameras', feed: [...FEED_DEFAULT], cams: [] }];
+    ? prefs.groups.map((g) => ({ name: g.name, feed: [...g.feed], push: [...g.push || []], cams: g.cams.filter((c) => chs.includes(c)) }))
+    : [{ name: 'All cameras', feed: [...FEED_DEFAULT], push: [], cams: [] }];
   const named = new Set(gs.flatMap((g) => g.cams));
   gs[0].cams.push(...chs.filter((c) => !named.has(c)));
   return gs;
@@ -882,7 +883,7 @@ function mount(host, config) {
   tabsEl.addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) showTab(b.dataset.tab); });
   $('#bset').innerHTML = svg('tune'); $('#sclose').innerHTML = svg('x');
   $('#bset').addEventListener('click', () => {
-    draft = S.groups.map((g) => ({ ...g, cams: [...g.cams], feed: [...g.feed] }));
+    draft = S.groups.map((g) => ({ ...g, cams: [...g.cams], feed: [...g.feed], push: [...g.push] }));
     drawPrefs(); setEl.hidden = false; showTab('prefs');
   });
   $('#sclose').addEventListener('click', () => { setEl.hidden = true; showTab('prefs'); });
@@ -897,20 +898,25 @@ function mount(host, config) {
       + `<input value="${esc(g.name)}" aria-label="Group name" maxlength="40">`
       + (draft.length > 1 ? `<button class="pdel" data-del="${i}" aria-label="Remove group">${svg('x')}</button>` : '') + '</header>'
       + `<div class="pcams" data-g="${i}">${g.cams.map(tile).join('') || '<span class="none">Drag cameras here</span>'}</div>`
-      + '<table class="pk"><thead><tr><th></th><th>Show in feed</th><th>Push me<br>(soon)</th></tr></thead><tbody>'
+      + '<table class="pk"><thead><tr><th></th><th>Show in feed</th><th>Push me</th></tr></thead><tbody>'
       + Object.entries(KINDS).map(([k, n]) => `<tr><td>${n}</td>`
-        + `<td><button class="ck" data-kind="${k}" aria-pressed="${g.feed.includes(k)}" aria-label="Show ${n} in feed"></button></td>`
-        + `<td><button class="ck" disabled aria-label="Push ${n} (coming soon)"></button></td></tr>`).join('')
-      + '</tbody></table></div>').join('')
+        + `<td><button class="ck" data-col="feed" data-kind="${k}" aria-pressed="${g.feed.includes(k)}" aria-label="Show ${n} in feed"></button></td>`
+        + `<td><button class="ck" data-col="push" data-kind="${k}" aria-pressed="${g.push.includes(k)}" aria-label="Push ${n} to my phone"`
+        + `${canPush(g).has(k) ? '' : ' disabled'}></button></td></tr>`).join('')
+      + '</tbody></table>'
+      + (Object.keys(KINDS).some((k) => k !== 'sched' && !canPush(g).has(k)) ? '<div class="pnote">Greyed out: no camera in this group alerts on that yet.</div>' : '')
+      + '</div>').join('')
       + `<button class="pnew" data-g="new">${svg('plus')}New group <small>tap, or drop a camera here</small></button>`;
   }
   // Names are typed into inputs that aren't redrawn: read them back before anything redraws.
   const keepNames = () => plist.querySelectorAll('.pg input').forEach((x, i) => { draft[i].name = x.value; });
-  const newGroup = (cams = []) => { draft.push({ name: `Group ${draft.length + 1}`, cams, feed: [...FEED_DEFAULT] }); };
+  const newGroup = (cams = []) => { draft.push({ name: `Group ${draft.length + 1}`, cams, feed: [...FEED_DEFAULT], push: [] }); };
+  // Only what a camera already alerts on can reach a phone (the integration's pushable, from the household's alert settings).
+  const canPush = (g) => new Set(g.cams.flatMap((ch) => S.prefs?.pushable?.[ch] || []));
   plist.addEventListener('click', (e) => {
     const k = e.target.closest('[data-kind]'), d = e.target.closest('[data-del]');
     if (k) {
-      const f = draft[+k.closest('.pg').dataset.g].feed, x = k.dataset.kind;
+      const f = draft[+k.closest('.pg').dataset.g][k.dataset.col], x = k.dataset.kind;
       f.includes(x) ? f.splice(f.indexOf(x), 1) : f.push(x);
       k.setAttribute('aria-pressed', f.includes(x));
     } else if (d) {

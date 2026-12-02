@@ -53,6 +53,7 @@ def async_setup_unpushed(hass) -> None:
     from homeassistant.helpers import entity_registry as er
     from homeassistant.util import dt as dt_util
 
+    from . import prefs
     from .const import DOMAIN
     from .util import get_host
 
@@ -146,8 +147,7 @@ def async_setup_unpushed(hass) -> None:
         if status == 0 and text:
             await _call("keep_description", {"channel": ch, "time": at, "text": text}, response=False)
         elif status == 3 and text:
-            await hass.services.async_call("notify", settings.get("notify", "pushover"),
-                                           {"title": "Camera descriptions", "message": text})
+            await prefs.async_warn(hass, settings, "Camera descriptions", text)
         elif status not in (0, 3):
             log.warning("Unpushed %s %s: describer exited %s", name, trigger, status)
 

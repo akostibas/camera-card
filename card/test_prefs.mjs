@@ -11,6 +11,7 @@ const clip = (cam, tags, sched = false) => ({ cam, tags, sched });
 // Nothing saved: one group with every camera, showing what the card always showed (plain scheduled tucked away).
 let gs = groupsFor(null, [0, 1, 5]);
 assert.deepEqual(gs.map((g) => g.cams), [[0, 1, 5]]);
+assert.deepEqual(gs[0].push, []); // nothing pushes to a phone until its owner asks
 let fd = feedOf(gs);
 assert.ok(shown(clip(5, ['vehicle']), fd));
 assert.ok(shown(clip(5, []), fd)); // motion only

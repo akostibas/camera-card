@@ -59,3 +59,5 @@ beside a time whenever the phone's clock reads differently. `node card/test_time
 Use it as the only card in a panel view. `bin/dev-push` tags the committed card as a
 release candidate and installs it on the Home Assistant host (which restarts, ~1 min). It reads
 where to deploy from a gitignored `.dev-push.env`; run it once to see what that file needs.
+`bin/release -m "summary"` cuts a real release from `main`: it tags and pushes it, then pins it in
+the deploy repo. `-n` shows every step without changing anything; `--deploy` also installs it.
