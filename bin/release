@@ -1,0 +1,104 @@
+#!/bin/sh
+# Release the card: tag vX.Y.Z on main, push the tag, and pin it in the deploy repo (branch, merge, push).
+# Usage: bin/release [-n] [--deploy] -m "summary" [vX.Y.Z]   (default: the next minor after the latest release)
+#   -n        dry run: run every check, print every command, change nothing
+#   --deploy  also install the new pin on the Home Assistant host
+# Public repo: where to deploy lives in .dev-push.env (gitignored), never in this file.
+set -eu
+cd "$(dirname "$0")/.."
+die() { echo "release: $*" >&2; exit 1; }
+
+dry='' deploy='' msg='' ver=''
+while [ $# -gt 0 ]; do
+  case $1 in
+    -n|--dry-run) dry=1 ;;
+    --deploy) deploy=1 ;;
+    -m) [ $# -ge 2 ] || die "-m needs a summary"; msg=$2; shift ;;
+    -h|--help) sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    v[0-9]*) ver=$1 ;;
+    *) die "unknown argument '$1' (usage: bin/release [-n] [--deploy] -m \"summary\" [vX.Y.Z])" ;;
+  esac
+  shift
+done
+[ -n "$msg" ] || die "no summary: pass -m \"what this release changes\" (it goes in the tag and the deploy repo's commits)"
+
+# shellcheck source=/dev/null
+[ -f .dev-push.env ] && . ./.dev-push.env
+: "${INFRA_DIR:?release: put INFRA_DIR=<checkout of the repo that deploys the card> in .dev-push.env}"
+: "${HA_HOST:?release: put HA_HOST=<name the deploy repo knows the Home Assistant host by> in .dev-push.env}"
+[ -d "$INFRA_DIR/.git" ] || [ -f "$INFRA_DIR/.git" ] || die "no git checkout at INFRA_DIR=$INFRA_DIR (fix .dev-push.env)"
+pin_file=ansible/host_vars/$HA_HOST.yml
+
+show() { printf '+ %s' "$1"; shift; for a; do case $a in *[!A-Za-z0-9_./:=@-]*|'') printf " '%s'" "$a" ;; *) printf ' %s' "$a" ;; esac; done; echo; }
+run() { show "$@"; [ -n "$dry" ] || "$@"; }
+in_infra() { show "(in $INFRA_DIR)" "$@"; [ -n "$dry" ] || (cd "$INFRA_DIR" && "$@"); }
+
+check_main() {
+  name=$1; shift
+  br=$(git "$@" branch --show-current)
+  [ "$br" = main ] || die "$name is on '$br', not main: switch to main first"
+  [ -z "$(git "$@" status --porcelain --untracked-files=no)" ] || die "$name has uncommitted changes: commit or discard them first"
+  git "$@" fetch -q --tags origin
+}
+
+echo "== camera-card"
+check_main camera-card -C .
+[ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] \
+  || die "camera-card main is not at origin/main ($(git rev-list --count HEAD..origin/main) behind, $(git rev-list --count origin/main..HEAD) ahead): pull or push first"
+node --check card/camera-card.js
+latest=$(git tag -l 'v*' | grep -v -- -rc | sort -V | tail -1 || true)
+tag=${ver:-$(echo "${latest:-v0.0.0}" | awk -F. '{print $1 "." $2+1 ".0"}')}
+echo "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || die "'$tag' is not a release version: use vX.Y.Z"
+echo "main @ $(git rev-parse --short HEAD); latest release ${latest:-none}; this release $tag"
+[ -z "$(git tag -l "$tag")" ] || die "tag $tag already exists: pass a different version"
+done_tag=$(git tag -l 'v*' --points-at HEAD | grep -v -- -rc || true)
+[ -z "$done_tag" ] || die "HEAD is already released as $done_tag: nothing new to release"
+
+echo "== deploy repo ($INFRA_DIR)"
+check_main "deploy repo" -C "$INFRA_DIR"
+behind=$(git -C "$INFRA_DIR" rev-list --count HEAD..origin/main)
+ahead=$(git -C "$INFRA_DIR" rev-list --count origin/main..HEAD)
+[ "$ahead" = 0 ] || die "deploy repo main is $ahead commit(s) ahead of origin: push or reset them first"
+echo "main @ $(git -C "$INFRA_DIR" rev-parse --short HEAD) ($behind behind origin)"
+branch=camera-card-$tag
+! git -C "$INFRA_DIR" show-ref -q --verify "refs/heads/$branch" || die "deploy repo already has a branch $branch: merge or delete it first"
+# Check the pin at origin/main: the local file may be behind until the pull below.
+pin=$(git -C "$INFRA_DIR" show "origin/main:$pin_file" 2>/dev/null | grep -E '^camera_card_version: "v[^"]*"' || true)
+[ -n "$pin" ] || die "no 'camera_card_version: \"vX.Y.Z\"' line in $pin_file of the deploy repo"
+new_pin=$(echo "$pin" | sed "s/\"v[^\"]*\"/\"$tag\"/")
+echo "pin: $pin"
+echo "  -> $new_pin"
+[ -n "$dry" ] && echo "== dry run: nothing below is executed"
+
+# Pull before tagging, so a failed pull leaves no pushed tag behind.
+[ "$behind" = 0 ] || run git -C "$INFRA_DIR" pull -q --ff-only
+echo "== tag and push"
+run git tag -a "$tag" -m "$tag: $msg"
+run git push origin "$tag"
+
+echo "== pin in the deploy repo"
+wt=${TMPDIR:-/tmp}; wt=${wt%/}/$branch.$$
+run git -C "$INFRA_DIR" worktree add -q -b "$branch" "$wt" main
+echo "+ edit $wt/$pin_file: camera_card_version -> \"$tag\""
+if [ -z "$dry" ]; then
+  sed "s/^\(camera_card_version: \)\"v[^\"]*\"/\1\"$tag\"/" "$wt/$pin_file" > "$wt/$pin_file.new"
+  mv "$wt/$pin_file.new" "$wt/$pin_file"
+  git -C "$wt" diff --stat
+fi
+run git -C "$wt" commit -q -am "$HA_HOST: camera-card $tag, $msg"
+# Remove the temp worktree first: work merge only cleans up worktrees it finds, and this one is outside the repo.
+run git -C "$INFRA_DIR" worktree remove "$wt"
+in_infra work merge "$branch" -m "Pin camera-card $tag: $msg"
+run git -C "$INFRA_DIR" push
+
+deploy_cmd="mise exec -- infra apply ansible --host \"$HA_HOST\" --tags camera-card --yes"
+echo "== deploy"
+echo "Other agent sessions may be deploying to $HA_HOST: tell them before you deploy."
+if [ -n "$deploy" ]; then
+  # mise: the deploy repo pins its own Go, and the current infra build lives under that toolchain
+  in_infra mise exec -- infra apply ansible --host "$HA_HOST" --tags camera-card --yes
+  [ -n "$dry" ] || echo "$HA_HOST now serves $tag; Home Assistant restarts (~1 min), then reload the dashboard"
+else
+  echo "Next step, from $INFRA_DIR:"
+  echo "  $deploy_cmd"
+fi
