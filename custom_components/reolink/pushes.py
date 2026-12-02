@@ -71,6 +71,22 @@ def notification(e: dict, text: str, tune: dict | None, snapshot: str | None, li
     return {"title": e["title"], "message": ("[TUNING] " if tune and tune.get("tuning") else "") + text, "data": data}
 
 
+# The card's name for each trigger, as people pick them in Settings (prefs.KINDS).
+CARD_KIND = {"Person": "person", "Vehicle": "vehicle", "Animal": "animal", "Visitor": "doorbell", "Motion": "motion"}
+
+
+def app_notification(e: dict, text: str, tune: dict | None, image: str | None, page: str | None) -> dict:
+    """The same alert for the Home Assistant app (#33): picture, a tap opens the live view, priority as iOS levels."""
+    data: dict = {}
+    if image:
+        data["image"] = image
+    if page:
+        data |= {"url": page, "clickAction": page}  # iOS reads url, Android clickAction
+    if e["priority"] >= 1:  # Pushover's high priority: through Focus, but not past silent mode
+        data["push"] = {"interruption-level": "time-sensitive"}
+    return {"title": e["title"], "message": ("[TUNING] " if tune and tune.get("tuning") else "") + text, "data": data}
+
+
 def unique_ids(host, ch: int, key: str) -> list[str]:
     """What this integration names a channel's entity, as entity.ReolinkChannelCoordinatorEntity does."""
     ids = [f"{host.unique_id}_{ch}_{key}"]
@@ -93,6 +109,7 @@ def async_setup_pushes(hass, config_entry) -> None:
     from homeassistant.helpers.event import async_track_state_change_event
 
     from .const import DOMAIN
+    from . import prefs  # module, not function: the test swaps in its own targets
     from .tuning import SETTINGS_FILE
 
     log = logging.getLogger(__name__)
@@ -176,6 +193,17 @@ def async_setup_pushes(hass, config_entry) -> None:
                 log.info("Alert %s (%s): %s", e["key"], trigger, text)
             else:
                 log.warning("Alert %s (%s) not sent through notify.%s: %s", e["key"], trigger, notify, text)
+            # The query string gives each alert's picture its own URL: the next alert rewrites the file.
+            image = f"/local/{e['key']}_latest.jpg?{int(at.timestamp())}" if snapshot else None
+            page = f"/{dash.strip('/')}?live={camera}" if dash and camera else None
+            try:
+                targets = await prefs.async_push_targets(hass, e["channel"], CARD_KIND.get(trigger, ""))
+            except Exception as err:  # noqa: BLE001 - never hold back the card's words for it
+                log.warning("Alert %s: couldn't tell whose phones want it: %s", e["key"], err)
+                targets = []
+            for svc in targets:
+                sent = await _service("notify", svc, app_notification(e, text, tune, image, page))
+                log.info("Alert %s (%s) %s notify.%s", e["key"], trigger, "sent through" if sent else "NOT sent through", svc)
         else:
             log.info("Alert %s (%s): not pushed, Auto-Tune calls it a false alarm: %s", e["key"], trigger, text)
         # After the push, so it never delays it: the card shows the same words on this recording.
@@ -270,6 +298,12 @@ if __name__ == "__main__":  # python3 pushes.py
                  "data": {"priority": 0, "attachment": "/config/www/side_yard_latest.jpg",
                           "url": "homeassistant://navigate/cams/0?live=camera.side_yard_fluent", "url_title": "Open live view"}}
     assert notification(side, "x", None, None, None) == {"title": "Side yard", "message": "x", "data": {"priority": 0}}
+
+    a = app_notification(side, "Someone was spotted.", None, "/local/side_yard_latest.jpg?1", "/cams/0?live=camera.side_yard_fluent")
+    assert a == {"title": "Side yard", "message": "Someone was spotted.",
+                 "data": {"image": "/local/side_yard_latest.jpg?1", "url": "/cams/0?live=camera.side_yard_fluent",
+                          "clickAction": "/cams/0?live=camera.side_yard_fluent"}}
+    assert app_notification(found[0], "Someone rang.", None, None, None)["data"] == {"push": {"interruption-level": "time-sensitive"}}
 
     import yaml
 

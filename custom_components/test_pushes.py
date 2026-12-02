@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from homeassistant.core import HomeAssistant, SupportsResponse  # noqa: E402
 from homeassistant.helpers import entity_registry as er  # noqa: E402
 
-from custom_components.reolink import pushes  # noqa: E402
+from custom_components.reolink import prefs, pushes  # noqa: E402
 
 SETTINGS = """
 notify: phone
@@ -57,6 +57,13 @@ async def main() -> None:
         hass.services.async_register("reolink", "save_keyframes", service("frames", lambda c: {"files": [f"{d}/k.jpg"]}), supports_response=only)
         hass.services.async_register("reolink", "keep_description", service("keep"))
         hass.services.async_register("notify", "phone", service("notify"))
+        hass.services.async_register("notify", "mobile_app_pocket", service("app"))
+        asked = []
+
+        async def targets(hass, ch, kind):  # someone pushes the doorbell to their phone; nobody pushes the yard
+            asked.append((ch, kind))
+            return ["mobile_app_pocket"] if kind == "doorbell" else []
+        prefs.async_push_targets = targets
         pushes.async_setup_pushes(hass, entry)
         for _ in range(100):  # setup is a background task, which async_block_till_done doesn't wait for
             if hass.bus.async_listeners().get("state_changed"):
@@ -79,11 +86,21 @@ async def main() -> None:
         sent = [c for n, c in got if n == "notify"]
         assert sent and sent[0]["title"] == "Door" and sent[0]["message"] == "A man is Visitor here." \
             and sent[0]["data"]["priority"] == 1, got
-        assert [n for n, _ in got] == ["verdict", "notify", "keep"], "snapshot only: no footage wait"
+        assert [n for n, _ in got] == ["verdict", "notify", "app", "keep"], "snapshot only: no footage wait"
+        app = got[2][1]
+        assert asked[-1] == (5, "doorbell") and app["message"] == "A man is Visitor here." \
+            and app["data"] == {"push": {"interruption-level": "time-sensitive"}}, app  # no camera here: no picture or page
+
+        asked.clear()
+        prefs.async_push_targets = None  # broken lookup: the alert still goes out and the card still gets its words
+        got = await fire("binary_sensor.door_visitor", 15)
+        assert [n for n, _ in got] == ["verdict", "notify", "keep"], got
+        prefs.async_push_targets = targets
 
         got = await fire("binary_sensor.yard_person", 15)
         assert [n for n, _ in got] == ["frames", "verdict", "notify", "keep"], got
         assert got[2][1]["data"]["url"] == "homeassistant://navigate/cams/0?live=camera.yard_fluent"
+        assert asked[-1] == (1, "person"), "nobody pushes yard people: no app call"
         assert await fire("binary_sensor.yard_person", 0.3) == [], "inside the cooldown: dropped"
         await asyncio.sleep(1.2)  # the cooldown is over
         assert await fire("binary_sensor.yard_person", 15), "after the cooldown: alerts again"
