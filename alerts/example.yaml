@@ -101,7 +101,8 @@ state_checks:
 #   title          the alert's title (default: the entry's name)
 #   clip           true (default): wait for footage and describe it; false: describe the snapshot taken
 #                  when it fired, with no wait
-#   clip_seconds   how much footage after the detection to wait for and describe (default 15)
+#   clip_seconds   how much footage after a vehicle detection to wait for and describe (default 15).
+#                  People, animals and the bell never wait more than 15s, so their alerts stay quick
 #   priority       Pushover priority (default 0)
 #   cooldown       seconds to ignore this camera's detections after an alert (default 600)
 #

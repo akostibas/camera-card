@@ -46,6 +46,11 @@ def entries(settings: dict) -> tuple[list[dict], list[str]]:
     return out, errors
 
 
+def footage_seconds(e: dict, trigger: str) -> int:
+    """Only a vehicle needs long footage (a drive-in takes most of a minute); a person alert shouldn't wait for it."""
+    return e["clip_seconds"] if trigger == "Vehicle" else min(e["clip_seconds"], DEFAULTS["clip_seconds"])
+
+
 def ranges(t, clip_seconds: int) -> list[tuple]:
     """Keyframe ranges to try in turn: with a lead-in, then without (the NVR refuses a start before the recording's)."""
     return [(t - timedelta(seconds=LEAD), t + timedelta(seconds=clip_seconds)),
@@ -172,9 +177,10 @@ def async_setup_pushes(hass, config_entry) -> None:
                 snapshot = None
         files = [snapshot] if snapshot else []
         if e["clip"]:
-            await asyncio.sleep(e["clip_seconds"] + WRITE)
+            seconds = footage_seconds(e, trigger)
+            await asyncio.sleep(seconds + WRITE)
             files = []
-            for start, end in ranges(at, e["clip_seconds"]):
+            for start, end in ranges(at, seconds):
                 frames = await _service(DOMAIN, "save_keyframes", {
                     "channel": e["channel"], "start": start.isoformat(), "end": end.isoformat(), "width": WIDTH},
                     response=True)
@@ -303,6 +309,10 @@ if __name__ == "__main__":  # python3 pushes.py
     assert found[1]["title"] == "Side yard" and found[1]["cooldown"] == 600 and found[1]["clip"]
     assert len(errors) == 2 and "bird" in errors[0] and "attic" in errors[1]
     assert entries({}) == ([], [])
+
+    garage = {"clip_seconds": 60}
+    assert footage_seconds(garage, "Vehicle") == 60 and footage_seconds(garage, "Person") == 15
+    assert footage_seconds({"clip_seconds": 1}, "Person") == 1
 
     t = datetime(2026, 11, 28, 9, 0, 0)
     assert ranges(t, 60) == [(datetime(2026, 11, 28, 8, 59, 55), datetime(2026, 11, 28, 9, 1)),
