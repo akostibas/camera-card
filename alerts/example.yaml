@@ -15,9 +15,9 @@ thresholds:
 # plain wording until tomorrow, and the first one refused says so.
 daily_limit: 500
 
-# Where alerts go: Home Assistant's notify service (notify.pushover here). Pushover shows the snapshot
-# and, with `dashboard` set, a link to the camera card's live view of that camera.
-notify: pushover
+# Where alerts go: each person picks in the card's Settings, and they arrive in the Home Assistant app on
+# their phones with the snapshot; with `dashboard` set, tapping one opens that camera's live view.
+# notify: pushover   # optional: also send every alert, and the warnings, through this one notify service
 dashboard: dashboard-cameras/0
 # describer: /config/camera-alerts/describe.py   # where Home Assistant finds describe.py (this is the default)
 
@@ -40,9 +40,8 @@ tuning:
   cap: 150
   cap_each: 25
 
-# Detections that don't push are described by the Reolink integration. A limit warning goes to this
-# notify service, and `describer` is where it finds describe.py.
-notify: pushover
+# Detections that don't push are described by the Reolink integration. A limit warning goes to the
+# `notify` service if one is set, else to admins' phones; `describer` is where it finds describe.py.
 describer: /config/camera-alerts/describe.py
 
 # Camera state (camera-card#6): look at a camera on a schedule and keep yes/no facts about what it

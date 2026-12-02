@@ -78,6 +78,7 @@ def async_setup_states(hass, config_entry) -> None:
     from homeassistant.helpers.event import async_call_later, async_track_state_change_event, async_track_time_interval
     from homeassistant.util import dt as dt_util
 
+    from . import prefs
     from .const import DOMAIN
     from .pushes import unique_ids
     from .tuning import SETTINGS_FILE
@@ -135,8 +136,7 @@ def async_setup_states(hass, config_entry) -> None:
             script = str(Path(settings.get("describer") or hass.config.path("camera-alerts", "describe.py")).with_name("state.py"))
             status, out = await _ask(script, e["key"], image)
             if status == 3 and out.get("warning"):
-                await hass.services.async_call("notify", settings.get("notify", "pushover"),
-                                               {"title": "Camera state", "message": out["warning"]})
+                await prefs.async_warn(hass, settings, "Camera state", out["warning"])
             if status != 0:
                 log.warning("State %s (%s): state.py exited %s", e["key"], why, status)
                 return

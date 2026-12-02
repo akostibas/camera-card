@@ -77,6 +77,20 @@ async def async_push_targets(hass, ch: int, kind: str) -> list[str]:
     return out
 
 
+async def async_warn(hass, settings: dict, title: str, message: str) -> None:
+    """A warning for whoever runs the cameras: the settings' notify service if there is one, else admins' phones."""
+    if svc := settings.get("notify"):
+        await hass.services.async_call("notify", svc, {"title": title, "message": message})
+        return
+    from homeassistant.util import slugify
+
+    for entry in hass.config_entries.async_entries("mobile_app"):
+        user = await hass.auth.async_get_user(entry.data.get("user_id") or "")
+        svc = f"mobile_app_{slugify(entry.data.get('device_name', ''))}"
+        if user and user.is_admin and hass.services.has_service("notify", svc):
+            await hass.services.async_call("notify", svc, {"title": title, "message": message})
+
+
 def async_setup_prefs(hass) -> None:
     import asyncio
 

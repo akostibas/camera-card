@@ -196,8 +196,10 @@ def async_setup_pushes(hass, config_entry) -> None:
         if push:
             dash = settings.get("dashboard")
             live = f"homeassistant://navigate/{dash.strip('/')}?live={camera}" if dash and camera else None
-            notify = settings.get("notify") or "pushover"
-            if await _service("notify", notify, notification(e, text, tune, snapshot, live)):
+            # A shared notify service (e.g. Pushover) is optional: each person's own phones are picked in Settings.
+            if not (notify := settings.get("notify")):
+                log.info("Alert %s (%s): %s", e["key"], trigger, text)
+            elif await _service("notify", notify, notification(e, text, tune, snapshot, live)):
                 log.info("Alert %s (%s): %s", e["key"], trigger, text)
             else:
                 log.warning("Alert %s (%s) not sent through notify.%s: %s", e["key"], trigger, notify, text)
