@@ -18,6 +18,7 @@ from homeassistant.helpers.template import Template
 
 from .alert_frames import async_setup_alert_frames
 from .descriptions import async_setup_descriptions
+from .prefs import async_setup_prefs
 from .reports import async_setup_reports
 from .tuning import async_setup_tuning
 from .unpushed import async_setup_unpushed
@@ -100,6 +101,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
     async_setup_tuning(hass)  # camera-card#3
     async_setup_unpushed(hass)  # camera-card#10
     async_setup_reports(hass)  # camera-card#22
+    async_setup_prefs(hass)  # camera-card#24
 
     hass.services.async_register(
         DOMAIN,
