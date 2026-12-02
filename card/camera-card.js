@@ -24,10 +24,12 @@ const I = {
   unknown: '<circle cx="12" cy="12" r="8"/><path d="M9.8 9.5a2.3 2.3 0 1 1 3.2 2.1c-.6.3-1 .8-1 1.4v.5M12 16.5v.01"/>',
   tune: '<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
   x: '<path d="M6 6l12 12M18 6L6 18"/>',
-  eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  cam: '<rect x="2.5" y="6.5" width="14" height="11" rx="2"/><path d="M16.5 10.5l5-3v9l-5-3"/>',
+  grip: '<circle cx="9" cy="6" r="1.3"/><circle cx="15" cy="6" r="1.3"/><circle cx="9" cy="12" r="1.3"/><circle cx="15" cy="12" r="1.3"/><circle cx="9" cy="18" r="1.3"/><circle cx="15" cy="18" r="1.3"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
   down: '<path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.7a2 2 0 0 0-2 1.7l-1.4 9a2 2 0 0 0 2 2.3zM17 2h3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-3"/>',
 };
-const FILLED = new Set(['play', 'pause', 'prev', 'next']);
+const FILLED = new Set(['play', 'pause', 'prev', 'next', 'grip']);
 const svg = (k, cls = '') => `<svg class="${FILLED.has(k) ? 'f ' : ''}${cls}" viewBox="0 0 24 24">${I[k]}</svg>`;
 
 const STYLE = `
@@ -78,7 +80,7 @@ svg.f{fill:currentColor;stroke:none}
 #cams .chip{padding:0 6px}
 .chip svg{width:15px;height:15px}
 #filters .chip{padding:0 12px}
-#bdate{position:relative;overflow:hidden}  /* iOS sizes date fields wider than the chip; unclipped, it covered #btune */
+#bdate{position:relative;overflow:hidden}  /* iOS sizes date fields wider than the chip; unclipped, it covered #bset */
 #date{position:absolute;inset:0;opacity:0;width:100%;min-width:0;-webkit-appearance:none;appearance:none}
 #feed{flex:1;overflow-y:auto;overflow-anchor:none;overscroll-behavior:contain;padding-bottom:calc(16px + env(safe-area-inset-bottom,0px))}
 .dh{position:sticky;top:0;z-index:2;background:var(--pg);padding:8px 16px 6px}
@@ -114,9 +116,9 @@ svg.f{fill:currentColor;stroke:none}
 #toast{position:absolute;left:50%;bottom:calc(24px + env(safe-area-inset-bottom,0px));transform:translate(-50%,20px);opacity:0;transition:.25s;background:#2c2c2ef2;color:#fff;padding:10px 16px;border-radius:14px;font-size:14px;white-space:nowrap;pointer-events:none;z-index:9}
 #toast.show{opacity:1;transform:translate(-50%,0)}
 .panel{position:absolute;inset:0;z-index:8;background:var(--pg);display:flex;flex-direction:column}
-.panel header{flex:none;display:flex;align-items:center;gap:8px;padding:12px 16px 8px;border-bottom:.5px solid var(--sep)}
-.panel header h2{flex:1;margin:0;font-size:17px}
-.panel header button{width:36px;height:36px;display:grid;place-items:center;border-radius:18px}
+.panel>header{flex:none;display:flex;align-items:center;gap:8px;padding:12px 16px 8px;border-bottom:.5px solid var(--sep)}
+.panel>header h2{flex:1;margin:0;font-size:17px}
+.panel>header button{width:36px;height:36px;display:grid;place-items:center;border-radius:18px}
 .panel .how{font-size:13px;color:var(--mut);padding:10px 16px 4px}
 #tlist,#plist{flex:1;overflow-y:auto;padding:0 16px}
 .tc{padding:10px 0;border-bottom:.5px solid var(--sep)}
@@ -132,18 +134,32 @@ svg.f{fill:currentColor;stroke:none}
 .panel footer{flex:none;display:flex;gap:8px;padding:10px 16px calc(12px + env(safe-area-inset-bottom,0px));border-top:.5px solid var(--sep)}
 .panel footer button{flex:1;height:44px;border-radius:22px;font-weight:600;background:var(--cell2)}
 #tgo,#psave{background:var(--acc)!important;color:#fff}
-.pg{padding:12px 0;border-bottom:.5px solid var(--sep)}
+.tabs{flex:none;display:flex;gap:4px;padding:8px 16px 0;border-bottom:.5px solid var(--sep)}
+.tabs button{padding:8px 12px;font-size:14px;font-weight:600;color:var(--mut);border-bottom:2px solid transparent}
+.tabs button[aria-selected=true]{color:var(--txt);border-color:var(--acc)}
+.pane{flex:1;min-height:0;display:flex;flex-direction:column}
+.pg{padding:14px 0;border-bottom:.5px solid var(--sep)}
 .pg header{display:flex;align-items:center;gap:6px;margin-bottom:8px}
-.pg input{flex:1;min-width:0;font:inherit;font-size:15px;font-weight:600;color:inherit;background:none;border:0;border-bottom:1px dashed var(--sep);padding:2px 0}
+.pg input{flex:1;min-width:0;font:inherit;font-size:16px;font-weight:600;color:inherit;background:none;border:0;border-bottom:1px dashed var(--sep);padding:2px 0}
 .pg .pdel{width:32px;height:32px;display:grid;place-items:center;border-radius:16px;color:var(--mut)}
-.pcams{display:flex;flex-wrap:wrap;gap:6px;min-height:40px;padding:4px;border-radius:10px;background:var(--cell2)}
-.pcams.over{outline:2px solid var(--acc)}
-.pcams .none{font-size:12.5px;color:var(--mut);padding:6px}
-.pcam{touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab}
+.pcams{display:flex;flex-wrap:wrap;gap:8px;min-height:60px;padding:8px;border-radius:12px;background:var(--cell2);border:1.5px dashed transparent}
+.pcams.over,.pnew.over{border-color:var(--acc)}
+.pcams .none{font-size:13px;color:var(--mut);align-self:center;padding:0 6px}
+.pcam{display:flex;align-items:center;gap:6px;height:44px;padding:0 14px 0 6px;border-radius:10px;font-size:14px;font-weight:500;background:var(--pg);border:.5px solid var(--sep);box-shadow:0 1px 3px #0003;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab}
+.pcam svg{width:18px;height:18px}
+.pcam .gr{color:var(--mut);width:14px}
 .pcam.lift{opacity:.3}
-#pghost{position:fixed;z-index:10;pointer-events:none;transform:translate(-50%,-50%) scale(1.08);box-shadow:0 4px 14px #0006}
-.pfeed{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
-.pfeed .lbl{width:100%;font-size:12.5px;color:var(--mut)}
+#pghost{position:fixed;z-index:10;pointer-events:none;transform:translate(-50%,-50%) scale(1.06);box-shadow:0 6px 18px #0006}
+.pnew{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:60px;margin:14px 0;border-radius:12px;border:1.5px dashed var(--sep);color:var(--acc);font-size:14px;font-weight:600}
+.pnew small{font-weight:400;color:var(--mut)}
+.pk{width:100%;border-collapse:collapse;margin-top:10px;font-size:14px}
+.pk th{font-size:12px;font-weight:600;color:var(--mut);text-align:center;padding:4px;width:96px}
+.pk th:first-child{text-align:left;width:auto}
+.pk td{padding:3px 4px;border-top:.5px solid var(--sep)}
+.pk td+td{text-align:center}
+.ck{width:24px;height:24px;border-radius:6px;border:2px solid var(--mut);display:inline-grid;place-items:center;vertical-align:middle}
+.ck[aria-pressed=true]{background:var(--acc);border-color:var(--acc)}
+.ck[aria-pressed=true]::after{content:"";width:10px;height:5px;border:2px solid #fff;border-top:0;border-right:0;transform:translateY(-1px) rotate(-45deg)}
 @media (min-width:900px){
 #app{max-width:none;display:grid;grid-template-columns:minmax(0,1fr) clamp(360px,32vw,460px);grid-template-rows:auto auto minmax(0,1fr)}
 #player{grid-column:1;grid-row:1/4;height:auto;border-right:.5px solid var(--sep)}
@@ -192,21 +208,22 @@ const HTML = `
     <button class="chip" data-tag="doorbell" aria-label="Rang the doorbell">Rang</button>
     <span class="sp"></span>
     <button class="chip" id="bdate" aria-label="Jump to a day"><input type="date" id="date" aria-label="Jump to a day"></button>
-    <button class="chip" id="bprefs" aria-label="What my feed shows"></button>
-    <button class="chip" id="btune" aria-label="Auto-tune detection" hidden></button>
+    <button class="chip" id="bset" aria-label="Settings"></button>
   </div>
   <main id="feed"><div id="more"></div></main>
-  <section id="tune" class="panel" hidden>
-    <header><h2>Auto-tune detection</h2><button id="tclose" aria-label="Close"></button></header>
-    <div class="how">Pick what each camera should tune. Tuning starts at full sensitivity and turns it down while false alarms come more than about once a week. It takes at least two days, so it sees nights too. False alarms stay silent while a camera tunes; its real alerts say [TUNING].</div>
-    <div id="tlist"></div>
-    <footer><button id="tstop">Cancel tuning</button><button id="tgo">Auto-Tune</button></footer>
-  </section>
-  <section id="prefs" class="panel" hidden>
-    <header><h2>What my feed shows</h2><button id="pclose" aria-label="Close"></button></header>
-    <div class="how">Just for you. Put cameras in groups by dragging them, then pick what each group shows. Hidden clips aren't deleted: each day lists how many, and the People, Cars, Animals and Rang buttons still find them.</div>
-    <div id="plist"></div>
-    <footer><button id="padd">Add group</button><button id="psave">Save</button></footer>
+  <section id="settings" class="panel" hidden>
+    <header><h2>Settings</h2><button id="sclose" aria-label="Close"></button></header>
+    <nav class="tabs" role="tablist"><button role="tab" data-tab="prefs" aria-selected="true">My feed</button><button role="tab" data-tab="tune" aria-selected="false" hidden>Auto-tune</button></nav>
+    <div class="pane" id="prefs">
+      <div class="how">Just for you. Drag cameras between groups, then pick what each group shows. Hidden clips aren't deleted: each day lists how many, and the People, Cars, Animals and Rang buttons still find them.</div>
+      <div id="plist"></div>
+      <footer><button id="psave">Save</button></footer>
+    </div>
+    <div class="pane" id="tune" hidden>
+      <div class="how">Pick what each camera should tune. Tuning starts at full sensitivity and turns it down while false alarms come more than about once a week. It takes at least two days, so it sees nights too. False alarms stay silent while a camera tunes; its real alerts say [TUNING].</div>
+      <div id="tlist"></div>
+      <footer><button id="tstop">Cancel tuning</button><button id="tgo">Auto-Tune</button></footer>
+    </div>
   </section>
   <div id="toast"></div>
 </div>`;
@@ -852,30 +869,44 @@ function mount(host, config) {
   }
   $('#fnx').addEventListener('click', () => noteFor && F.get(noteFor) && unflag(noteFor));
 
-  // ---- what my feed shows (#24): anyone's own groups; saved per Home Assistant user
-  const prefsEl = $('#prefs'), plist = $('#plist');
+  // ---- settings: one panel, a tab each. My feed (#24) is anyone's own; Auto-tune is admins' (below)
+  const setEl = $('#settings'), tabsEl = setEl.querySelector('.tabs'), onTab = {};
+  function showTab(t) {
+    for (const b of tabsEl.children) {
+      const on = b.dataset.tab === t;
+      b.setAttribute('aria-selected', on);
+      setEl.querySelector(`#${b.dataset.tab}`).hidden = !on;
+      onTab[b.dataset.tab]?.(on && !setEl.hidden);
+    }
+  }
+  tabsEl.addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) showTab(b.dataset.tab); });
+  $('#bset').innerHTML = svg('tune'); $('#sclose').innerHTML = svg('x');
+  $('#bset').addEventListener('click', () => {
+    draft = S.groups.map((g) => ({ ...g, cams: [...g.cams], feed: [...g.feed] }));
+    drawPrefs(); setEl.hidden = false; showTab('prefs');
+  });
+  $('#sclose').addEventListener('click', () => { setEl.hidden = true; showTab('prefs'); });
+
+  // My feed: each person's camera groups and the kinds of clip each shows, saved per Home Assistant user
+  const plist = $('#plist');
   let draft = [];
+  const tile = (ch) => `<button class="pcam" data-ch="${ch}" style="box-shadow:inset 3px 0 ${camDot(ch)},0 1px 3px #0003">`
+    + `${svg('grip', 'gr')}${svg('cam')}${esc(cam[ch].short)}</button>`;
   function drawPrefs() {
     plist.innerHTML = draft.map((g, i) => `<div class="pg" data-g="${i}"><header>`
       + `<input value="${esc(g.name)}" aria-label="Group name" maxlength="40">`
       + (draft.length > 1 ? `<button class="pdel" data-del="${i}" aria-label="Remove group">${svg('x')}</button>` : '') + '</header>'
-      + `<div class="pcams" data-g="${i}">${g.cams.map((ch) => `<button class="chip pcam" data-ch="${ch}" style="box-shadow:inset 0 -3px ${camDot(ch)}">${esc(cam[ch].short)}</button>`).join('')
-        || '<span class="none">Drag cameras here</span>'}</div>`
-      + `<div class="pfeed"><span class="lbl">Shows in my feed</span>${Object.entries(KINDS).map(([k, n]) =>
-        `<button class="chip" data-kind="${k}" aria-pressed="${g.feed.includes(k)}">${n}</button>`).join('')}</div></div>`).join('');
+      + `<div class="pcams" data-g="${i}">${g.cams.map(tile).join('') || '<span class="none">Drag cameras here</span>'}</div>`
+      + '<table class="pk"><thead><tr><th></th><th>Show in feed</th><th>Push me<br>(soon)</th></tr></thead><tbody>'
+      + Object.entries(KINDS).map(([k, n]) => `<tr><td>${n}</td>`
+        + `<td><button class="ck" data-kind="${k}" aria-pressed="${g.feed.includes(k)}" aria-label="Show ${n} in feed"></button></td>`
+        + `<td><button class="ck" disabled aria-label="Push ${n} (coming soon)"></button></td></tr>`).join('')
+      + '</tbody></table></div>').join('')
+      + `<button class="pnew" data-g="new">${svg('plus')}New group <small>tap, or drop a camera here</small></button>`;
   }
   // Names are typed into inputs that aren't redrawn: read them back before anything redraws.
   const keepNames = () => plist.querySelectorAll('.pg input').forEach((x, i) => { draft[i].name = x.value; });
-  $('#bprefs').innerHTML = svg('eye'); $('#pclose').innerHTML = svg('x');
-  $('#bprefs').addEventListener('click', () => {
-    draft = S.groups.map((g) => ({ ...g, cams: [...g.cams], feed: [...g.feed] }));
-    drawPrefs(); prefsEl.hidden = false;
-  });
-  $('#pclose').addEventListener('click', () => { prefsEl.hidden = true; });
-  $('#padd').addEventListener('click', () => {
-    keepNames(); draft.push({ name: `Group ${draft.length + 1}`, cams: [], feed: [...FEED_DEFAULT] }); drawPrefs();
-    plist.scrollTop = plist.scrollHeight;
-  });
+  const newGroup = (cams = []) => { draft.push({ name: `Group ${draft.length + 1}`, cams, feed: [...FEED_DEFAULT] }); };
   plist.addEventListener('click', (e) => {
     const k = e.target.closest('[data-kind]'), d = e.target.closest('[data-del]');
     if (k) {
@@ -887,6 +918,8 @@ function mount(host, config) {
       const [g] = draft.splice(+d.dataset.del, 1);
       draft[0].cams.push(...g.cams); // a removed group's cameras go to the first group
       drawPrefs();
+    } else if (e.target.closest('.pnew')) {
+      keepNames(); newGroup(); drawPrefs(); plist.scrollTop = plist.scrollHeight;
     }
   });
   // Pointer events rather than HTML drag-and-drop, which phones don't do.
@@ -894,7 +927,8 @@ function mount(host, config) {
   function moveDrag(e) {
     if (!drag) return;
     drag.ghost.style.left = `${e.clientX}px`; drag.ghost.style.top = `${e.clientY}px`;
-    const over = root.elementFromPoint(e.clientX, e.clientY)?.closest('.pg')?.querySelector('.pcams') || null;
+    const at = root.elementFromPoint(e.clientX, e.clientY);
+    const over = at?.closest('.pnew') || at?.closest('.pg')?.querySelector('.pcams') || null;
     if (over !== drag.over) { drag.over?.classList.remove('over'); over?.classList.add('over'); drag.over = over; }
   }
   function endDrag() {
@@ -904,13 +938,13 @@ function mount(host, config) {
     if (!over) return;
     keepNames();
     for (const g of draft) g.cams = g.cams.filter((x) => x !== ch);
-    draft[+over.dataset.g].cams.push(ch);
+    over.dataset.g === 'new' ? newGroup([ch]) : draft[+over.dataset.g].cams.push(ch);
     drawPrefs();
   }
   plist.addEventListener('pointerdown', (e) => {
     const c = e.target.closest('.pcam'); if (!c) return;
     e.preventDefault();
-    const ghost = c.cloneNode(true); ghost.id = 'pghost'; prefsEl.append(ghost);
+    const ghost = c.cloneNode(true); ghost.id = 'pghost'; setEl.append(ghost);
     drag = { c, ch: +c.dataset.ch, ghost, over: null };
     c.classList.add('lift'); c.setPointerCapture(e.pointerId);
     moveDrag(e);
@@ -924,14 +958,14 @@ function mount(host, config) {
     try {
       S.prefs = await host.hass.callApi('POST', 'reolink/prefs', { groups: draft });
       S.groups = groupsFor(S.prefs, S.cams.map((c) => c.ch));
-      prefsEl.hidden = true; S.showHidden = false;
+      setEl.hidden = true; S.showHidden = false;
       await rebuild();
       toast('Saved');
     } catch (e) { toast(`Couldn't save (${errText(e)})`); } finally { b.disabled = false; }
   });
 
   // ---- auto-tune (#3): admins only; the integration refuses everyone else too
-  const tuneEl = $('#tune'), tlist = $('#tlist'), btune = $('#btune');
+  const tlist = $('#tlist');
   const TMODES = { person: 'People', vehicle: 'Cars', animal: 'Animals' };
   const T = { cams: [], pick: new Map(), timer: null, busy: false };
   const tstat = (m) => {
@@ -976,14 +1010,13 @@ function mount(host, config) {
   }
   const tuning = (pred) => Object.fromEntries(T.cams.map((c) => [c.ch, Object.keys(c.modes).filter((k) => pred(c, k))]).filter(([, ms]) => ms.length));
   if (host.hass.user?.is_admin) {
-    btune.hidden = false; btune.innerHTML = svg('tune');
-    $('#tclose').innerHTML = svg('x');
-    btune.addEventListener('click', () => {
-      tuneEl.hidden = false; tlist.innerHTML = '<div class="end">Loading…</div>';
+    tabsEl.querySelector('[data-tab=tune]').hidden = false;
+    onTab.tune = (on) => {
+      if (!on) { clearInterval(T.timer); T.timer = null; return; }
+      tlist.innerHTML = '<div class="end">Loading…</div>';
       loadTune().catch((e) => { tlist.innerHTML = `<div class="end">Couldn't load tuning (${esc(errText(e))}).</div>`; });
       T.timer ??= setInterval(() => { if (!document.hidden && !T.busy) loadTune().catch(() => {}); }, 10000);
-    });
-    $('#tclose').addEventListener('click', () => { tuneEl.hidden = true; clearInterval(T.timer); T.timer = null; });
+    };
     tlist.addEventListener('click', (e) => {
       const b = e.target.closest('.tm');
       if (!b) return;
