@@ -22,6 +22,8 @@ LEAD = 5  # seconds of footage before the trigger: by then the person is often a
 WRITE = 5  # seconds the NVR takes to finish writing footage
 WIDTH = 1920  # 1280 missed a distant adult; same Gemini cost
 DESCRIBE_TIMEOUT = 60
+PICTURES = "alert-pictures"  # under www/, so served at /local/alert-pictures/
+KEEP_PICTURES = 2 * 86400
 
 
 def entries(settings: dict) -> tuple[list[dict], list[str]]:
@@ -82,8 +84,8 @@ def app_notification(e: dict, text: str, tune: dict | None, image: str | None, p
         data["image"] = image
     if page:
         data |= {"url": page, "clickAction": page}  # iOS reads url, Android clickAction
-    if e["priority"] >= 1:  # Pushover's high priority: through Focus, but not past silent mode
-        data["push"] = {"interruption-level": "time-sensitive"}
+    # As Pushover shows them: time-sensitive (through Focus), and Pushover's quiet priorities as passive
+    data["push"] = {"interruption-level": "time-sensitive" if e["priority"] >= 0 else "passive"}
     return {"title": e["title"], "message": ("[TUNING] " if tune and tune.get("tuning") else "") + text, "data": data}
 
 
@@ -193,14 +195,20 @@ def async_setup_pushes(hass, config_entry) -> None:
                 log.info("Alert %s (%s): %s", e["key"], trigger, text)
             else:
                 log.warning("Alert %s (%s) not sent through notify.%s: %s", e["key"], trigger, notify, text)
-            # The query string gives each alert's picture its own URL: the next alert rewrites the file.
-            image = f"/local/{e['key']}_latest.jpg?{int(at.timestamp())}" if snapshot else None
             page = f"/{dash.strip('/')}?live={camera}" if dash and camera else None
             try:
                 targets = await prefs.async_push_targets(hass, e["channel"], CARD_KIND.get(trigger, ""))
             except Exception as err:  # noqa: BLE001 - never hold back the card's words for it
                 log.warning("Alert %s: couldn't tell whose phones want it: %s", e["key"], err)
                 targets = []
+            image = None
+            if snapshot and targets:
+                name = f"{e['key']}-{int(at.timestamp())}.jpg"
+                try:
+                    await hass.async_add_executor_job(keep_picture, snapshot, Path(hass.config.path("www", PICTURES)), name)
+                    image = f"/local/{PICTURES}/{name}"
+                except OSError as err:
+                    log.warning("Alert %s: no picture for the app: %s", e["key"], err)
             for svc in targets:
                 sent = await _service("notify", svc, app_notification(e, text, tune, image, page))
                 log.info("Alert %s (%s) %s notify.%s", e["key"], trigger, "sent through" if sent else "NOT sent through", svc)
@@ -260,6 +268,21 @@ def async_setup_pushes(hass, config_entry) -> None:
     config_entry.async_create_background_task(hass, _start(), "reolink alerts setup")
 
 
+def keep_picture(src: str, folder: Path, name: str, now: float | None = None) -> None:
+    """Copy an alert's snapshot under its own name, and drop ones past KEEP_PICTURES seconds old.
+
+    Its own name, not ?query: the app encodes the ? into the path and gets a 404 (seen 2026-12-02)."""
+    import shutil
+    import time
+
+    folder.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(src, folder / name)
+    cutoff = (now or time.time()) - KEEP_PICTURES
+    for f in folder.glob("*.jpg"):
+        if f.stat().st_mtime < cutoff:
+            f.unlink(missing_ok=True)
+
+
 def _write(path: str, content: bytes) -> None:
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     Path(path).write_bytes(content)
@@ -299,11 +322,24 @@ if __name__ == "__main__":  # python3 pushes.py
                           "url": "homeassistant://navigate/cams/0?live=camera.side_yard_fluent", "url_title": "Open live view"}}
     assert notification(side, "x", None, None, None) == {"title": "Side yard", "message": "x", "data": {"priority": 0}}
 
-    a = app_notification(side, "Someone was spotted.", None, "/local/side_yard_latest.jpg?1", "/cams/0?live=camera.side_yard_fluent")
+    a = app_notification(side, "Someone was spotted.", None, "/local/alert-pictures/side_yard-1.jpg", "/cams/0?live=camera.side_yard_fluent")
     assert a == {"title": "Side yard", "message": "Someone was spotted.",
-                 "data": {"image": "/local/side_yard_latest.jpg?1", "url": "/cams/0?live=camera.side_yard_fluent",
-                          "clickAction": "/cams/0?live=camera.side_yard_fluent"}}
+                 "data": {"image": "/local/alert-pictures/side_yard-1.jpg", "url": "/cams/0?live=camera.side_yard_fluent",
+                          "clickAction": "/cams/0?live=camera.side_yard_fluent", "push": {"interruption-level": "time-sensitive"}}}
+    assert app_notification(side | {"priority": -1}, "x", None, None, None)["data"] == {"push": {"interruption-level": "passive"}}
     assert app_notification(found[0], "Someone rang.", None, None, None)["data"] == {"push": {"interruption-level": "time-sensitive"}}
+
+    import os
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as d:
+        src, pics = Path(d, "latest.jpg"), Path(d, "www", PICTURES)
+        src.write_bytes(b"one")
+        keep_picture(str(src), pics, "yard-1.jpg")
+        os.utime(pics / "yard-1.jpg", (1, 1))  # long ago
+        src.write_bytes(b"two")
+        keep_picture(str(src), pics, "yard-2.jpg")
+        assert sorted(p.name for p in pics.iterdir()) == ["yard-2.jpg"] and (pics / "yard-2.jpg").read_bytes() == b"two"
 
     import yaml
 

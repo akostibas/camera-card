@@ -6,6 +6,7 @@ Home Assistant app on each of that person's phones (#33).
 """
 
 # HA is imported inside the async functions so the self-check can run without it.
+import logging
 
 STORE_KEY = "reolink_prefs"
 KINDS = ("person", "vehicle", "animal", "doorbell", "motion", "sched")
@@ -67,8 +68,12 @@ async def async_push_targets(hass, ch: int, kind: str) -> list[str]:
     out = []
     for entry in hass.config_entries.async_entries("mobile_app"):
         svc = f"mobile_app_{slugify(entry.data.get('device_name', ''))}"
-        if entry.data.get("user_id") in who and hass.services.has_service("notify", svc):
+        if entry.data.get("user_id") not in who:
+            continue
+        if hass.services.has_service("notify", svc):
             out.append(svc)
+        else:  # a retired phone still registered, usually
+            logging.getLogger(__name__).info("Push skips %s: no notify.%s", entry.data.get("device_name"), svc)
     return out
 
 
