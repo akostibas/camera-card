@@ -11,6 +11,8 @@ import logging
 STORE_KEY = "reolink_prefs"
 KINDS = ("person", "vehicle", "animal", "doorbell", "motion", "sched")
 PUSH_KINDS = KINDS[:-1]  # a scheduled recording isn't an event: nothing to push
+# The kind each detection is, by the trigger name pushes.py and unpushed.py use
+CARD_KIND = {"Person": "person", "Vehicle": "vehicle", "Animal": "animal", "Visitor": "doorbell", "Motion": "motion"}
 MAX_GROUPS = 12
 NAME_MAX = 40
 
@@ -43,12 +45,8 @@ def wants_push(prefs: dict, ch: int, kind: str) -> bool:
 
 
 def pushable(entries: list[dict]) -> dict[int, list[str]]:
-    """What each channel alerts on today (pushes.entries), in the card's words: only these can be pushed."""
-    out: dict[int, list[str]] = {}
-    for e in entries:
-        have = out.setdefault(e["channel"], [])
-        have += [k for k in ("doorbell" if k == "visitor" else k for k in e["kinds"]) if k not in have]
-    return out
+    """What each camera can push: anything, once it has an entry in the alert settings (pushes.entries) to word it."""
+    return {e["channel"]: list(PUSH_KINDS) for e in entries}
 
 
 def _store(hass):
@@ -154,6 +152,6 @@ if __name__ == "__main__":  # python3 prefs.py
     assert wants_push(p, 1, "person")
     assert wants_push(p, 7, "doorbell") and not wants_push(p, 7, "person")  # unnamed camera: the first group's choices
     assert not wants_push({}, 5, "person") and not wants_push({"groups": []}, 5, "person")
-    assert pushable([{"channel": 5, "kinds": ["visitor"]}, {"channel": 0, "kinds": ["person", "vehicle"]},
-                     {"channel": 5, "kinds": ["person", "visitor"]}]) == {5: ["doorbell", "person"], 0: ["person", "vehicle"]}
+    assert pushable([{"channel": 5}, {"channel": 0}]) == {5: list(PUSH_KINDS), 0: list(PUSH_KINDS)}
+    assert set(CARD_KIND.values()) == set(PUSH_KINDS)
     print("ok")

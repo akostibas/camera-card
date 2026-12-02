@@ -15,9 +15,10 @@ thresholds:
 # plain wording until tomorrow, and the first one refused says so.
 daily_limit: 500
 
-# Where alerts go: each person picks in the card's Settings, and they arrive in the Home Assistant app on
-# their phones with the snapshot; with `dashboard` set, tapping one opens that camera's live view.
-# notify: pushover   # optional: also send every alert, and the warnings, through this one notify service
+# What alerts, and where: each person ticks it in the card's Settings, per camera group. Alerts arrive in
+# the Home Assistant app on their phones with the snapshot; with `dashboard` set, tapping one opens that
+# camera's live view. Every alert is described, except motion, which is never described for now.
+# notify: pushover   # optional: send the warnings through this notify service instead of admins' phones
 dashboard: dashboard-cameras/0
 # describer: /config/camera-alerts/describe.py   # where Home Assistant finds describe.py (this is the default)
 
@@ -89,27 +90,23 @@ state_checks:
 #                    facts      {sensor name: how it follows from the answers}. A name is a question or
 #                               an earlier fact, "not x" its opposite; a list means all of them; {any:
 #                               [...]} at least one. Each becomes sensor.<name>: yes, no or not sure
-#   push           detections an alert already pushes and describes, from person, vehicle, animal,
-#                  visitor, motion. List every one, or it is described twice
 #   clip_seconds   footage to describe an unpushed detection from (default 15)
 #
-# When to alert (read when Home Assistant starts, so restart after changing these):
+# How to alert (read when Home Assistant starts, so restart after changing these). A camera alerts
+# through its first entry with a channel:
 #   channel        the camera's NVR channel
-#   push           which of the camera's detections send an alert: person, vehicle, animal, visitor
-#                  (the doorbell button), motion. Without it, nothing from this entry is pushed
 #   title          the alert's title (default: the entry's name)
 #   clip           true (default): wait for footage and describe it; false: describe the snapshot taken
 #                  when it fired, with no wait
 #   clip_seconds   how much footage after a vehicle detection to wait for and describe (default 15).
 #                  People, animals and the bell never wait more than 15s, so their alerts stay quick
-#   priority       Pushover priority (default 0)
+#   priority       below 0: the alert arrives quietly, without breaking through Focus (default 0)
 #   cooldown       seconds to ignore this camera's detections after an alert (default 600)
 #
-# One camera can have two entries, e.g. a doorbell that alerts when rung and also watches the street.
+# One camera can have two entries, e.g. a doorbell that alerts and one that describes its street view.
 cameras:
   doorbell:
     channel: 5
-    push: [visitor]
     title: Front door
     clip: false  # someone is waiting at the door: don't hold the alert for footage
     priority: 1
@@ -138,12 +135,9 @@ cameras:
       look_after: {}  # the street's traffic would set it off all day
       facts:
         hatchback_out_front: {any: [[left.car, left.light], [right.car, right.light]]}
-    channel: 5
-    push: [visitor]
 
   garage:
     channel: 0
-    push: [person, vehicle, animal]
     clip_seconds: 60  # a car driving in or out takes most of a minute
     scene: >-
       Security camera on the back wall of a garage, looking out through the garage door at the
@@ -170,11 +164,9 @@ cameras:
         hatchback_in_garage: [car, light]
         garage_door_open: open
     channel: 0
-    push: [person, vehicle, animal]
 
   side_yard:
     channel: 3
-    push: [person]
     scene: Security camera looking down a side yard, with a shed on the left and a gate at the far end.
     actions_list:
       - arriving through the gate
@@ -185,7 +177,7 @@ cameras:
       - standing or working in the yard
 
   street:
-    channel: 5  # the doorbell's camera: never pushed, only described for the card
+    channel: 5  # the doorbell's camera: its alerts are worded by the doorbell entry, above
     scene: >-
       Camera by a front door, looking across the front yard at the street. The near curb is on
       this side of the street and the far curb is across it. Vehicles are usually parked at both.
@@ -220,7 +212,6 @@ cameras:
 
   crawl_space:
     channel: 2
-    push: [person, animal]
     scene: Security camera in a dark crawl space under a house, often in infrared black and white.
     actions_list: [working on equipment or wiring, looking around, in the crawl space]
     animals_list: [rat, mouse, cat, opossum, other]

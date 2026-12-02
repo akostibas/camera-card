@@ -1,9 +1,10 @@
-"""Described camera alerts: when a camera detects what its settings entry pushes, send what it saw.
+"""Described camera alerts: when a camera detects what someone pushes to their phone, send what it saw.
 
-Not part of upstream HA: added by camera-card (#2). Driven by the `cameras:` entries in
-/config/camera_alerts.yaml that have a `push:` list (see alerts/example.yaml); read at startup.
-Each entry: wait for its footage (or take a snapshot), have the describer word it, let Auto-Tune
-decide whether to push, push through `notify`, keep the words for the card, then cool down.
+Not part of upstream HA: added by camera-card (#2). Who gets what is each person's pick in the card's
+Settings (prefs.py, #34); how an alert is worded comes from the camera's entry in /config/camera_alerts.yaml
+(see alerts/example.yaml), read at startup. Each alert: wait for its footage (or take a snapshot), have the
+describer word it, let Auto-Tune decide whether to push, push to those phones, keep the words for the card,
+then cool down.
 """
 from datetime import timedelta
 from pathlib import Path
@@ -27,22 +28,20 @@ KEEP_PICTURES = 2 * 86400
 
 
 def entries(settings: dict) -> tuple[list[dict], list[str]]:
-    """The camera entries that push, with defaults filled in, and what is wrong with the others."""
-    out, errors = [], []
+    """Each camera's entry, with defaults filled in: the first with its channel, as there can be more than one.
+
+    What it alerts on is each person's pick, so every detection the camera has is watched."""
+    out, errors, seen = [], [], set()
     for key, cfg in ((settings or {}).get("cameras") or {}).items():
-        if not (cfg or {}).get("push"):
+        cfg = cfg or {}
+        if "push" in cfg:  # COMPAT: remove after 2027-01-02 (push lists, before each person picked in Settings)
+            errors.append(f"{key}: push does nothing now: each person picks what reaches their phone in the card's Settings")
+        if not isinstance(cfg.get("channel"), int) or cfg["channel"] in seen:
             continue
-        named = [str(k).lower() for k in cfg["push"]]  # as unpushed.py reads it
-        kinds = [k for k in named if k in KINDS]
-        if bad := [k for k in named if k not in KINDS]:
-            errors.append(f"{key}: push can't be {', '.join(map(str, bad))} (choose from {', '.join(KINDS)})")
-        if not isinstance(cfg.get("channel"), int):
-            errors.append(f"{key}: push needs the camera's NVR channel, e.g. channel: 0")
-            continue
-        if kinds:
-            e = {**DEFAULTS, **{k: cfg[k] for k in DEFAULTS if k in cfg}}
-            out.append(e | {"key": key, "channel": cfg["channel"], "kinds": kinds,
-                            "title": cfg.get("title") or key.replace("_", " ").capitalize()})
+        seen.add(cfg["channel"])
+        e = {**DEFAULTS, **{k: cfg[k] for k in DEFAULTS if k in cfg}}
+        out.append(e | {"key": key, "channel": cfg["channel"], "kinds": list(KINDS),
+                        "title": cfg.get("title") or key.replace("_", " ").capitalize()})
     return out, errors
 
 
@@ -66,20 +65,6 @@ def said(out: dict | None, title: str) -> str:
 def verdict_data(channel: int, trigger: str, out: dict | None) -> dict:
     seen = (out or {}).get("seen") or {}
     return {"channel": channel, "trigger": trigger} | {k: seen.get(k) or "" for k in ("person", "vehicle", "animal")}
-
-
-def notification(e: dict, text: str, tune: dict | None, snapshot: str | None, live: str | None) -> dict:
-    """notify service data for one alert. tune is reolink.tuning_verdict's answer, None if it failed."""
-    data = {"priority": e["priority"]}
-    if snapshot:
-        data["attachment"] = snapshot
-    if live:
-        data |= {"url": live, "url_title": "Open live view"}
-    return {"title": e["title"], "message": ("[TUNING] " if tune and tune.get("tuning") else "") + text, "data": data}
-
-
-# The card's name for each trigger, as people pick them in Settings (prefs.KINDS).
-CARD_KIND = {"Person": "person", "Vehicle": "vehicle", "Animal": "animal", "Visitor": "doorbell", "Motion": "motion"}
 
 
 def app_notification(e: dict, text: str, tune: dict | None, image: str | None, page: str | None) -> dict:
@@ -121,7 +106,7 @@ def async_setup_pushes(hass, config_entry) -> None:
 
     log = logging.getLogger(__name__)
     path = hass.config.path(SETTINGS_FILE)
-    busy: set[str] = set()  # one alert per entry at a time, through its cooldown; triggers meanwhile are dropped
+    busy: set[str] = set()  # one alert per camera at a time, through its cooldown; triggers meanwhile are dropped
 
     def _read() -> dict:
         try:
@@ -165,7 +150,8 @@ def async_setup_pushes(hass, config_entry) -> None:
             return None
         return got if response else True
 
-    async def _alert(settings: dict, e: dict, trigger: str, at, camera: str | None) -> None:
+    async def _alert(settings: dict, e: dict, trigger: str, at, camera: str | None, targets: list[str]) -> None:
+        plain = trigger == "Motion"  # never described, for now: the owner's call (2026-12-02), as motion is mostly noise
         snapshot = None
         if camera:
             try:
@@ -175,8 +161,8 @@ def async_setup_pushes(hass, config_entry) -> None:
             except Exception as err:  # noqa: BLE001 - a push without a picture beats none
                 log.warning("Alert %s: no snapshot from %s: %s", e["key"], camera, err)
                 snapshot = None
-        files = [snapshot] if snapshot else []
-        if e["clip"]:
+        files = [snapshot] if snapshot and not plain else []
+        if e["clip"] and not plain:
             seconds = footage_seconds(e, trigger)
             await asyncio.sleep(seconds + WRITE)
             files = []
@@ -188,29 +174,18 @@ def async_setup_pushes(hass, config_entry) -> None:
                     files = frames.get("files") or []
                     break
         describer = settings.get("describer") or hass.config.path("camera-alerts", "describe.py")
-        # With no files (NVR busy) this still runs, and words it plainly without asking the model.
+        # With no files (motion, or the NVR busy) this still runs, and words it plainly without asking the model.
         out = await _describe(describer, e, trigger, files)
         text = said(out, e["title"])
-        tune = await _service(DOMAIN, "tuning_verdict", verdict_data(e["channel"], trigger, out), response=True)
+        # Unseen motion has nothing to judge: a verdict on it would count as a false alarm.
+        tune = None if plain else await _service(DOMAIN, "tuning_verdict", verdict_data(e["channel"], trigger, out), response=True)
         push = tune.get("push", True) if tune else True
         if push:
+            log.info("Alert %s (%s): %s", e["key"], trigger, text)
             dash = settings.get("dashboard")
-            live = f"homeassistant://navigate/{dash.strip('/')}?live={camera}" if dash and camera else None
-            # A shared notify service (e.g. Pushover) is optional: each person's own phones are picked in Settings.
-            if not (notify := settings.get("notify")):
-                log.info("Alert %s (%s): %s", e["key"], trigger, text)
-            elif await _service("notify", notify, notification(e, text, tune, snapshot, live)):
-                log.info("Alert %s (%s): %s", e["key"], trigger, text)
-            else:
-                log.warning("Alert %s (%s) not sent through notify.%s: %s", e["key"], trigger, notify, text)
             page = f"/{dash.strip('/')}?live={camera}" if dash and camera else None
-            try:
-                targets = await prefs.async_push_targets(hass, e["channel"], CARD_KIND.get(trigger, ""))
-            except Exception as err:  # noqa: BLE001 - never hold back the card's words for it
-                log.warning("Alert %s: couldn't tell whose phones want it: %s", e["key"], err)
-                targets = []
             image = None
-            if snapshot and targets:
+            if snapshot:
                 name = f"{e['key']}-{int(at.timestamp())}.jpg"
                 try:
                     await hass.async_add_executor_job(keep_picture, snapshot, Path(hass.config.path("www", PICTURES)), name)
@@ -228,8 +203,17 @@ def async_setup_pushes(hass, config_entry) -> None:
             await asyncio.sleep(e["cooldown"])
 
     async def _run(settings: dict, e: dict, trigger: str, at, camera: str | None) -> None:
+        """Alert if anyone pushes this; otherwise unpushed.py, asking the same question, describes it for the card."""
         try:
-            await _alert(settings, e, trigger, at, camera)
+            targets = await prefs.async_push_targets(hass, e["channel"], prefs.CARD_KIND[trigger])
+        except Exception as err:  # noqa: BLE001
+            log.warning("Alert %s: couldn't tell whose phones want it: %s", e["key"], err)
+            return
+        if not targets or e["key"] in busy:
+            return
+        busy.add(e["key"])
+        try:
+            await _alert(settings, e, trigger, at, camera, targets)
         finally:
             busy.discard(e["key"])
 
@@ -255,8 +239,6 @@ def async_setup_pushes(hass, config_entry) -> None:
             for kind in e["kinds"]:
                 if sensor := _entity("binary_sensor", e["channel"], KINDS[kind][0]):
                     sensors[sensor] = KINDS[kind][1]
-                else:
-                    log.error("%s: %s: channel %s has no %s detection", SETTINGS_FILE, e["key"], e["channel"], kind)
             if not sensors:
                 continue
 
@@ -266,12 +248,11 @@ def async_setup_pushes(hass, config_entry) -> None:
                 old, new = event.data["old_state"], event.data["new_state"]
                 if new is None or new.state != "on" or old is None or old.state == "on" or e["key"] in busy:
                     return
-                busy.add(e["key"])
                 config_entry.async_create_background_task(
                     hass, _run(settings, e, sensors[new.entity_id], new.last_changed, camera), f"reolink alert {e['key']}")
 
             config_entry.async_on_unload(async_track_state_change_event(hass, list(sensors), _on))
-            log.info("Alerts on: %s pushes %s", e["key"], ", ".join(sorted(sensors)))
+            log.info("Alerts on: %s watches %s", e["key"], ", ".join(sorted(sensors)))
 
     config_entry.async_create_background_task(hass, _start(), "reolink alerts setup")
 
@@ -300,16 +281,16 @@ if __name__ == "__main__":  # python3 pushes.py
     from datetime import datetime
 
     found, errors = entries({"cameras": {
-        "doorbell": {"channel": 5, "push": ["visitor"], "title": "Front door", "clip": False, "priority": 1, "cooldown": 0},
-        "street": {"channel": 5, "describe": "event"},  # shares the channel; never pushes
-        "side_yard": {"channel": 3, "push": ["person", "bird"]},
-        "attic": {"push": ["person"]},
+        "doorbell": {"channel": 5, "title": "Front door", "clip": False, "priority": 1, "cooldown": 0},
+        "street": {"channel": 5, "describe": ["person"]},  # shares the channel: the first entry words its alerts
+        "side_yard": {"channel": 3, "push": ["person"]},
+        "attic": {"title": "No channel"},
     }})
     assert [e["key"] for e in found] == ["doorbell", "side_yard"]
-    assert found[0] == {"key": "doorbell", "channel": 5, "kinds": ["visitor"], "title": "Front door",
-                             "clip": False, "clip_seconds": 15, "priority": 1, "cooldown": 0}
+    assert found[0] == {"key": "doorbell", "channel": 5, "kinds": list(KINDS), "title": "Front door",
+                        "clip": False, "clip_seconds": 15, "priority": 1, "cooldown": 0}
     assert found[1]["title"] == "Side yard" and found[1]["cooldown"] == 600 and found[1]["clip"]
-    assert len(errors) == 2 and "bird" in errors[0] and "attic" in errors[1]
+    assert len(errors) == 1 and "side_yard: push does nothing" in errors[0], errors
     assert entries({}) == ([], [])
 
     garage = {"clip_seconds": 60}
@@ -327,13 +308,6 @@ if __name__ == "__main__":  # python3 pushes.py
     assert verdict_data(3, "Person", None)["person"] == ""
 
     side = found[1]
-    n = notification(side, "Someone was spotted.", {"tuning": True, "push": True}, "/config/www/side_yard_latest.jpg",
-                     "homeassistant://navigate/cams/0?live=camera.side_yard_fluent")
-    assert n == {"title": "Side yard", "message": "[TUNING] Someone was spotted.",
-                 "data": {"priority": 0, "attachment": "/config/www/side_yard_latest.jpg",
-                          "url": "homeassistant://navigate/cams/0?live=camera.side_yard_fluent", "url_title": "Open live view"}}
-    assert notification(side, "x", None, None, None) == {"title": "Side yard", "message": "x", "data": {"priority": 0}}
-
     a = app_notification(side, "Someone was spotted.", None, "/local/alert-pictures/side_yard-1.jpg", "/cams/0?live=camera.side_yard_fluent")
     assert a == {"title": "Side yard", "message": "Someone was spotted.",
                  "data": {"image": "/local/alert-pictures/side_yard-1.jpg", "url": "/cams/0?live=camera.side_yard_fluent",

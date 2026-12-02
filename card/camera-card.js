@@ -904,14 +904,14 @@ function mount(host, config) {
         + `<td><button class="ck" data-col="push" data-kind="${k}" aria-pressed="${g.push.includes(k)}" aria-label="Push ${n} to my phone"`
         + `${canPush(g).has(k) ? '' : ' disabled'}></button></td></tr>`).join('')
       + '</tbody></table>'
-      + (Object.keys(KINDS).some((k) => k !== 'sched' && !canPush(g).has(k)) ? '<div class="pnote">Greyed out: no camera in this group alerts on that yet.</div>' : '')
+      + (Object.keys(KINDS).some((k) => k !== 'sched' && !canPush(g).has(k)) ? '<div class="pnote">Greyed out: no camera in this group can send alerts yet.</div>' : '')
       + '</div>').join('')
       + `<button class="pnew" data-g="new">${svg('plus')}New group <small>tap, or drop a camera here</small></button>`;
   }
   // Names are typed into inputs that aren't redrawn: read them back before anything redraws.
   const keepNames = () => plist.querySelectorAll('.pg input').forEach((x, i) => { draft[i].name = x.value; });
   const newGroup = (cams = []) => { draft.push({ name: `Group ${draft.length + 1}`, cams, feed: [...FEED_DEFAULT], push: [] }); };
-  // Only what a camera already alerts on can reach a phone (the integration's pushable, from the household's alert settings).
+  // Only a camera with an entry in the household's alert settings can alert (the integration's pushable).
   const canPush = (g) => new Set(g.cams.flatMap((ch) => S.prefs?.pushable?.[ch] || []));
   plist.addEventListener('click', (e) => {
     const k = e.target.closest('[data-kind]'), d = e.target.closest('[data-del]');
