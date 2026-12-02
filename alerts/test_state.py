@@ -1,14 +1,16 @@
 # /// script
 # requires-python = ">=3.13"
-# dependencies = ["pyyaml"]
+# dependencies = ["pyyaml", "pillow"]
 # ///
 """Check camera state facts against example.yaml. Free: the model is never called.
 
   uv run test_state.py
 """
+import tempfile
 from pathlib import Path
 
 import yaml
+from PIL import Image
 
 from state import args, check, facts, prob
 
@@ -30,10 +32,10 @@ def main():
     assert f["wagon_in_garage"]["says"] == "not sure" and f["garage_door_open"]["says"] == "not sure"
     assert facts(garage, yes(car=0.05, dark=0.9, light=0, open=0), 0.7)["wagon_in_garage"]["says"] == "no", "no car, any shade"
 
-    # either side of the driveway; a dark car on one side doesn't hide a light one on the other
-    f = facts(door, yes(left=0.95, left_light=0.1, right=0.9, right_light=0.95), 0.7)
+    # either spot; a dark car in one doesn't hide a light one in the other
+    f = facts(door, yes(**{"left.car": 0.95, "left.light": 0.1, "right.car": 0.9, "right.light": 0.95}), 0.7)
     assert f["hatchback_out_front"]["says"] == "yes", f
-    f = facts(door, yes(left=0.95, left_light=0.1, right=0.02, right_light=0.9), 0.7)
+    f = facts(door, yes(**{"left.car": 0.95, "left.light": 0.1, "right.car": 0.02, "right.light": 0.9}), 0.7)
     assert f["hatchback_out_front"]["says"] == "no", f
 
     assert prob("not x", {"x": 0.25}) == 0.75
@@ -62,7 +64,34 @@ def main():
     assert (out, status) == ({"warning": "used up"}, 3) and not paid
     out, status = check(EXAMPLE, "garage", ["p.jpg"], post=post, spend=lambda cam: (True, ""))
     assert status == 0 and out["facts"]["wagon_in_garage"]["says"] == "yes" and paid == [1]
+    spots(post)
     print("ok")
+
+
+def spots(post):
+    """Each spot is cut out and is its own paid call; its answers come back as spot.question."""
+    with tempfile.TemporaryDirectory() as tmp:
+        pic = str(Path(tmp, "p.jpg"))
+        Image.new("RGB", (200, 100)).save(pic)
+        seen = []
+
+        def post(a, timeout):
+            with Image.open(a[a.index("--file") + 1]) as im:
+                seen.append((im.size, a[-1]))
+            return yes(car=0.9, light=0.95 if len(seen) == 2 else 0.1)
+
+        spent = []
+        out, status = check(EXAMPLE, "doorbell", [pic], post=post, spend=lambda cam: spent.append(cam) or (True, ""))
+        assert status == 0 and spent == ["doorbell", "doorbell"], spent
+        assert seen[0][0] == (72, 18) and "small tree" in seen[1][1] and "small tree" not in seen[0][1], seen
+        assert out["answers"]["right.light"] == 0.95 and out["facts"]["hatchback_out_front"]["says"] == "yes", out
+        bad = {"cameras": {"d": {"state": {"spots": {"x": {"box": [0.5, 0, 0.2, 1]}}, "questions": {"car": "?"},
+                                           "facts": {"c": "x.car"}}}}}
+        try:
+            check(bad, "d", [pic], post=post, spend=lambda cam: spent.append(cam) or (True, ""))
+            raise AssertionError("a backwards box must be refused")
+        except ValueError:
+            assert len(spent) == 2, "before any spend"
 
 
 if __name__ == "__main__":

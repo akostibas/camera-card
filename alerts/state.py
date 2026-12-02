@@ -3,14 +3,17 @@
   python3 state.py SETTINGS.yaml CAMERA PICTURE...
 
 ONE PAID model call (Gemini's decisions API, GEMINI_API_KEY set) asks the camera's `state.questions`
-about the pictures and prints {"facts": {fact: {"p": 0.93, "says": "yes"}}, "answers": {...}}.
+about the pictures and prints {"facts": {fact: {"p": 0.93, "says": "yes"}}, "answers": {...}}. With
+`state.spots`, each spot is cut out and asked about in a call of its own, answering as "spot.question".
 Paid calls are counted in SETTINGS.yaml.state-count and stop for the day at `state_checks.daily_limit`,
 apart from the alerts' own count. A refused call prints {"warning": ...} once and exits 3; a failed
 one exits 1. Settings shape: alerts/example.yaml.
 """
 import json
 import sys
+import tempfile
 from datetime import date
+from pathlib import Path
 
 import yaml
 
@@ -19,14 +22,31 @@ from describe import budget, post
 DEFAULTS = {"sure": 0.7, "daily_limit": 250}
 
 
-def args(cfg, files):
+def args(cfg, files, spot=None):
     """The camera's questions in questions()' flag form: the pictures, one yes/no each, then the scene."""
     st = cfg["state"]
     out = [x for f in files for x in ("--file", f)]
     for key, q in st["questions"].items():
         out += ["--yesno", f"{key}={q}"]
-    scene = st.get("scene") or cfg.get("scene")
+    scene = (spot or {}).get("scene") or st.get("scene") or cfg.get("scene")
     return out + ([f"The scene: {scene}"] if scene else [])
+
+
+def names(cfg):
+    """The answers a look gives: each question, or with spots each spot's ("left.car")."""
+    qs, spots = list(cfg["state"]["questions"]), cfg["state"].get("spots") or {}
+    return [f"{s}.{q}" for s in spots for q in qs] if spots else qs
+
+
+def crop(src, box, dest):
+    """Cut a spot out of a picture. box is [left, top, right, bottom] as fractions of its size."""
+    from PIL import Image  # Home Assistant ships Pillow; only spots need it
+
+    if not (len(box) == 4 and 0 <= box[0] < box[2] <= 1 and 0 <= box[1] < box[3] <= 1):
+        raise ValueError(f"a spot's box is [left, top, right, bottom], fractions from 0 to 1, not {box!r}")
+    with Image.open(src) as im:
+        w, h = im.size
+        im.crop((round(box[0] * w), round(box[1] * h), round(box[2] * w), round(box[3] * h))).convert("RGB").save(dest, quality=92)
 
 
 def p_yes(a):
@@ -74,12 +94,22 @@ def facts(cfg, answers, sure):
 def check(settings, camera, files, post=post, spend=None):
     """(JSON-ready result, exit status)."""
     cfg, opts = settings["cameras"][camera], DEFAULTS | (settings.get("state_checks") or {})
-    facts(cfg, {k: {"noul": 0.5} for k in cfg["state"]["questions"]}, opts["sure"])  # bad settings cost nothing
-    if spend:
-        ok, warning = spend(camera)
-        if not ok:
-            return {"warning": warning}, 3
-    answers = post(args(cfg, files), timeout=30)
+    facts(cfg, {k: {"noul": 0.5} for k in names(cfg)}, opts["sure"])  # bad settings cost nothing
+    spots = cfg["state"].get("spots") or {}
+    with tempfile.TemporaryDirectory() as tmp:
+        looks = []  # (answer prefix, files, spot): a spot is its own call on its own crop
+        for name, spot in spots.items():
+            cut = [str(Path(tmp, f"{name}{i}.jpg")) for i in range(len(files))]
+            for f, c in zip(files, cut):
+                crop(f, spot["box"], c)  # before any spend: a bad box costs nothing
+            looks.append((f"{name}.", cut, spot))
+        answers = {}
+        for prefix, pics, spot in looks or [("", files, None)]:
+            if spend:
+                ok, warning = spend(camera)
+                if not ok:
+                    return {"warning": warning}, 3
+            answers |= {prefix + k: a for k, a in post(args(cfg, pics, spot), timeout=30).items()}
     return {"facts": facts(cfg, answers, opts["sure"]),
             "answers": {k: round(p_yes(a), 3) for k, a in answers.items()}}, 0
 

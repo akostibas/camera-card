@@ -84,6 +84,9 @@ state_checks:
 #                    look_after this camera's own, in place of state_checks' ({} for a street view
 #                               that sees every passing car)
 #                    questions  {name: a yes/no question about one picture}
+#                    spots      {name: {box: [left, top, right, bottom], scene?}}: parts of the picture,
+#                               as fractions of its width and height, each cut out and asked the
+#                               questions in a call of its own. Answers are then "spot.question"
 #                    facts      {sensor name: how it follows from the answers}. A name is a question or
 #                               an earlier fact, "not x" its opposite; a list means all of them; {any:
 #                               [...]} at least one. Each becomes sensor.<name>: yes, no or not sure
@@ -121,14 +124,20 @@ cameras:
     action_min: {delivering a package: 0.8}
     fallback: Someone is at the door
     state:
+      # Each curb spot is cut out and asked about on its own: on the whole frame, small cars far
+      # off are easily missed at night. Ask about what a crop shows (a car, its shade), not models.
+      scene: >-
+        A crop from a doorbell camera showing one parking spot at the near curb, in front of a house.
+        Often black and white at night.
+      spots:
+        left: {box: [0.07, 0.55, 0.43, 0.73]}
+        right: {box: [0.41, 0.57, 0.73, 0.75], scene: "The same, with a small tree in front of the spot."}
       questions:
-        left: Is a car parked at the near curb, left of the driveway?
-        left_light: Is the car parked at the near curb left of the driveway light-colored (white or silver)?
-        right: Is a car parked at the near curb, right of the driveway?
-        right_light: Is the car parked at the near curb right of the driveway light-colored (white or silver)?
+        car: Is a car parked at the near curb in this image? Not one driving past or across the street.
+        light: Is a car parked at the near curb whose body is light-colored, silver or white?
       look_after: {}  # the street's traffic would set it off all day
       facts:
-        hatchback_out_front: {any: [[left, left_light], [right, right_light]]}
+        hatchback_out_front: {any: [[left.car, left.light], [right.car, right.light]]}
     channel: 5
     push: [visitor]
 
