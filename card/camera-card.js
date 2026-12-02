@@ -152,7 +152,7 @@ svg.f{fill:currentColor;stroke:none}
 #pghost{position:fixed;z-index:10;pointer-events:none;transform:translate(-50%,-50%) scale(1.06);box-shadow:0 6px 18px #0006}
 .pnew{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:60px;margin:14px 0;border-radius:12px;border:1.5px dashed var(--sep);color:var(--acc);font-size:14px;font-weight:600}
 .pnew small{font-weight:400;color:var(--mut)}
-.pk{width:100%;border-collapse:collapse;margin-top:10px;font-size:14px}
+.pk{width:100%;max-width:440px;border-collapse:collapse;margin-top:10px;font-size:14px}
 .pk th{font-size:12px;font-weight:600;color:var(--mut);text-align:center;padding:4px;width:96px}
 .pk th:first-child{text-align:left;width:auto}
 .pk td{padding:3px 4px;border-top:.5px solid var(--sep)}
