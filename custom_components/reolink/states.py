@@ -10,7 +10,9 @@ from pathlib import Path
 
 # HA is imported inside the functions below so the self-check at the bottom runs without it.
 
-DEFAULTS = {"every": 15, "night": None, "after_vehicle": 60, "gap": 5}
+DEFAULTS = {"every": 15, "night": None, "look_after": {}, "gap": 5}
+# a detection kind in look_after -> the key of its binary sensor in this integration, as pushes.KINDS
+SENSORS = {"person": "person", "vehicle": "vehicle", "animal": "pet", "visitor": "visitor", "motion": "motion"}
 STATE_TIMEOUT = 60
 SIGNAL = "reolink_camera_state"
 
@@ -26,9 +28,11 @@ def looks(settings: dict) -> tuple[list[dict], list[str]]:
             errors.append(f"{key}: state needs the camera's NVR channel, e.g. channel: 0")
         elif not st.get("questions") or not st.get("facts"):
             errors.append(f"{key}: state needs both questions and facts")
+        elif bad := [k for k in (st.get("look_after") or {}) if k not in SENSORS]:
+            errors.append(f"{key}: look_after can't be {', '.join(map(str, bad))} (choose from {', '.join(SENSORS)})")
         else:
             out.append({"key": key, "channel": cfg["channel"], "facts": list(st["facts"]),
-                        "after_vehicle": st.get("after_vehicle")})
+                        "look_after": st.get("look_after")})
     names = [f for e in out for f in e["facts"]]
     if dup := sorted({f for f in names if names.count(f) > 1}):
         errors.append(f"facts must be named once across all cameras: {', '.join(dup)}")
@@ -37,6 +41,12 @@ def looks(settings: dict) -> tuple[list[dict], list[str]]:
 
 def options(settings: dict) -> dict:
     return DEFAULTS | ((settings or {}).get("state_checks") or {})
+
+
+def look_after(e: dict, opts: dict) -> dict:
+    """{detection kind: seconds to wait, then look again}: the camera's own, else state_checks'. 0 is off."""
+    after = e["look_after"] if e.get("look_after") is not None else opts["look_after"]
+    return {k: s for k, s in (after or {}).items() if s}
 
 
 def every(opts: dict, now: datetime) -> timedelta:
@@ -169,17 +179,24 @@ def async_setup_states(hass, config_entry) -> None:
         config_entry.async_on_unload(async_track_time_interval(hass, _tick, timedelta(minutes=1)))
         _tick(dt_util.utcnow())
 
-        vehicles = {}
+        if bad := [k for k in (opts["look_after"] or {}) if k not in SENSORS]:
+            log.error("%s: state_checks: look_after can't be %s (choose from %s)", SETTINGS_FILE, ", ".join(bad), ", ".join(SENSORS))
+        watch = {}  # detection sensor -> [(entry, channel, seconds)]
         for e, camera in cams.values():
-            if (e["after_vehicle"] if e["after_vehicle"] is not None else opts["after_vehicle"]) and (sensor := _entity("binary_sensor", e["channel"], "vehicle")):
-                vehicles.setdefault(sensor, []).append((e, camera))
+            for kind, wait in look_after(e, opts).items():
+                if kind not in SENSORS:
+                    continue
+                if sensor := _entity("binary_sensor", e["channel"], SENSORS[kind]):
+                    watch.setdefault(sensor, []).append((e, camera, wait))
+                else:
+                    log.error("%s: %s: channel %s has no %s detection", SETTINGS_FILE, e["key"], e["channel"], kind)
 
         @callback
         def _moved(event) -> None:
             old, new = event.data["old_state"], event.data["new_state"]
             if new is None or new.state != "on" or old is None or old.state == "on":
                 return
-            for e, camera in vehicles.get(new.entity_id, []):
+            for e, camera, wait in watch.get(new.entity_id, []):
                 if e["key"] in pending:  # one extra look per burst of traffic
                     continue
 
@@ -188,14 +205,13 @@ def async_setup_states(hass, config_entry) -> None:
                     pending.pop(e["key"], None)
                     seen = last.get(e["key"])
                     if seen is None or dt_util.utcnow() - seen >= timedelta(minutes=opts["gap"]):
-                        _go(e, camera, "a vehicle moved")
-                wait = e["after_vehicle"] if e["after_vehicle"] is not None else opts["after_vehicle"]
+                        _go(e, camera, f"after {new.entity_id}")
                 pending[e["key"]] = async_call_later(hass, wait, _later)
 
         pending: dict = {}  # entry -> cancel its extra look
         config_entry.async_on_unload(lambda: [cancel() for cancel in pending.values()])
-        if vehicles:
-            config_entry.async_on_unload(async_track_state_change_event(hass, list(vehicles), _moved))
+        if watch:
+            config_entry.async_on_unload(async_track_state_change_event(hass, list(watch), _moved))
         log.info("Camera state on: %s", ", ".join(f"{k} ({', '.join(e['facts'])})" for k, (e, _) in cams.items()))
 
     config_entry.async_create_background_task(hass, _start(), "reolink state setup")
@@ -259,12 +275,18 @@ if __name__ == "__main__":  # python3 states.py
         "shed": {"channel": 3, "push": ["person"]},
     }})
     assert [e["key"] for e in found] == ["garage", "door"] and found[1]["facts"] == ["out_front", "car_in"]
-    assert found[0]["after_vehicle"] is None, "the camera's own, else state_checks'"
+    assert found[0]["look_after"] is None
+    o = options({"state_checks": {"look_after": {"vehicle": 60}}})
+    assert look_after(found[0], o) == {"vehicle": 60}, "state_checks' when the camera has none"
+    assert look_after({"look_after": {}}, o) == {}, "a camera can switch it off"
+    assert look_after({"look_after": {"person": 30, "vehicle": 0}}, o) == {"person": 30}, "0 is off"
+    assert looks({"cameras": {"x": {"channel": 1, "state": {"questions": {"a": "?"}, "facts": {"a": "a"},
+                                                                "look_after": {"car": 5}}}}})[1][0].startswith("x: look_after can't be car")
     assert len(errors) == 3 and "channel" in errors[0] and "both" in errors[1] and "car_in" in errors[2], errors
     assert looks(None) == ([], [])
 
     o = options({"state_checks": {"night": {"from": "22:00", "to": "06:00", "every": 60}}})
-    assert o["every"] == 15 and o["gap"] == 5
+    assert o["every"] == 15 and o["gap"] == 5 and o["look_after"] == {}
     day, late, early = datetime(2026, 12, 1, 15, 0), datetime(2026, 12, 1, 23, 0), datetime(2026, 12, 2, 5, 59)
     assert every(o, day) == timedelta(minutes=15)
     assert every(o, late) == every(o, early) == timedelta(minutes=60), "the night spans midnight"

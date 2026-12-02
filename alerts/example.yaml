@@ -51,7 +51,8 @@ describer: /config/camera-alerts/describe.py
 state_checks:
   every: 15            # minutes between looks
   night: {from: "22:00", to: "06:00", every: 60}
-  after_vehicle: 60    # seconds after the camera detects a vehicle, look again (0: don't)
+  look_after: {vehicle: 60}  # after this detection, wait this many seconds and look again (person,
+                             # vehicle, animal, visitor, motion; 0 or none: only on the schedule)
   gap: 5               # minutes: no extra look within this long of the last one
   sure: 0.7            # a fact says yes at or above this, no at or below 1 - sure, otherwise not sure
   daily_limit: 250
@@ -80,7 +81,8 @@ state_checks:
 #                  described or judged for tuning; two entries may share a channel
 #   state          facts to keep about what the camera shows (see state_checks above):
 #                    scene      what the view is, if not the camera's own scene
-#                    after_vehicle  this camera's own (0 for a street view that sees every passing car)
+#                    look_after this camera's own, in place of state_checks' ({} for a street view
+#                               that sees every passing car)
 #                    questions  {name: a yes/no question about one picture}
 #                    facts      {sensor name: how it follows from the answers}. A name is a question or
 #                               an earlier fact, "not x" its opposite; a list means all of them; {any:
@@ -124,7 +126,7 @@ cameras:
         left_light: Is the car parked at the near curb left of the driveway light-colored (white or silver)?
         right: Is a car parked at the near curb, right of the driveway?
         right_light: Is the car parked at the near curb right of the driveway light-colored (white or silver)?
-      after_vehicle: 0  # the street's traffic would set it off all day
+      look_after: {}  # the street's traffic would set it off all day
       facts:
         hatchback_out_front: {any: [[left, left_light], [right, right_light]]}
     channel: 5

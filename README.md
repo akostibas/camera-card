@@ -24,7 +24,7 @@ A camera's settings entry can also keep standing yes/no facts about what it show
 parked out front?", "is the garage door open?"): its `state:` block lists questions about one
 picture and how each fact follows from the answers (shape in `alerts/example.yaml`). Each fact
 becomes `sensor.<fact>` (yes, no or not sure), refreshed on `state_checks`' schedule and soon after
-the camera sees a vehicle. Each look is one paid call, capped by `state_checks.daily_limit` apart
+the detections its `look_after` names (a car moving, someone at a door). Each look is one paid call, capped by `state_checks.daily_limit` apart
 from the alerts. `alerts/state.py` must sit next to `describe.py`. `uv run alerts/test_state.py`
 checks the math and costs nothing; `python3 alerts/state.py SETTINGS.yaml CAMERA PICTURE` tries it
 by hand (paid).
