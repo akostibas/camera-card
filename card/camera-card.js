@@ -131,6 +131,12 @@ svg.f{fill:currentColor;stroke:none}
 #tune footer{flex:none;display:flex;gap:8px;padding:10px 16px calc(12px + env(safe-area-inset-bottom,0px));border-top:.5px solid var(--sep)}
 #tune footer button{flex:1;height:44px;border-radius:22px;font-weight:600;background:var(--cell2)}
 #tgo{background:var(--acc)!important;color:#fff}
+@media (min-width:900px){
+#app{max-width:none;display:grid;grid-template-columns:minmax(0,1fr) clamp(360px,32vw,460px);grid-template-rows:auto auto minmax(0,1fr)}
+#player{grid-column:1;grid-row:1/4;height:auto;border-right:.5px solid var(--sep)}
+#cams,#filters,#feed{grid-column:2;min-width:0}
+#cams{grid-row:1;flex-wrap:wrap;padding-top:10px}#filters{grid-row:2}#feed{grid-row:3}
+}
 `;
 
 const HTML = `
