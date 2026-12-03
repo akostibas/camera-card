@@ -263,22 +263,34 @@ const label = (c) => c.said.join(' ') || kind(c.tags, c.sched);
 const icons = (c) => (c.sched ? svg('clock') : '') + (c.tags.length ? ordered(c.tags).map((t) => svg(t)).join('') : c.sched ? '' : svg('motion'));
 const esc = (s) => String(s).replace(/[&<>"]/g, (ch) => `&#${ch.charCodeAt(0)};`);
 
-// ---- feed settings (#24): each person's camera groups, and which kinds of clip each group shows
+// ---- feed settings (#24): each person's groups of views (#35), and which kinds of clip each group shows
 const KINDS = { person: 'People', vehicle: 'Cars', animal: 'Animals', doorbell: 'Door bell', motion: 'Motion only', sched: 'Scheduled recordings' };
 const FEED_DEFAULT = ['person', 'vehicle', 'animal', 'doorbell', 'motion'];
 // A scheduled recording with tags counts as what was tagged; only a plain one is 'sched'.
 const kindsOf = (e) => e.tags.length ? e.tags : [e.sched ? 'sched' : 'motion'];
-// Saved groups, minus cameras that are gone; a camera no group names joins the first.
-function groupsFor(prefs, chs) {
-  const gs = prefs?.groups?.length
-    ? prefs.groups.map((g) => ({ name: g.name, feed: [...g.feed], push: [...g.push || []], cams: g.cams.filter((c) => chs.includes(c)) }))
-    : [{ name: 'All cameras', feed: [...FEED_DEFAULT], push: [], cams: [] }];
-  const named = new Set(gs.flatMap((g) => g.cams));
-  gs[0].cams.push(...chs.filter((c) => !named.has(c)));
+// The integration's views, in camera order; a camera it has none for is one view that can't alert.
+function viewsFor(server, chs, nameOf) {
+  return chs.flatMap((ch) => {
+    const vs = (server || []).filter((v) => v.ch === ch).map((v) => ({ ...v, push: true }));
+    return vs.length ? vs : [{ key: `cam${ch}`, ch, name: nameOf(ch), kinds: Object.keys(KINDS).filter((k) => k !== 'sched'), push: false }];
+  });
+}
+// The view a clip of this kind belongs to; a camera's first view takes what none lists (scheduled, too).
+const viewOf = (vs, ch, k) => vs.find((v) => v.ch === ch && v.kinds.includes(k)) || vs.find((v) => v.ch === ch);
+// Saved groups, minus views that are gone; a view no group names joins the first.
+function groupsFor(prefs, vs) {
+  const keys = vs.map((v) => v.key), saved = prefs?.groups || [];
+  const gs = saved.length
+    ? saved.map((g) => ({ name: g.name, feed: [...g.feed], push: [...g.push || []], views: (g.views || []).filter((k) => keys.includes(k)) }))
+    : [{ name: 'All cameras', feed: [...FEED_DEFAULT], push: [], views: [] }];
+  const named = new Set(gs.flatMap((g) => g.views));
+  // COMPAT: remove after 2027-01-03 (groups of cameras, saved before views): each takes its cameras' views
+  saved.forEach((g, i) => vs.forEach((v) => (g.cams || []).includes(v.ch) && !named.has(v.key) && named.add(v.key) && gs[i].views.push(v.key)));
+  gs[0].views.push(...keys.filter((k) => !named.has(k)));
   return gs;
 }
-const feedOf = (gs) => new Map(gs.flatMap((g) => g.cams.map((c) => [c, new Set(g.feed)])));
-const shown = (e, feed) => kindsOf(e).some((k) => feed.get(e.cam)?.has(k) ?? true);
+const feedOf = (gs) => new Map(gs.flatMap((g) => g.views.map((v) => [v, new Set(g.feed)])));
+const shown = (e, feed, vs) => kindsOf(e).some((k) => feed.get(viewOf(vs, e.cam, k)?.key)?.has(k) ?? true);
 
 class CameraCard extends HTMLElement {
   setConfig(config) { this._config = config || {}; }
@@ -298,7 +310,7 @@ function mount(host, config) {
   root.innerHTML = `<style>${STYLE}</style>${HTML}`;
   const $ = (s) => root.querySelector(s);
   const api = (path) => Promise.race([host.hass.callApi('GET', path), new Promise((_, no) => setTimeout(() => no(new Error('timed out')), 15000))]);
-  const S = { cams: [], recs: new Map(), byId: new Map(), hidden: [], loaded: -1, oldest: 0, showHidden: false, groups: [], pick: new Set(), tags: new Set(), view: { mode: 'grid' }, speed: 1, all: [], next: 0, quiet: null, open: new Set(), seeking: false, playSeq: 0, gen: 0, muted: true };
+  const S = { cams: [], recs: new Map(), byId: new Map(), hidden: [], loaded: -1, oldest: 0, showHidden: false, groups: [], views: [], pick: new Set(), tags: new Set(), view: { mode: 'grid' }, speed: 1, all: [], next: 0, quiet: null, open: new Set(), seeking: false, playSeq: 0, gen: 0, muted: true };
   const cam = {};
   const camDot = (ch) => PALETTE[S.cams.findIndex((c) => c.ch === ch) % PALETTE.length];
 
@@ -321,8 +333,8 @@ function mount(host, config) {
     S.byId = new Map(events.map((e) => [e.key, e]));
     // A kind chip asks for those clips, so it overrides the settings; otherwise the settings hide what they hide.
     const fd = feedOf(S.groups);
-    S.hidden = !S.tags.size && !S.showHidden ? events.filter((e) => !shown(e, fd)) : [];
-    S.all = events.filter((e) => S.tags.size ? e.tags.some((t) => S.tags.has(t)) : S.showHidden || shown(e, fd));
+    S.hidden = !S.tags.size && !S.showHidden ? events.filter((e) => !shown(e, fd, S.views)) : [];
+    S.all = events.filter((e) => S.tags.size ? e.tags.some((t) => S.tags.has(t)) : S.showHidden || shown(e, fd, S.views));
   }
   // The integration hands out recordings in 5-minute slices; the NVR's own files are what count.
   // A motion file is one event: merge its slices and their tags. An always-save file (about an hour,
@@ -410,8 +422,11 @@ function mount(host, config) {
   // ---- feed rendering
   const feed = $('#feed'), more = $('#more');
   const stillHTML = (c, badge, cls = '') => `<span class="sw ${cls}" data-still="${stillKey(c)}"><b>${badge}</b></span>`;
+  // A camera's name, or on a camera seen as several views, the view's (the street, rather than the doorbell)
+  const vname = (v) => S.views.filter((x) => x.ch === v.ch).length > 1 ? v.name : cam[v.ch].short;
   function rowHTML(c) {
-    const camName = S.pick.size !== 1 ? `<span class="cn"><span class="cd" style="background:${camDot(c.cam)}"></span>${esc(cam[c.cam].short)}</span>` : '';
+    const v = viewOf(S.views, c.cam, ordered(c.tags)[0] || 'motion');
+    const camName = S.pick.size !== 1 ? `<span class="cn"><span class="cd" style="background:${camDot(c.cam)}"></span>${esc(v ? vname(v) : cam[c.cam].short)}</span>` : '';
     const said = c.said.length; // a sentence gets the whole line: the camera's name moves to the line below
     const sub = [at(c.start, len(c) >= 300 && c.end), ago(c.start)].filter(Boolean).join(' · ');
     return `<button class="row" data-play="${c.key}" data-t="${c.start}" aria-label="${esc(label(c))} ${esc(cam[c.cam].name)} ${at(c.start)}">
@@ -883,36 +898,36 @@ function mount(host, config) {
   tabsEl.addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) showTab(b.dataset.tab); });
   $('#bset').innerHTML = svg('tune'); $('#sclose').innerHTML = svg('x');
   $('#bset').addEventListener('click', () => {
-    draft = S.groups.map((g) => ({ ...g, cams: [...g.cams], feed: [...g.feed], push: [...g.push] }));
+    draft = S.groups.map((g) => ({ ...g, views: [...g.views], feed: [...g.feed], push: [...g.push] }));
     drawPrefs(); setEl.hidden = false; showTab('prefs');
   });
   $('#sclose').addEventListener('click', () => { setEl.hidden = true; showTab('prefs'); });
 
-  // My feed: each person's camera groups and the kinds of clip each shows, saved per Home Assistant user
+  // My feed: each person's groups of views and the kinds of clip each shows, saved per Home Assistant user
   const plist = $('#plist');
   let draft = [];
-  const tile = (ch) => `<button class="pcam" data-ch="${ch}" style="box-shadow:inset 3px 0 ${camDot(ch)},0 1px 3px #0003">`
-    + `${svg('grip', 'gr')}${svg('cam')}${esc(cam[ch].short)}</button>`;
+  const tile = (key) => { const v = S.views.find((x) => x.key === key); return `<button class="pcam" data-v="${esc(key)}" style="box-shadow:inset 3px 0 ${camDot(v.ch)},0 1px 3px #0003">`
+    + `${svg('grip', 'gr')}${svg('cam')}${esc(vname(v))}</button>`; };
   function drawPrefs() {
     plist.innerHTML = draft.map((g, i) => `<div class="pg" data-g="${i}"><header>`
       + `<input value="${esc(g.name)}" aria-label="Group name" maxlength="40">`
       + (draft.length > 1 ? `<button class="pdel" data-del="${i}" aria-label="Remove group">${svg('x')}</button>` : '') + '</header>'
-      + `<div class="pcams" data-g="${i}">${g.cams.map(tile).join('') || '<span class="none">Drag cameras here</span>'}</div>`
+      + `<div class="pcams" data-g="${i}">${g.views.map(tile).join('') || '<span class="none">Drag cameras here</span>'}</div>`
       + '<table class="pk"><thead><tr><th></th><th>Show in feed</th><th>Push me</th></tr></thead><tbody>'
       + Object.entries(KINDS).map(([k, n]) => `<tr><td>${n}</td>`
         + `<td><button class="ck" data-col="feed" data-kind="${k}" aria-pressed="${g.feed.includes(k)}" aria-label="Show ${n} in feed"></button></td>`
         + `<td><button class="ck" data-col="push" data-kind="${k}" aria-pressed="${g.push.includes(k)}" aria-label="Push ${n} to my phone"`
         + `${canPush(g).has(k) ? '' : ' disabled'}></button></td></tr>`).join('')
       + '</tbody></table>'
-      + (Object.keys(KINDS).some((k) => k !== 'sched' && !canPush(g).has(k)) ? '<div class="pnote">Greyed out: no camera in this group alerts on that yet.</div>' : '')
+      + (Object.keys(KINDS).some((k) => k !== 'sched' && !canPush(g).has(k)) ? '<div class="pnote">Greyed out: no camera in this group can send alerts yet.</div>' : '')
       + '</div>').join('')
       + `<button class="pnew" data-g="new">${svg('plus')}New group <small>tap, or drop a camera here</small></button>`;
   }
   // Names are typed into inputs that aren't redrawn: read them back before anything redraws.
   const keepNames = () => plist.querySelectorAll('.pg input').forEach((x, i) => { draft[i].name = x.value; });
-  const newGroup = (cams = []) => { draft.push({ name: `Group ${draft.length + 1}`, cams, feed: [...FEED_DEFAULT], push: [] }); };
-  // Only what a camera already alerts on can reach a phone (the integration's pushable, from the household's alert settings).
-  const canPush = (g) => new Set(g.cams.flatMap((ch) => S.prefs?.pushable?.[ch] || []));
+  const newGroup = (views = []) => { draft.push({ name: `Group ${draft.length + 1}`, views, feed: [...FEED_DEFAULT], push: [] }); };
+  // A view alerts on what it covers, once the household's alert settings word it (the integration's views).
+  const canPush = (g) => new Set(S.views.filter((v) => v.push && g.views.includes(v.key)).flatMap((v) => v.kinds));
   plist.addEventListener('click', (e) => {
     const k = e.target.closest('[data-kind]'), d = e.target.closest('[data-del]');
     if (k) {
@@ -922,7 +937,7 @@ function mount(host, config) {
     } else if (d) {
       keepNames();
       const [g] = draft.splice(+d.dataset.del, 1);
-      draft[0].cams.push(...g.cams); // a removed group's cameras go to the first group
+      draft[0].views.push(...g.views); // a removed group's views go to the first group
       drawPrefs();
     } else if (e.target.closest('.pnew')) {
       keepNames(); newGroup(); drawPrefs(); plist.scrollTop = plist.scrollHeight;
@@ -939,19 +954,19 @@ function mount(host, config) {
   }
   function endDrag() {
     if (!drag) return;
-    const { ch, ghost, over, c } = drag; drag = null;
+    const { key, ghost, over, c } = drag; drag = null;
     ghost.remove(); c.classList.remove('lift'); over?.classList.remove('over');
     if (!over) return;
     keepNames();
-    for (const g of draft) g.cams = g.cams.filter((x) => x !== ch);
-    over.dataset.g === 'new' ? newGroup([ch]) : draft[+over.dataset.g].cams.push(ch);
+    for (const g of draft) g.views = g.views.filter((x) => x !== key);
+    over.dataset.g === 'new' ? newGroup([key]) : draft[+over.dataset.g].views.push(key);
     drawPrefs();
   }
   plist.addEventListener('pointerdown', (e) => {
     const c = e.target.closest('.pcam'); if (!c) return;
     e.preventDefault();
     const ghost = c.cloneNode(true); ghost.id = 'pghost'; setEl.append(ghost);
-    drag = { c, ch: +c.dataset.ch, ghost, over: null };
+    drag = { c, key: c.dataset.v, ghost, over: null };
     c.classList.add('lift'); c.setPointerCapture(e.pointerId);
     moveDrag(e);
   });
@@ -963,7 +978,7 @@ function mount(host, config) {
     const b = $('#psave'); b.disabled = true;
     try {
       S.prefs = await host.hass.callApi('POST', 'reolink/prefs', { groups: draft });
-      S.groups = groupsFor(S.prefs, S.cams.map((c) => c.ch));
+      S.groups = groupsFor(S.prefs, S.views);
       setEl.hidden = true; S.showHidden = false;
       await rebuild();
       toast('Saved');
@@ -1057,7 +1072,8 @@ function mount(host, config) {
     }
     S.cams = j.cameras;
     S.prefs = await prefs;
-    S.groups = groupsFor(S.prefs, S.cams.map((c) => c.ch));
+    S.views = viewsFor(S.prefs?.views, S.cams.map((c) => c.ch), (ch) => cam[ch].short);
+    S.groups = groupsFor(S.prefs, S.views);
     const oldest = Math.min(...j.cameras.map((c) => c.oldest ? fromIso(c.oldest) : Date.now()));
     S.oldest = oldest; S.days = dayIndex(oldest); S.t0 = dayStart(0);
     for (const r of j.recordings) S.recs.set(r.id, toRec(r));

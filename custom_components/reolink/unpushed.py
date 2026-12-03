@@ -1,9 +1,9 @@
 """Describe detections that don't push, so the card can say what happened, and judge them for Auto-Tune.
 
-Not part of upstream HA: added by camera-card (#10). Settings entries in /config/camera_alerts.yaml
-with a `channel` take part; one that lists a detection under `push` leaves it to the alert that
-pushes it. Otherwise the camera's `describe` list decides, and Auto-Tune (#3) may ask too: one
-paid call serves both, and its sentence is kept either way.
+Not part of upstream HA: added by camera-card (#10). Each detection belongs to one view (pushes.views,
+#35). One someone pushes to their phone is left to the alert (pushes.py). Otherwise the view's
+`describe` list decides, and Auto-Tune (#3) may ask too: one paid call serves both, and its sentence
+is kept either way.
 """
 from datetime import timedelta
 
@@ -30,15 +30,15 @@ def covers(describe, trigger: str) -> bool:
     return trigger.lower() in [str(k).lower() for k in kinds]
 
 
-def plan(cameras: dict, ch: int, trigger: str, tuning: bool) -> tuple[str, bool] | None:
-    """(settings entry to ask, whether its `describe` list wants it), or None when there's nothing to do."""
-    here = [(name, cfg) for name, cfg in (cameras or {}).items() if (cfg or {}).get("channel") == ch]
-    if any(trigger.lower() in [p.lower() for p in cfg.get("push") or []] for _, cfg in here):
+def plan(view: str | None, describe, trigger: str, tuning: bool, alerted: bool) -> tuple[str, bool] | None:
+    """(view to ask, whether its `describe` list wants it), or None when there's nothing to do.
+
+    view: the one this detection belongs to, if any. alerted: someone pushes it, so the alert describes and judges it."""
+    if alerted or not view:
         return None
-    for name, cfg in here:
-        if covers(cfg.get("describe"), trigger):
-            return name, True
-    return (here[0][0], False) if tuning and here else None
+    if covers(describe, trigger):
+        return view, True
+    return (view, False) if tuning else None
 
 
 def async_setup_unpushed(hass) -> None:
@@ -55,6 +55,7 @@ def async_setup_unpushed(hass) -> None:
 
     from . import prefs
     from .const import DOMAIN
+    from .pushes import route, views
     from .util import get_host
 
     log = logging.getLogger(__name__)
@@ -113,8 +114,15 @@ def async_setup_unpushed(hass) -> None:
 
     async def _handle(entity_id: str, ch: int, trigger: str, at) -> None:
         settings = await hass.async_add_executor_job(_read)
+        view = route(views(settings)[0], ch, trigger.lower())
+        try:  # the same question pushes.py asks, so exactly one of them describes it
+            alerted = bool(view and await prefs.async_push_targets(hass, view, prefs.CARD_KIND[trigger]))
+        except Exception as err:  # noqa: BLE001 - then pushes.py doesn't alert either
+            log.warning("Unpushed ch %s %s: couldn't tell who pushes it: %s", ch, trigger, err)
+            alerted = False
         tune = await _verdict(ch, trigger)
-        todo = plan(settings.get("cameras"), ch, trigger, bool(tune.get("tuning_mode")))
+        name = view and view["key"]
+        todo = plan(name, name and settings["cameras"][name].get("describe"), trigger, bool(tune.get("tuning_mode")), alerted)
         if not todo:
             return
         name, wanted = todo
@@ -165,29 +173,17 @@ def async_setup_unpushed(hass) -> None:
 
 
 if __name__ == "__main__":  # python3 unpushed.py
-    cams = {
-        "door": {"channel": 5, "push": ["visitor"]},
-        "street": {"channel": 5, "describe": ["person"]},
-        "yard": {"channel": 1, "push": ["person"], "describe": ["Vehicle", "motion"]},
-        "old": {"channel": 7, "describe": "event"},
-        "shed": {"channel": 3, "push": ["Person"]},
-        "loose": {"describe": "motion"},
-    }
-    assert plan(cams, 5, "Visitor", True) is None, "pushed: the alert describes and judges it"
-    assert plan(cams, 5, "Person", False) == ("street", True), "a second entry on one channel"
-    assert plan(cams, 5, "Vehicle", False) is None, "only what the list names"
-    assert plan(cams, 5, "Motion", True) == ("door", False), "auto-tune alone still gets its call"
-    assert plan(cams, 1, "Person", True) is None
-    assert plan(cams, 1, "Motion", False) == ("yard", True)
-    assert plan(cams, 3, "person", True) is None, "push names are not case sensitive"
-    assert plan(cams, 3, "Animal", False) is None, "describes on push unless told otherwise"
-    assert plan(cams, 3, "Animal", True) == ("shed", False)
-    assert plan(cams, 7, "Person", False) == ("old", True) and plan(cams, 7, "Motion", False) is None, "old levels"
-    assert plan(cams, 8, "Person", True) is None, "no entry has this channel"
+    assert plan("door", None, "Visitor", True, True) is None, "pushed: the alert describes and judges it"
+    assert plan("street", ["person"], "Person", False, False) == ("street", True)
+    assert plan("street", ["person"], "Person", True, True) is None, "pushed wins over the describe list"
+    assert plan("street", ["person"], "Vehicle", False, False) is None, "only what the list names"
+    assert plan("door", None, "Motion", True, False) == ("door", False), "auto-tune alone still gets its call"
+    assert plan("yard", ["Vehicle", "motion"], "Motion", False, False) == ("yard", True)
+    assert plan("old", "event", "Person", False, False) == ("old", True) and plan("old", "event", "Motion", False, False) is None, "old levels"
+    assert plan(None, ["person"], "Person", True, False) is None, "no view has this camera"
     try:
         covers(["people"], "Person")
         raise AssertionError("a misspelt kind must not quietly describe nothing")
     except ValueError:
         pass
-    assert plan(None, 5, "Person", True) is None
     print("ok")

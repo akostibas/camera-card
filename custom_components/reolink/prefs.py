@@ -1,4 +1,4 @@
-"""Each person's own card settings (#24): camera groups, what each group shows in the feed and what it pushes.
+"""Each person's own card settings (#24): groups of views (#35), what each group shows in the feed and what it pushes.
 
 Not part of upstream HA: added by camera-card. Kept per Home Assistant user, so they follow a person
 between devices; anyone signed in can read and change their own, and only their own. Pushes go to the
@@ -11,8 +11,13 @@ import logging
 STORE_KEY = "reolink_prefs"
 KINDS = ("person", "vehicle", "animal", "doorbell", "motion", "sched")
 PUSH_KINDS = KINDS[:-1]  # a scheduled recording isn't an event: nothing to push
+# The kind each detection is, by the trigger name pushes.py and unpushed.py use
+CARD_KIND = {"Person": "person", "Vehicle": "vehicle", "Animal": "animal", "Visitor": "doorbell", "Motion": "motion"}
+# ... and by the kind a view lists (pushes.KINDS)
+VIEW_KIND = {"person": "person", "vehicle": "vehicle", "animal": "animal", "visitor": "doorbell", "motion": "motion"}
 MAX_GROUPS = 12
 NAME_MAX = 40
+KEY_MAX = 80
 
 
 def clean(body) -> dict:
@@ -22,33 +27,30 @@ def clean(body) -> dict:
         raise ValueError(f"need 1 to {MAX_GROUPS} groups")
     out, seen = [], set()
     for g in groups:
-        cams = []
-        for c in map(int, g["cams"]):
-            if c not in seen:
-                seen.add(c)
-                cams.append(c)
-        out.append({"name": str(g["name"]).strip()[:NAME_MAX] or "Cameras", "cams": cams,
+        # COMPAT: remove after 2027-01-03 (cams: groups of cameras, from a card before views)
+        cams = [c for c in map(int, g.get("cams") or []) if ("cam", c) not in seen and not seen.add(("cam", c))]
+        views = [v for v in map(str, g.get("views") or []) if v not in seen and not seen.add(v)]
+        if any(len(v) > KEY_MAX for v in views):
+            raise ValueError("view name too long")
+        out.append({"name": str(g["name"]).strip()[:NAME_MAX] or "Cameras", "views": views,
                     "feed": [k for k in KINDS if k in g["feed"]],
-                    "push": [k for k in PUSH_KINDS if k in (g.get("push") or [])]})
+                    "push": [k for k in PUSH_KINDS if k in (g.get("push") or [])]} | ({"cams": cams} if cams else {}))
     return {"groups": out}
 
 
-def wants_push(prefs: dict, ch: int, kind: str) -> bool:
-    """Whether these settings push this kind from this camera. A camera no group names is in the first, as on the card."""
+def wants_push(prefs: dict, view: dict, kind: str) -> bool:
+    """Whether these settings push this kind from this view ({key, channel}). A view no group names is in the first, as on the card."""
     groups = (prefs or {}).get("groups") or []
     if not groups:
         return False
-    g = next((g for g in groups if ch in g["cams"]), groups[0])
+    g = next((g for g in groups if view["key"] in g.get("views", [])), None)
+    g = g or next((g for g in groups if view["channel"] in g.get("cams", [])), groups[0])  # COMPAT: as clean's cams
     return kind in g.get("push", [])
 
 
-def pushable(entries: list[dict]) -> dict[int, list[str]]:
-    """What each channel alerts on today (pushes.entries), in the card's words: only these can be pushed."""
-    out: dict[int, list[str]] = {}
-    for e in entries:
-        have = out.setdefault(e["channel"], [])
-        have += [k for k in ("doorbell" if k == "visitor" else k for k in e["kinds"]) if k not in have]
-    return out
+def card_views(found: list[dict]) -> list[dict]:
+    """The views (pushes.views) for the card, in its kinds: each can push what it covers."""
+    return [{"key": e["key"], "ch": e["channel"], "name": e["title"], "kinds": [VIEW_KIND[k] for k in e["kinds"]]} for e in found]
 
 
 def _store(hass):
@@ -59,12 +61,12 @@ def _store(hass):
     return hass.data[STORE_KEY]
 
 
-async def async_push_targets(hass, ch: int, kind: str) -> list[str]:
-    """notify services (mobile_app_*) of every phone whose owner pushes this kind from this camera."""
+async def async_push_targets(hass, view: dict, kind: str) -> list[str]:
+    """notify services (mobile_app_*) of every phone whose owner pushes this kind from this view."""
     from homeassistant.util import slugify
 
     users = await _store(hass).async_load() or {}
-    who = {uid for uid, p in users.items() if wants_push(p, ch, kind)}
+    who = {uid for uid, p in users.items() if wants_push(p, view, kind)}
     out = []
     for entry in hass.config_entries.async_entries("mobile_app"):
         svc = f"mobile_app_{slugify(entry.data.get('device_name', ''))}"
@@ -98,7 +100,7 @@ def async_setup_prefs(hass) -> None:
     from aiohttp import web
     from homeassistant.components.http import HomeAssistantView
 
-    from .pushes import entries
+    from .pushes import views
     from .tuning import SETTINGS_FILE
 
     store = _store(hass)
@@ -112,7 +114,7 @@ def async_setup_prefs(hass) -> None:
             return {}
 
     class PrefsView(HomeAssistantView):
-        """GET: the signed-in person's settings ({} before they save any) and what can be pushed. POST: replace them."""
+        """GET: the signed-in person's settings ({} before they save any) and the views. POST: replace them."""
 
         requires_auth = True
         url = "/api/reolink/prefs"
@@ -120,8 +122,8 @@ def async_setup_prefs(hass) -> None:
 
         async def get(self, request: web.Request) -> web.Response:
             users = await store.async_load() or {}
-            found, _ = entries(await hass.async_add_executor_job(_alerts))
-            return self.json(users.get(request["hass_user"].id, {}) | {"pushable": pushable(found)})
+            found, _ = views(await hass.async_add_executor_job(_alerts))
+            return self.json(users.get(request["hass_user"].id, {}) | {"views": card_views(found)})
 
         async def post(self, request: web.Request) -> web.Response:
             try:
@@ -138,22 +140,26 @@ def async_setup_prefs(hass) -> None:
 
 
 if __name__ == "__main__":  # python3 prefs.py
-    p = clean({"groups": [{"name": " Street ", "cams": [5, "5"], "feed": ["person", "bogus", "doorbell"], "push": ["doorbell", "sched"]},
-                          {"name": "", "cams": [5, 1], "feed": KINDS}]})
-    assert p == {"groups": [{"name": "Street", "cams": [5], "feed": ["person", "doorbell"], "push": ["doorbell"]},
-                            {"name": "Cameras", "cams": [1], "feed": list(KINDS), "push": []}]}, p  # a camera lives in one group
-    for bad in ({"groups": []}, {"groups": "x"}, {}, {"groups": [{"name": "a", "cams": ["x"], "feed": []}]}):
+    p = clean({"groups": [{"name": " Street ", "views": ["street", "street"], "feed": ["person", "bogus", "doorbell"], "push": ["doorbell", "sched"]},
+                          {"name": "", "views": ["street", "yard"], "cams": [5, "5"], "feed": KINDS}]})
+    assert p == {"groups": [{"name": "Street", "views": ["street"], "feed": ["person", "doorbell"], "push": ["doorbell"]},
+                            {"name": "Cameras", "views": ["yard"], "feed": list(KINDS), "push": [], "cams": [5]}]}, p  # a view lives in one group
+    for bad in ({"groups": []}, {"groups": "x"}, {}, {"groups": [{"name": "a", "cams": ["x"], "feed": []}]},
+                {"groups": [{"name": "a", "views": ["x" * 99], "feed": []}]}):
         try:
             clean(bad)
         except (ValueError, KeyError, TypeError):
             continue
         raise AssertionError(bad)
-    assert wants_push(p, 5, "doorbell") and not wants_push(p, 5, "person")
-    assert not wants_push(p, 1, "person")
+    street, yard, door = {"key": "street", "channel": 5}, {"key": "yard", "channel": 1}, {"key": "doorbell", "channel": 5}
+    assert wants_push(p, street, "doorbell") and not wants_push(p, street, "person")
+    assert not wants_push(p, yard, "person")
     p["groups"][1]["push"] = ["person"]
-    assert wants_push(p, 1, "person")
-    assert wants_push(p, 7, "doorbell") and not wants_push(p, 7, "person")  # unnamed camera: the first group's choices
-    assert not wants_push({}, 5, "person") and not wants_push({"groups": []}, 5, "person")
-    assert pushable([{"channel": 5, "kinds": ["visitor"]}, {"channel": 0, "kinds": ["person", "vehicle"]},
-                     {"channel": 5, "kinds": ["person", "visitor"]}]) == {5: ["doorbell", "person"], 0: ["person", "vehicle"]}
+    assert wants_push(p, yard, "person")
+    assert wants_push(p, door, "person"), "COMPAT: a group of cameras holds every view on them"
+    assert wants_push(p, {"key": "attic", "channel": 7}, "doorbell"), "unnamed view: the first group's choices"
+    assert not wants_push({}, street, "person") and not wants_push({"groups": []}, street, "person")
+    assert card_views([{"key": "doorbell", "channel": 5, "title": "Front door", "kinds": ["visitor", "motion"]}]) == \
+        [{"key": "doorbell", "ch": 5, "name": "Front door", "kinds": ["doorbell", "motion"]}]
+    assert set(CARD_KIND.values()) == set(VIEW_KIND.values()) == set(PUSH_KINDS)
     print("ok")

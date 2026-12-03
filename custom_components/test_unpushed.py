@@ -17,15 +17,15 @@ from homeassistant.core import HomeAssistant, SupportsResponse  # noqa: E402
 from homeassistant.helpers import entity_registry as er  # noqa: E402
 
 import custom_components.reolink.util as util  # noqa: E402
-from custom_components.reolink import unpushed  # noqa: E402
+from custom_components.reolink import prefs, unpushed  # noqa: E402
 
 SETTINGS = """
 notify: phone
 describer: {describer}
 cameras:
-  door: {{channel: 5, push: [visitor]}}
-  street: {{channel: 5, describe: [person], clip_seconds: 1}}
-  shed: {{channel: 3, push: [person], clip_seconds: 1}}
+  door: {{channel: 5}}
+  street: {{channel: 5, kinds: [person], describe: [person], clip_seconds: 1}}
+  shed: {{channel: 3, clip_seconds: 1}}
 """
 # prints what it was asked, as the text: --anyway shows when Auto-Tune paid for the call
 DESCRIBER = """import json, sys
@@ -65,6 +65,9 @@ async def main() -> None:
         hass.services.async_register("reolink", "save_keyframes", service("frames", lambda c: {"files": [f"{d}/{c.data['channel']}.jpg"]}), supports_response=sr.ONLY)
         hass.services.async_register("reolink", "keep_description", service("keep"))
         hass.services.async_register("notify", "phone", service("notify"))
+        async def targets(hass, view, kind):  # someone pushes the door's bell and the shed's people
+            return ["mobile_app_pocket"] if (view["key"], kind) in {("door", "doorbell"), ("shed", "person")} else []
+        prefs.async_push_targets = targets
         unpushed.async_setup_unpushed(hass)
 
         async def fire(eid, wait=2.5, times=1):
@@ -79,10 +82,10 @@ async def main() -> None:
             return [(n, c["judge"] if "judge" in c else c.get("text") or c.get("message") or c.get("vehicle") or c.get("focus")) for n, c in calls]
 
         assert await fire("doorbell_visitor", 0.2) == [("verdict", None)], "pushed: left to the alert"
-        assert await fire("doorbell_motion", 0.2) == [("verdict", None)], "event level: plain motion left alone"
+        assert await fire("doorbell_motion", 0.2) == [("verdict", None)], "the door view doesn't describe motion"
         got = await fire("doorbell_person", times=2)
         assert got == [("verdict", None), ("verdict", None), ("frames", "binary_sensor.doorbell_person"),
-                       ("keep", f"--unpushed street Person {d}/5.jpg")], "inside the same footage: once"
+                       ("keep", f"--unpushed street Person {d}/5.jpg")], "the street view's, once inside the same footage"
 
         tuning["tuning_mode"] = True
         got = await fire("shed_pet")
