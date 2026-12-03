@@ -208,10 +208,10 @@ const HTML = `
   <nav id="cams" class="chips"></nav>
   <div id="filters" class="chips">
     <button class="chip" data-tag="" aria-pressed="true">All</button>
-    <button class="chip" data-tag="person">People</button>
-    <button class="chip" data-tag="vehicle">Cars</button>
-    <button class="chip" data-tag="animal">Animals</button>
-    <button class="chip" data-tag="doorbell" aria-label="Rang the doorbell">Rang</button>
+    <button class="chip" data-tag="person" aria-label="People" title="People"></button>
+    <button class="chip" data-tag="vehicle" aria-label="Cars" title="Cars"></button>
+    <button class="chip" data-tag="animal" aria-label="Animals" title="Animals"></button>
+    <button class="chip" data-tag="doorbell" aria-label="Rang the doorbell" title="Rang the doorbell"></button>
     <span class="sp"></span>
     <button class="chip" id="bdate" aria-label="Jump to a day"><input type="date" id="date" aria-label="Jump to a day"></button>
     <button class="chip" id="bset" aria-label="Settings"></button>
@@ -221,7 +221,7 @@ const HTML = `
     <header><h2>Settings</h2><button id="sclose" aria-label="Close"></button></header>
     <nav class="tabs" role="tablist"><button role="tab" data-tab="prefs" aria-selected="true">My feed</button><button role="tab" data-tab="tune" aria-selected="false" hidden>Auto-tune</button></nav>
     <div class="pane" id="prefs">
-      <div class="how">Just for you. Views are what the cameras can tell you about: one camera can have several, like the doorbell's step and the street behind it. Drag views from here into your groups (a view can go in more than one), then pick what each group shows and what it pushes to the Home Assistant app on your phone. Hidden clips aren't deleted: each day lists how many, and the People, Cars, Animals and Rang buttons still find them.</div>
+      <div class="how">Just for you. Views are what the cameras can tell you about: one camera can have several, like the doorbell's step and the street behind it. Drag views from here into your groups (a view can go in more than one), then pick what each group shows and what it pushes to the Home Assistant app on your phone. Hidden clips aren't deleted: each day lists how many, and the filter buttons above the clips still find them.</div>
       <div id="ppal" aria-label="Views"></div>
       <div id="plist"></div>
       <footer><button id="psave">Save</button></footer>
@@ -907,6 +907,7 @@ function mount(host, config) {
     }
   }
   tabsEl.addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) showTab(b.dataset.tab); });
+  root.querySelectorAll('#filters [data-tag]:not([data-tag=""])').forEach((c) => { c.innerHTML = svg(c.dataset.tag); });
   $('#bset').innerHTML = svg('tune'); $('#sclose').innerHTML = svg('x');
   $('#bset').addEventListener('click', () => {
     draft = S.groups.map((g) => ({ ...g, views: [...g.views], feed: [...g.feed], push: [...g.push] }));
