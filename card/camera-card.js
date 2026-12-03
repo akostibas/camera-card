@@ -138,7 +138,8 @@ svg.f{fill:currentColor;stroke:none}
 .tabs button{padding:8px 12px;font-size:14px;font-weight:600;color:var(--mut);border-bottom:2px solid transparent}
 .tabs button[aria-selected=true]{color:var(--txt);border-color:var(--acc)}
 .pane{flex:1;min-height:0;display:flex;flex-direction:column}
-.pg{padding:14px 0;border-bottom:.5px solid var(--sep)}
+#plist{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(360px,100%),1fr));gap:14px;align-content:start;padding:14px 16px}
+.pg{padding:12px;border:.5px solid var(--sep);border-radius:14px;min-width:0}
 .pg header{display:flex;align-items:center;gap:6px;margin-bottom:8px}
 .pg input{flex:1;min-width:0;font:inherit;font-size:16px;font-weight:600;color:inherit;background:none;border:0;border-bottom:1px dashed var(--sep);padding:2px 0}
 .pg .pdel{width:32px;height:32px;display:grid;place-items:center;border-radius:16px;color:var(--mut)}
@@ -154,7 +155,7 @@ svg.f{fill:currentColor;stroke:none}
 .pcam .gr{color:var(--mut);width:14px}
 .pcam.lift{opacity:.3}
 #pghost{position:fixed;z-index:10;pointer-events:none;transform:translate(-50%,-50%) scale(1.06);box-shadow:0 6px 18px #0006}
-.pnew{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:60px;margin:14px 0;border-radius:12px;border:1.5px dashed var(--sep);color:var(--acc);font-size:14px;font-weight:600}
+.pnew{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:60px;border-radius:14px;border:1.5px dashed var(--sep);color:var(--acc);font-size:14px;font-weight:600}
 .pnew small{font-weight:400;color:var(--mut)}
 .pk{width:100%;max-width:440px;border-collapse:collapse;margin-top:10px;font-size:14px}
 .pk th{font-size:12px;font-weight:600;color:var(--mut);text-align:center;padding:4px;width:96px}
