@@ -3,6 +3,9 @@
 Not part of upstream HA: added by camera-card. Works on a recording still in progress.
 Keyframes only (~1 per 2s) because decoding the full 4K stream takes ~10s on a small host; this takes ~1s.
 With `focus` (a detection sensor), returns only `pictures` keyframes, chosen from while that sensor was on.
+
+reolink.box_frames: the same for a view's box (camera-card#45): how much the box changed, from the small
+stream, and the keyframes from when it did. No keyframes when nothing in the box changed.
 """
 import asyncio
 import shutil
@@ -21,6 +24,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.util import dt as dt_util
 
 from .baichuan_cut import CUT_LOCK, download_cut, to_mp4
+from .box_change import FPS, GATE, changed, looks, moments
 from .const import DOMAIN
 from .keyframe_pick import pick, windows
 from .util import get_host
@@ -59,6 +63,61 @@ def _keyframes(media: bytes, parent: Path, width: int) -> tuple[list[str], list[
     if len(times) != len(files):
         raise OSError(f"{len(files)} keyframes but {len(times)} times")
     return files, [float(t) for t in times]
+
+
+def _box_scores(media: bytes, parent: Path, box: list[float]) -> list[float]:
+    parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=parent) as d:
+        to_mp4(media, f"{d}/sub.mp4")
+        return changed(looks(f"{d}/sub.mp4", box))
+
+
+def chosen_keyframes(times: list[float], scores: list[float], gate: float, n: int) -> list[int]:
+    """Up to n keyframes (indexes into times) where the box changed most, in time order. Each keyframe
+    takes the biggest change within a second of it: the small and full streams' cuts can start ~1s apart."""
+    near = [max((sc for i, sc in enumerate(scores) if abs(i / FPS - t) <= 1.0), default=0.0) for t in times]
+    best = sorted((i for i, sc in enumerate(near) if sc >= gate), key=lambda i: -near[i])[:n]
+    return sorted(best)
+
+
+async def box_frames(hass: HomeAssistant, ch: int, start, end, box: list[float], width: int = 1920,
+                     pictures: int = 6, gate: float = GATE) -> dict:
+    """{"scores": [...], "files": [...], "times": [...]}: files empty when nothing in the box changed.
+    start and end are the NVR's local wall clock, as datetimes without a zone."""
+    host = get_host(hass, hass.config_entries.async_loaded_entries(DOMAIN)[0].entry_id)  # one NVR, as card_api
+    parent = FRAME_DIR / f"ch{ch}"
+    async with asyncio.timeout(TIMEOUT):
+        await CUT_LOCK.acquire()
+    try:
+        sub = await download_cut(host.api.baichuan, host.api.uid, ch, "sub", start, end)
+    finally:
+        CUT_LOCK.release()
+    scores = await hass.async_add_executor_job(_box_scores, sub, parent, box)
+    if not moments(scores, gate):
+        return {"scores": scores, "files": [], "times": []}
+    async with asyncio.timeout(TIMEOUT):
+        await CUT_LOCK.acquire()
+    try:
+        main = await download_cut(host.api.baichuan, host.api.uid, ch, "main", start, end)
+    finally:
+        CUT_LOCK.release()
+    files, times = await hass.async_add_executor_job(_keyframes, main, parent, width)
+    pick_ = chosen_keyframes(times, scores, gate, pictures)
+    return {"scores": scores, "files": [files[i] for i in pick_], "times": [times[i] for i in pick_]}
+
+
+async def _async_box_frames(call: ServiceCall) -> ServiceResponse:
+    if not call.hass.config_entries.async_loaded_entries(DOMAIN):
+        raise HomeAssistantError("Reolink integration not loaded")
+    start, end = (dt_util.as_local(call.data[k]).replace(tzinfo=None) for k in ("start", "end"))
+    box = call.data["box"]
+    if not (len(box) == 4 and 0 <= box[0] < box[2] <= 1 and 0 <= box[1] < box[3] <= 1):
+        raise HomeAssistantError(f"box is [left, top, right, bottom], fractions from 0 to 1, not {box}")
+    try:
+        return await box_frames(call.hass, call.data["channel"], start, end, box, call.data["width"],
+                                call.data["pictures"], call.data.get("gate", GATE))
+    except (ReolinkError, LookupError, TimeoutError, OSError, ValueError, subprocess.CalledProcessError) as err:
+        raise HomeAssistantError(f"box frames for ch {call.data['channel']} {start}..{end}: {err}") from err
 
 
 def _seen(hass: HomeAssistant, entity_id: str, start, end) -> list[tuple[float, float]]:
@@ -108,6 +167,21 @@ def async_setup_alert_frames(hass: HomeAssistant) -> None:
             probatio.Optional("width", default=1280): cv.positive_int,
             probatio.Optional("focus"): cv.entity_id,
             probatio.Optional("pictures", default=16): cv.positive_int,
+        }),
+        supports_response=SupportsResponse.ONLY,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        "box_frames",
+        _async_box_frames,
+        schema=probatio.Schema({
+            probatio.Required("channel"): cv.positive_int,
+            probatio.Required("start"): cv.datetime,
+            probatio.Required("end"): cv.datetime,
+            probatio.Required("box"): [probatio.Coerce(float)],
+            probatio.Optional("width", default=1920): cv.positive_int,
+            probatio.Optional("pictures", default=6): cv.positive_int,
+            probatio.Optional("gate"): probatio.Coerce(float),
         }),
         supports_response=SupportsResponse.ONLY,
     )
