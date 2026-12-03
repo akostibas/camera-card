@@ -134,7 +134,10 @@ svg.f{fill:currentColor;stroke:none}
 .tm .st.on{color:var(--acc)}
 .panel footer{flex:none;display:flex;gap:8px;padding:10px 16px calc(12px + env(safe-area-inset-bottom,0px));border-top:.5px solid var(--sep)}
 .panel footer button{flex:1;height:44px;border-radius:22px;font-weight:600;background:var(--cell2)}
-#tgo,#psave{background:var(--acc)!important;color:#fff}
+#tgo,#psave,#asave{background:var(--acc)!important;color:#fff}
+#aedit{flex:1;min-height:0;margin:8px 16px;padding:10px;resize:none;border-radius:10px;border:.5px solid var(--sep);background:var(--cell);color:inherit;font:12.5px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;tab-size:2;white-space:pre;overflow:auto}
+#aerr{margin:6px 16px 0;padding:8px 12px;border-radius:10px;background:#d5518122;font-size:13px}
+#aerr ul{margin:4px 0 0;padding-left:18px}
 .tabs{flex:none;display:flex;gap:4px;padding:8px 16px 0;border-bottom:.5px solid var(--sep)}
 .tabs button{padding:8px 12px;font-size:14px;font-weight:600;color:var(--mut);border-bottom:2px solid transparent}
 .tabs button[aria-selected=true]{color:var(--txt);border-color:var(--acc)}
@@ -220,7 +223,7 @@ const HTML = `
   <main id="feed"><div id="more"></div></main>
   <section id="settings" class="panel" hidden>
     <header><h2>Settings</h2><button id="sclose" aria-label="Close"></button></header>
-    <nav class="tabs" role="tablist"><button role="tab" data-tab="prefs" aria-selected="true">My feed</button><button role="tab" data-tab="tune" aria-selected="false" hidden>Auto-tune</button></nav>
+    <nav class="tabs" role="tablist"><button role="tab" data-tab="prefs" aria-selected="true">My feed</button><button role="tab" data-tab="tune" aria-selected="false" hidden>Auto-tune</button><button role="tab" data-tab="admin" aria-selected="false" hidden>Views setup</button></nav>
     <div class="pane" id="prefs">
       <div class="how">Just for you. Views are what the cameras can tell you about: one camera can have several, like the doorbell's step and the street behind it. Drag views from here into your groups (a view can go in more than one), then pick what each group shows and what it pushes to the Home Assistant app on your phone. Hidden clips aren't deleted: each day lists how many, and the filter buttons above the clips still find them.</div>
       <div id="ppal" aria-label="Views"></div>
@@ -231,6 +234,12 @@ const HTML = `
       <div class="how">Pick what each camera should tune. Tuning starts at full sensitivity and turns it down while false alarms come more than about once a week. It takes at least two days, so it sees nights too. False alarms stay silent while a camera tunes; its real alerts say [TUNING].</div>
       <div id="tlist"></div>
       <footer><button id="tstop">Cancel tuning</button><button id="tgo">Auto-Tune</button></footer>
+    </div>
+    <div class="pane" id="admin" hidden>
+      <div class="how">Everyone's views, and how alerts are worded and tuned. Save checks these first: if something's wrong it says what, and nothing changes. A good save takes effect in a few seconds. The last version is kept as camera_alerts.yaml.prev.</div>
+      <div id="aerr" role="alert" hidden></div>
+      <textarea id="aedit" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Alert settings (YAML)"></textarea>
+      <footer><button id="arevert">Undo changes</button><button id="asave">Save</button></footer>
     </div>
   </section>
   <div id="toast"></div>
@@ -1056,8 +1065,38 @@ function mount(host, config) {
     } catch (e) { toast(`Couldn't ${action} tuning (${errText(e)})`); } finally { T.busy = false; drawTune(); }
   }
   const tuning = (pred) => Object.fromEntries(T.cams.map((c) => [c.ch, Object.keys(c.modes).filter((k) => pred(c, k))]).filter(([, ms]) => ms.length));
+  // Views setup (#42): the alert settings file as text, checked by the integration before it's saved
+  const aedit = $('#aedit'), aerr = $('#aerr'), A = { saved: null };
+  const aErrors = (list) => {
+    aerr.hidden = !list;
+    aerr.innerHTML = list ? `Not saved:<ul>${list.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '';
+  };
+  async function loadAdmin() {
+    if (A.saved !== null && aedit.value !== A.saved) return; // keep an unsaved edit
+    aedit.value = 'Loading…'; aedit.disabled = true;
+    try { A.saved = (await api('reolink/alert-settings')).text; aedit.value = A.saved; aedit.disabled = false; } catch (e) { aedit.value = `Couldn't load the settings (${errText(e)}).`; }
+  }
+  $('#arevert').addEventListener('click', () => { if (A.saved !== null) { aedit.value = A.saved; aErrors(null); } });
+  $('#asave').addEventListener('click', async () => {
+    const b = $('#asave'); b.disabled = true;
+    try {
+      const r = await host.hass.fetchWithAuth('/api/reolink/alert-settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: aedit.value }) });
+      const body = await r.json().catch(() => ({}));
+      if (r.status === 400 && body.errors) { aErrors(body.errors); return; }
+      if (!r.ok) throw new Error(`${r.status}`);
+      A.saved = aedit.value; aErrors(null);
+      toast('Saved: alerts pick it up in a few seconds');
+    } catch (e) { toast(`Couldn't save (${errText(e)})`); } finally { b.disabled = false; }
+  });
+  aedit.addEventListener('keydown', (e) => {
+    if (e.key !== 'Tab') return; // indent rather than leave the box
+    e.preventDefault(); aedit.setRangeText('  ', aedit.selectionStart, aedit.selectionEnd, 'end');
+  });
+
   if (host.hass.user?.is_admin) {
     tabsEl.querySelector('[data-tab=tune]').hidden = false;
+    tabsEl.querySelector('[data-tab=admin]').hidden = false;
+    onTab.admin = (on) => { if (on) loadAdmin(); };
     onTab.tune = (on) => {
       if (!on) { clearInterval(T.timer); T.timer = null; return; }
       tlist.innerHTML = '<div class="end">Loading…</div>';
