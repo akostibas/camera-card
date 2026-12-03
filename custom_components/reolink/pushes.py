@@ -83,11 +83,12 @@ def _before_38(cfg: dict) -> tuple[dict | None, dict, dict]:
     return ({k: wait[k] for k in KINDS if k in listed} if listed else None), caps, wait
 
 
-def views(settings: dict, names: dict | None = None) -> tuple[list[dict], list[str]]:
+def views(settings: dict, names: dict | None = None, able: dict | None = None) -> tuple[list[dict], list[str]]:
     """Each view: its camera's channel, what it alerts on and how long it watches each, what it captions.
 
     Each kind on a camera is one view's. A view without `watch` takes whatever its camera's other views
-    don't. names: lower-cased NVR camera name -> channel, for views that name their camera."""
+    don't. names: lower-cased NVR camera name -> channel, for views that name their camera. able: channel -> the
+    kinds its camera detects (detects()); without it, every camera is taken to detect every kind."""
     settings = settings or {}
     old = "views" not in settings and bool(settings.get("cameras"))
     out, errors, owner = [], [], {}  # (channel, kind) -> the view that watches it
@@ -115,7 +116,9 @@ def views(settings: dict, names: dict | None = None) -> tuple[list[dict], list[s
         e |= {"key": key, "channel": ch, "look": look, "watch": {}, "captions": captions if look == "describe" else {},
               "title": cfg.get("name") or cfg.get("title") or key.replace("_", " ").capitalize()}
         for k, sec in (watch or {}).items():
-            if (ch, k) in owner:
+            if able is not None and k not in able.get(ch, ()):
+                errors.append(f"{key}: its camera can't detect {k}")
+            elif (ch, k) in owner:
                 errors.append(f"{key}: {k} on its camera is already {owner[ch, k]}'s")
             else:
                 owner[ch, k] = key
@@ -128,7 +131,8 @@ def views(settings: dict, names: dict | None = None) -> tuple[list[dict], list[s
                 errors.append(f"{e['key']}: say what it watches: {rest[e['channel']]} already takes what its camera's other views don't")
                 continue
             rest[e["channel"]] = e["key"]
-            e["watch"] = {k: default[k] for k in KINDS if (e["channel"], k) not in owner}
+            e["watch"] = {k: default[k] for k in KINDS if (e["channel"], k) not in owner
+                          and (able is None or k in able.get(e["channel"], ()))}
     found = [e for e, _, _ in out]
     for e in found:
         e["watch"] = {k: e["watch"][k] for k in KINDS if k in e["watch"]}
@@ -174,6 +178,15 @@ def app_notification(e: dict, text: str, tune: dict | None, image: str | None, p
 
 
 KIND_OF = {trigger: kind for kind, (_, trigger) in KINDS.items()}
+
+
+def detects(api) -> dict[int, set[str]]:
+    """Channel -> the kinds its camera detects, as binary_sensor decides which sensors it has."""
+    from reolink_aio.api import PERSON_DETECTION_TYPE, PET_DETECTION_TYPE, VEHICLE_DETECTION_TYPE
+
+    ai = {"person": PERSON_DETECTION_TYPE, "vehicle": VEHICLE_DETECTION_TYPE, "animal": PET_DETECTION_TYPE}
+    return {ch: {k for k, t in ai.items() if api.ai_supported(ch, t)} | {"motion"} | ({"visitor"} if api.is_doorbell(ch) else set())
+            for ch in api.channels}
 
 
 def camera_names(api) -> dict[str, int]:
@@ -323,7 +336,7 @@ def async_setup_pushes(hass, config_entry) -> None:
     async def _start() -> None:
         settings = await hass.async_add_executor_job(_read)
         host = hosts["host"] = config_entry.runtime_data.host
-        found, errors = views(settings, camera_names(host.api))
+        found, errors = views(settings, camera_names(host.api), detects(host.api))
         for err in errors:
             log.error("%s: %s", SETTINGS_FILE, err)
         if not found:
@@ -460,4 +473,10 @@ if __name__ == "__main__":  # python3 pushes.py
     found, errors = views(example, {"doorbell": 5, "garage": 0, "side yard": 3, "crawl space": 2})
     assert not errors and [e["key"] for e in found] == ["front_step", "garage", "side_yard", "street", "crawl_space"], (found, errors)
     assert route(found, 5, "vehicle")["key"] == "street" and route(found, 5, "visitor")["key"] == "front_step"
+
+    # What a camera can't detect: never a leftover, and an error when asked for
+    able = {5: set(KINDS), 0: {"person", "vehicle", "animal", "motion"}}
+    found, errors = views({"views": {"garage": {"camera": 0}, "porch": {"camera": 0, "watch": ["visitor"]}}}, None, able)
+    assert found[0]["kinds"] == ["person", "vehicle", "animal", "motion"] and found[1]["kinds"] == [], found
+    assert errors == ["porch: its camera can't detect visitor"], errors
     print("ok")

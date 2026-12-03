@@ -142,6 +142,10 @@ svg.f{fill:currentColor;stroke:none}
 .pg header{display:flex;align-items:center;gap:6px;margin-bottom:8px}
 .pg input{flex:1;min-width:0;font:inherit;font-size:16px;font-weight:600;color:inherit;background:none;border:0;border-bottom:1px dashed var(--sep);padding:2px 0}
 .pg .pdel{width:32px;height:32px;display:grid;place-items:center;border-radius:16px;color:var(--mut)}
+#ppal{display:flex;flex-wrap:wrap;gap:6px;padding:10px 16px;border-bottom:.5px solid var(--sep);background:var(--cell2)}
+#ppal .pcam{height:36px;font-size:13px}
+.pcam .rm{width:22px;height:22px;margin-left:2px;display:grid;place-items:center;border-radius:11px;color:var(--mut)}
+.pcam .rm svg{width:14px;height:14px}
 .pcams{display:flex;flex-wrap:wrap;gap:8px;min-height:60px;padding:8px;border-radius:12px;background:var(--cell2);border:1.5px dashed transparent}
 .pcams.over,.pnew.over{border-color:var(--acc)}
 .pcams .none{font-size:13px;color:var(--mut);align-self:center;padding:0 6px}
@@ -216,7 +220,8 @@ const HTML = `
     <header><h2>Settings</h2><button id="sclose" aria-label="Close"></button></header>
     <nav class="tabs" role="tablist"><button role="tab" data-tab="prefs" aria-selected="true">My feed</button><button role="tab" data-tab="tune" aria-selected="false" hidden>Auto-tune</button></nav>
     <div class="pane" id="prefs">
-      <div class="how">Just for you. Drag cameras between groups, then pick what each group shows and what it pushes to the Home Assistant app on your phone. Hidden clips aren't deleted: each day lists how many, and the People, Cars, Animals and Rang buttons still find them.</div>
+      <div class="how">Just for you. Views are what the cameras can tell you about: one camera can have several, like the doorbell's step and the street behind it. Drag views from here into your groups (a view can go in more than one), then pick what each group shows and what it pushes to the Home Assistant app on your phone. Hidden clips aren't deleted: each day lists how many, and the People, Cars, Animals and Rang buttons still find them.</div>
+      <div id="ppal" aria-label="Views"></div>
       <div id="plist"></div>
       <footer><button id="psave">Save</button></footer>
     </div>
@@ -277,19 +282,24 @@ function viewsFor(server, chs, nameOf) {
 }
 // The view a clip of this kind belongs to; a camera's first view takes what none lists (scheduled, too).
 const viewOf = (vs, ch, k) => vs.find((v) => v.ch === ch && v.kinds.includes(k)) || vs.find((v) => v.ch === ch);
-// Saved groups, minus views that are gone; a view no group names joins the first.
+// Saved groups, minus views that are gone. A view can be in several groups (#37); nothing saved yet is one
+// group with every view, and a view in no group shows everything and pushes nothing.
 function groupsFor(prefs, vs) {
   const keys = vs.map((v) => v.key), saved = prefs?.groups || [];
-  const gs = saved.length
-    ? saved.map((g) => ({ name: g.name, feed: [...g.feed], push: [...g.push || []], views: (g.views || []).filter((k) => keys.includes(k)) }))
-    : [{ name: 'All cameras', feed: [...FEED_DEFAULT], push: [], views: [] }];
-  const named = new Set(gs.flatMap((g) => g.views));
-  // COMPAT: remove after 2027-01-03 (groups of cameras, saved before views): each takes its cameras' views
-  saved.forEach((g, i) => vs.forEach((v) => (g.cams || []).includes(v.ch) && !named.has(v.key) && named.add(v.key) && gs[i].views.push(v.key)));
-  gs[0].views.push(...keys.filter((k) => !named.has(k)));
-  return gs;
+  if (!saved.length) return [{ name: 'All cameras', feed: [...FEED_DEFAULT], push: [], views: [...keys] }];
+  return saved.map((g) => {
+    const views = (g.views || []).filter((k) => keys.includes(k));
+    // COMPAT: remove after 2027-01-03 (groups of cameras, saved before views): each takes its cameras' views
+    for (const v of vs) if ((g.cams || []).includes(v.ch) && !views.includes(v.key)) views.push(v.key);
+    return { name: g.name, feed: [...g.feed], push: [...g.push || []], views };
+  });
 }
-const feedOf = (gs) => new Map(gs.flatMap((g) => g.views.map((v) => [v, new Set(g.feed)])));
+// Each view's feed kinds: all its groups' together
+function feedOf(gs) {
+  const m = new Map();
+  for (const g of gs) for (const v of g.views) m.set(v, new Set([...m.get(v) || [], ...g.feed]));
+  return m;
+}
 const shown = (e, feed, vs) => kindsOf(e).some((k) => feed.get(viewOf(vs, e.cam, k)?.key)?.has(k) ?? true);
 
 class CameraCard extends HTMLElement {
@@ -906,22 +916,28 @@ function mount(host, config) {
   // My feed: each person's groups of views and the kinds of clip each shows, saved per Home Assistant user
   const plist = $('#plist');
   let draft = [];
-  const tile = (key) => { const v = S.views.find((x) => x.key === key); return `<button class="pcam" data-v="${esc(key)}" style="box-shadow:inset 3px 0 ${camDot(v.ch)},0 1px 3px #0003">`
-    + `${svg('grip', 'gr')}${svg('cam')}${esc(vname(v))}</button>`; };
+  const ppal = $('#ppal');
+  // From the palette a tile is copied into a group; in a group it moves, or its x takes it out.
+  const tile = (key, inGroup) => { const v = S.views.find((x) => x.key === key); return `<div class="pcam" role="button" data-v="${esc(key)}" style="box-shadow:inset 3px 0 ${camDot(v.ch)},0 1px 3px #0003">`
+    + `${svg('grip', 'gr')}${svg('cam')}${esc(vname(v))}`
+    + (inGroup ? `<button class="rm" data-rm="${esc(key)}" aria-label="Take ${esc(vname(v))} out of this group">${svg('x')}</button>` : '') + '</div>'; };
+  // Only the kinds its views listen for get a row; scheduled recordings are any camera's
+  const rows = (g) => { const has = new Set(S.views.filter((v) => g.views.includes(v.key)).flatMap((v) => v.kinds)); return Object.keys(KINDS).filter((k) => k === 'sched' ? g.views.length : has.has(k)); };
   function drawPrefs() {
+    ppal.innerHTML = S.views.map((v) => tile(v.key, false)).join('');
     plist.innerHTML = draft.map((g, i) => `<div class="pg" data-g="${i}"><header>`
       + `<input value="${esc(g.name)}" aria-label="Group name" maxlength="40">`
       + (draft.length > 1 ? `<button class="pdel" data-del="${i}" aria-label="Remove group">${svg('x')}</button>` : '') + '</header>'
-      + `<div class="pcams" data-g="${i}">${g.views.map(tile).join('') || '<span class="none">Drag cameras here</span>'}</div>`
-      + '<table class="pk"><thead><tr><th></th><th>Show in feed</th><th>Push me</th></tr></thead><tbody>'
-      + Object.entries(KINDS).map(([k, n]) => `<tr><td>${n}</td>`
-        + `<td><button class="ck" data-col="feed" data-kind="${k}" aria-pressed="${g.feed.includes(k)}" aria-label="Show ${n} in feed"></button></td>`
-        + `<td><button class="ck" data-col="push" data-kind="${k}" aria-pressed="${g.push.includes(k)}" aria-label="Push ${n} to my phone"`
-        + `${canPush(g).has(k) ? '' : ' disabled'}></button></td></tr>`).join('')
-      + '</tbody></table>'
-      + (Object.keys(KINDS).some((k) => k !== 'sched' && !canPush(g).has(k)) ? '<div class="pnote">Greyed out: no camera in this group can send alerts yet.</div>' : '')
+      + `<div class="pcams" data-g="${i}">${g.views.map((k) => tile(k, true)).join('') || '<span class="none">Drag views here from the top</span>'}</div>`
+      + (rows(g).length ? '<table class="pk"><thead><tr><th></th><th>Show in feed</th><th>Push me</th></tr></thead><tbody>'
+        + rows(g).map((k) => `<tr><td>${KINDS[k]}</td>`
+          + `<td><button class="ck" data-col="feed" data-kind="${k}" aria-pressed="${g.feed.includes(k)}" aria-label="Show ${KINDS[k]} in feed"></button></td>`
+          + `<td><button class="ck" data-col="push" data-kind="${k}" aria-pressed="${g.push.includes(k)}" aria-label="Push ${KINDS[k]} to my phone"`
+          + `${canPush(g).has(k) ? '' : ' disabled'}></button></td></tr>`).join('')
+        + '</tbody></table>' : '')
+      + (rows(g).some((k) => k !== 'sched' && !canPush(g).has(k)) ? '<div class="pnote">Greyed out: a view here isn\'t set up to send alerts yet.</div>' : '')
       + '</div>').join('')
-      + `<button class="pnew" data-g="new">${svg('plus')}New group <small>tap, or drop a camera here</small></button>`;
+      + `<button class="pnew" data-g="new">${svg('plus')}New group <small>tap, or drop a view here</small></button>`;
   }
   // Names are typed into inputs that aren't redrawn: read them back before anything redraws.
   const keepNames = () => plist.querySelectorAll('.pg input').forEach((x, i) => { draft[i].name = x.value; });
@@ -929,15 +945,19 @@ function mount(host, config) {
   // A view alerts on what it covers, once the household's alert settings word it (the integration's views).
   const canPush = (g) => new Set(S.views.filter((v) => v.push && g.views.includes(v.key)).flatMap((v) => v.kinds));
   plist.addEventListener('click', (e) => {
-    const k = e.target.closest('[data-kind]'), d = e.target.closest('[data-del]');
-    if (k) {
+    const k = e.target.closest('[data-kind]'), d = e.target.closest('[data-del]'), r = e.target.closest('[data-rm]');
+    if (r) {
+      keepNames();
+      const g = draft[+r.closest('.pg').dataset.g];
+      g.views = g.views.filter((x) => x !== r.dataset.rm);
+      drawPrefs();
+    } else if (k) {
       const f = draft[+k.closest('.pg').dataset.g][k.dataset.col], x = k.dataset.kind;
       f.includes(x) ? f.splice(f.indexOf(x), 1) : f.push(x);
       k.setAttribute('aria-pressed', f.includes(x));
     } else if (d) {
       keepNames();
-      const [g] = draft.splice(+d.dataset.del, 1);
-      draft[0].views.push(...g.views); // a removed group's views go to the first group
+      draft.splice(+d.dataset.del, 1); // its views stay in the palette
       drawPrefs();
     } else if (e.target.closest('.pnew')) {
       keepNames(); newGroup(); drawPrefs(); plist.scrollTop = plist.scrollHeight;
@@ -954,25 +974,30 @@ function mount(host, config) {
   }
   function endDrag() {
     if (!drag) return;
-    const { key, ghost, over, c } = drag; drag = null;
+    const { key, ghost, over, c, from } = drag; drag = null;
     ghost.remove(); c.classList.remove('lift'); over?.classList.remove('over');
     if (!over) return;
     keepNames();
-    for (const g of draft) g.views = g.views.filter((x) => x !== key);
-    over.dataset.g === 'new' ? newGroup([key]) : draft[+over.dataset.g].views.push(key);
+    if (from !== null) draft[from].views = draft[from].views.filter((x) => x !== key);
+    if (over.dataset.g === 'new') newGroup([key]);
+    else if (!draft[+over.dataset.g].views.includes(key)) draft[+over.dataset.g].views.push(key);
     drawPrefs();
   }
-  plist.addEventListener('pointerdown', (e) => {
-    const c = e.target.closest('.pcam'); if (!c) return;
+  function startDrag(e) {
+    const c = e.target.closest('.pcam'); if (!c || e.target.closest('[data-rm]')) return;
     e.preventDefault();
     const ghost = c.cloneNode(true); ghost.id = 'pghost'; setEl.append(ghost);
-    drag = { c, key: c.dataset.v, ghost, over: null };
+    const g = c.closest('.pg');
+    drag = { c, key: c.dataset.v, ghost, over: null, from: g ? +g.dataset.g : null };
     c.classList.add('lift'); c.setPointerCapture(e.pointerId);
     moveDrag(e);
-  });
-  plist.addEventListener('pointermove', moveDrag);
-  plist.addEventListener('pointerup', endDrag);
-  plist.addEventListener('pointercancel', endDrag);
+  }
+  for (const el of [ppal, plist]) {
+    el.addEventListener('pointerdown', startDrag);
+    el.addEventListener('pointermove', moveDrag);
+    el.addEventListener('pointerup', endDrag);
+    el.addEventListener('pointercancel', endDrag);
+  }
   $('#psave').addEventListener('click', async () => {
     keepNames();
     const b = $('#psave'); b.disabled = true;

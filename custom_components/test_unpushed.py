@@ -42,7 +42,8 @@ async def main() -> None:
         Path(d, "camera_alerts.yaml").write_text(SETTINGS.format(describer=Path(d, "describe.py")))
         hass = HomeAssistant(d)
         unpushed.WRITE = 0
-        api = SimpleNamespace(channels=[3, 5], camera_uid=lambda ch: f"UID{ch}", camera_name=lambda ch: {3: "Shed", 5: "Doorbell", 9: "Limit"}[ch])
+        api = SimpleNamespace(channels=[3, 5], camera_uid=lambda ch: f"UID{ch}", camera_name=lambda ch: {3: "Shed", 5: "Doorbell", 9: "Limit"}[ch],
+                              ai_supported=lambda ch, t: True, is_doorbell=lambda ch: ch == 5)
         unpushed.TUNE_SECONDS = 1
         util.get_host = lambda hass, entry_id: SimpleNamespace(unique_id="NVR", api=api)
         hass.config_entries = SimpleNamespace(async_loaded_entries=lambda domain: [SimpleNamespace(entry_id="e")])
