@@ -25,7 +25,8 @@ MAX_SECONDS = 180
 MAX_FRAMES = 8
 LATE = 4  # seconds past the watch a picture may still arrive: the camera takes ~2.4 s to hand one over
 PRE = 6  # seconds of recording before a detection a box looks at: the NVR keeps ~8 (#45)
-LAG = 22  # seconds the NVR's recording runs behind live (~20, measured 2026-12-03)  # pictures from a watch, all in one call
+LAG = 22  # seconds the NVR's recording runs behind live (~20, measured 2026-12-03)
+TRIES = 7  # 10s apart: a recording that just began wasn't listed until ~75s after the detection (2026-12-03)  # pictures from a watch, all in one call
 LOOKS = ("describe", "plain")
 DEFAULTS = {"priority": 0, "cooldown": 600}
 DESCRIBE_TIMEOUT = 60
@@ -325,15 +326,15 @@ def async_setup_pushes(hass, config_entry) -> None:
         await asyncio.sleep(max(0, (at - dt_util.utcnow()).total_seconds() + watch + LAG))
         start = dt_util.as_local(at).replace(tzinfo=None) - timedelta(seconds=PRE)
         end = start + timedelta(seconds=PRE + watch)
-        for attempt in range(2):
+        for attempt in range(TRIES):
             try:
                 got = await alert_frames.box_frames(hass, e["channel"], start, end, e["box"])
                 break
             except Exception as err:  # noqa: BLE001 - the recording may not have caught up yet
-                if attempt:
+                if attempt == TRIES - 1:
                     log.warning("Alert %s: no recording to look in: %s", e["key"], err)
                     return None
-                await asyncio.sleep(5)
+                await asyncio.sleep(10)
         if not got["files"]:
             log.info("Alert %s: nothing changed in its box (at most %.0f%%)", e["key"], 100 * max(got["scores"], default=0))
             return None
