@@ -80,6 +80,7 @@ svg.f{fill:currentColor;stroke:none}
 #cams .chip{padding:0 6px}
 .chip svg{width:15px;height:15px}
 #filters .chip{padding:0 12px}
+#filters .chip span{font-size:17px;line-height:1}
 #bdate{position:relative;overflow:hidden}  /* iOS sizes date fields wider than the chip; unclipped, it covered #bset */
 #date{position:absolute;inset:0;opacity:0;width:100%;min-width:0;-webkit-appearance:none;appearance:none}
 #feed{flex:1;overflow-y:auto;overflow-anchor:none;overscroll-behavior:contain;padding-bottom:calc(16px + env(safe-area-inset-bottom,0px))}
@@ -208,10 +209,10 @@ const HTML = `
   <nav id="cams" class="chips"></nav>
   <div id="filters" class="chips">
     <button class="chip" data-tag="" aria-pressed="true">All</button>
-    <button class="chip" data-tag="person" aria-label="People" title="People"></button>
-    <button class="chip" data-tag="vehicle" aria-label="Cars" title="Cars"></button>
-    <button class="chip" data-tag="animal" aria-label="Animals" title="Animals"></button>
-    <button class="chip" data-tag="doorbell" aria-label="Rang the doorbell" title="Rang the doorbell"></button>
+    <button class="chip" data-tag="person" aria-label="People" title="People"><span aria-hidden="true">🚶</span></button>
+    <button class="chip" data-tag="vehicle" aria-label="Cars" title="Cars"><span aria-hidden="true">🚗</span></button>
+    <button class="chip" data-tag="animal" aria-label="Animals" title="Animals"><span aria-hidden="true">🐕</span></button>
+    <button class="chip" data-tag="doorbell" aria-label="Rang the doorbell" title="Rang the doorbell"><span aria-hidden="true">🔔</span></button>
     <span class="sp"></span>
     <button class="chip" id="bdate" aria-label="Jump to a day"><input type="date" id="date" aria-label="Jump to a day"></button>
     <button class="chip" id="bset" aria-label="Settings"></button>
@@ -846,7 +847,6 @@ function mount(host, config) {
   });
   const dateEl = $('#date'), bdate = $('#bdate');
   bdate.insertAdjacentHTML('afterbegin', svg('cal'));
-  root.querySelector('#filters [data-tag=doorbell]').insertAdjacentHTML('afterbegin', svg('doorbell'));
   dateEl.addEventListener('change', async () => {
     if (!dateEl.value) return;
     const i = Math.min(S.days, Math.max(0, dayIndex(fromIso(dateEl.value))));
@@ -907,7 +907,6 @@ function mount(host, config) {
     }
   }
   tabsEl.addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) showTab(b.dataset.tab); });
-  root.querySelectorAll('#filters [data-tag]:not([data-tag=""])').forEach((c) => { c.innerHTML = svg(c.dataset.tag); });
   $('#bset').innerHTML = svg('tune'); $('#sclose').innerHTML = svg('x');
   $('#bset').addEventListener('click', () => {
     draft = S.groups.map((g) => ({ ...g, views: [...g.views], feed: [...g.feed], push: [...g.push] }));
