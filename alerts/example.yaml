@@ -57,7 +57,10 @@ state_checks:
   sure: 0.7            # a fact says yes at or above this, no at or below 1 - sure, otherwise not sure
   daily_limit: 250
 
-# Per camera:
+# Each entry is a view: one camera, or one scene a camera sees (the doorbell's step, or the street
+# behind it). People pick views in the card's Settings, and each view words what it covers.
+#
+# Per view:
 #   scene          one-line description of the view, sent with the pictures
 #   actions_list   ask who is there and what they are doing. Entries must read after "is", in the
 #                  order they would happen; the last is the generic fallback
@@ -77,8 +80,9 @@ state_checks:
 #   fallback       what to say when the model can't be asked (default "<what the camera detected> detected")
 #   describe       detections to describe that aren't pushed, from person, vehicle, animal, visitor,
 #                  motion, so the card can say what happened (default: none). Each one costs a model call
-#   channel        the camera's NVR channel. Only entries with one have their unpushed detections
-#                  described or judged for tuning; two entries may share a channel
+#   channel        the camera's NVR channel. Entries without one are no view: nothing reaches them
+#   kinds          what this view covers, from person, vehicle, animal, visitor, motion. A camera's
+#                  first view covers everything its other views don't list; two views can't share one
 #   state          facts to keep about what the camera shows (see state_checks above):
 #                    scene      what the view is, if not the camera's own scene
 #                    look_after this camera's own, in place of state_checks' ({} for a street view
@@ -92,8 +96,7 @@ state_checks:
 #                               [...]} at least one. Each becomes sensor.<name>: yes, no or not sure
 #   clip_seconds   footage to describe an unpushed detection from (default 15)
 #
-# How to alert (read when Home Assistant starts, so restart after changing these). A camera alerts
-# through its first entry with a channel:
+# How to alert (read when Home Assistant starts, so restart after changing these):
 #   channel        the camera's NVR channel
 #   title          the alert's title (default: the entry's name)
 #   clip           true (default): wait for footage and describe it; false: describe the snapshot taken
@@ -103,7 +106,7 @@ state_checks:
 #   priority       below 0: the alert arrives quietly, without breaking through Focus (default 0)
 #   cooldown       seconds to ignore this camera's detections after an alert (default 600)
 #
-# One camera can have two entries, e.g. a doorbell that alerts and one that describes its street view.
+# One camera can have several views, e.g. the doorbell's step and the street behind it.
 cameras:
   doorbell:
     channel: 5
@@ -163,7 +166,6 @@ cameras:
         wagon_in_garage: [car, dark, not light]
         hatchback_in_garage: [car, light]
         garage_door_open: open
-    channel: 0
 
   side_yard:
     channel: 3
@@ -177,11 +179,11 @@ cameras:
       - standing or working in the yard
 
   street:
-    channel: 5  # the doorbell's camera: its alerts are worded by the doorbell entry, above
+    channel: 5  # the doorbell's camera, seen as a second view
     scene: >-
       Camera by a front door, looking across the front yard at the street. The near curb is on
       this side of the street and the far curb is across it. Vehicles are usually parked at both.
-    channel: 5
+    kinds: [person, vehicle]  # the bell, animals and motion stay with the doorbell view, the camera's first
     describe: [person, vehicle]
     clip_seconds: 130  # the doorbell records about this long when it sees a person
     tally:

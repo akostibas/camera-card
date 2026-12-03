@@ -1,8 +1,8 @@
 """Described camera alerts: when a camera detects what someone pushes to their phone, send what it saw.
 
 Not part of upstream HA: added by camera-card (#2). Who gets what is each person's pick in the card's
-Settings (prefs.py, #34); how an alert is worded comes from the camera's entry in /config/camera_alerts.yaml
-(see alerts/example.yaml), read at startup. Each alert: wait for its footage (or take a snapshot), have the
+Settings (prefs.py, #34); how an alert is worded comes from its view, an entry in /config/camera_alerts.yaml
+(see alerts/example.yaml, #35), read at startup. Each alert: wait for its footage (or take a snapshot), have the
 describer word it, let Auto-Tune decide whether to push, push to those phones, keep the words for the card,
 then cool down.
 """
@@ -27,22 +27,45 @@ PICTURES = "alert-pictures"  # under www/, so served at /local/alert-pictures/
 KEEP_PICTURES = 2 * 86400
 
 
-def entries(settings: dict) -> tuple[list[dict], list[str]]:
-    """Each camera's entry, with defaults filled in: the first with its channel, as there can be more than one.
+def views(settings: dict) -> tuple[list[dict], list[str]]:
+    """Each view (an entry with a channel), defaults filled in, with the kinds of detection it covers.
 
-    What it alerts on is each person's pick, so every detection the camera has is watched."""
-    out, errors, seen = [], [], set()
+    Each kind on a camera is one view's: the kinds a view lists, and the camera's first view takes the rest."""
+    out, errors, owner = [], [], {}  # (channel, kind) -> the view that covers it
     for key, cfg in ((settings or {}).get("cameras") or {}).items():
         cfg = cfg or {}
         if "push" in cfg:  # COMPAT: remove after 2027-01-02 (push lists, before each person picked in Settings)
             errors.append(f"{key}: push does nothing now: each person picks what reaches their phone in the card's Settings")
-        if not isinstance(cfg.get("channel"), int) or cfg["channel"] in seen:
+        if not isinstance(cfg.get("channel"), int):
             continue
-        seen.add(cfg["channel"])
+        ch, listed = cfg["channel"], [str(k).lower() for k in cfg.get("kinds") or []]
+        if bad := [k for k in listed if k not in KINDS]:
+            errors.append(f"{key}: kinds lists {', '.join(bad)}: each must be one of {', '.join(KINDS)}")
         e = {**DEFAULTS, **{k: cfg[k] for k in DEFAULTS if k in cfg}}
-        out.append(e | {"key": key, "channel": cfg["channel"], "kinds": list(KINDS),
-                        "title": cfg.get("title") or key.replace("_", " ").capitalize()})
+        e |= {"key": key, "channel": ch, "kinds": [], "title": cfg.get("title") or key.replace("_", " ").capitalize()}
+        for k in (k for k in KINDS if k in listed):
+            if (ch, k) in owner:
+                errors.append(f"{key}: {k} on channel {ch} is already {owner[ch, k]}'s")
+            else:
+                owner[ch, k] = key
+                e["kinds"].append(k)
+        out.append(e)
+    for ch in dict.fromkeys(e["channel"] for e in out):
+        first = next(e for e in out if e["channel"] == ch)
+        first["kinds"] = [k for k in KINDS if k in first["kinds"] or (ch, k) not in owner]
+    for e in out:
+        if not e["kinds"]:
+            errors.append(f"{e['key']}: covers nothing: list its kinds, or the camera's other views cover them all")
+        cfg = settings["cameras"][e["key"]] or {}
+        d = cfg.get("describe")
+        if isinstance(d, list) and (off := [k for k in d if str(k).lower() in KINDS and str(k).lower() not in e["kinds"]]):
+            errors.append(f"{e['key']}: describe lists {', '.join(map(str, off))}, which another view on its camera covers")
     return out, errors
+
+
+def route(found: list[dict], ch: int, kind: str) -> dict | None:
+    """The view a detection belongs to."""
+    return next((e for e in found if e["channel"] == ch and kind in e["kinds"]), None)
 
 
 def footage_seconds(e: dict, trigger: str) -> int:
@@ -106,7 +129,7 @@ def async_setup_pushes(hass, config_entry) -> None:
 
     log = logging.getLogger(__name__)
     path = hass.config.path(SETTINGS_FILE)
-    busy: set[str] = set()  # one alert per camera at a time, through its cooldown; triggers meanwhile are dropped
+    busy: set[str] = set()  # one alert per view at a time, through its cooldown; triggers meanwhile are dropped
 
     def _read() -> dict:
         try:
@@ -205,7 +228,7 @@ def async_setup_pushes(hass, config_entry) -> None:
     async def _run(settings: dict, e: dict, trigger: str, at, camera: str | None) -> None:
         """Alert if anyone pushes this; otherwise unpushed.py, asking the same question, describes it for the card."""
         try:
-            targets = await prefs.async_push_targets(hass, e["channel"], prefs.CARD_KIND[trigger])
+            targets = await prefs.async_push_targets(hass, e, prefs.CARD_KIND[trigger])
         except Exception as err:  # noqa: BLE001
             log.warning("Alert %s: couldn't tell whose phones want it: %s", e["key"], err)
             return
@@ -219,7 +242,7 @@ def async_setup_pushes(hass, config_entry) -> None:
 
     async def _start() -> None:
         settings = await hass.async_add_executor_job(_read)
-        found, errors = entries(settings)
+        found, errors = views(settings)
         for err in errors:
             log.error("%s: %s", SETTINGS_FILE, err)
         if not found:
@@ -280,18 +303,26 @@ def _write(path: str, content: bytes) -> None:
 if __name__ == "__main__":  # python3 pushes.py
     from datetime import datetime
 
-    found, errors = entries({"cameras": {
+    found, errors = views({"cameras": {
         "doorbell": {"channel": 5, "title": "Front door", "clip": False, "priority": 1, "cooldown": 0},
-        "street": {"channel": 5, "describe": ["person"]},  # shares the channel: the first entry words its alerts
-        "side_yard": {"channel": 3, "push": ["person"]},
+        "street": {"channel": 5, "kinds": ["Person", "vehicle"], "describe": ["person"]},
+        "side_yard": {"channel": 3, "push": ["person"], "kinds": ["person"]},
         "attic": {"title": "No channel"},
     }})
-    assert [e["key"] for e in found] == ["doorbell", "side_yard"]
-    assert found[0] == {"key": "doorbell", "channel": 5, "kinds": list(KINDS), "title": "Front door",
-                        "clip": False, "clip_seconds": 15, "priority": 1, "cooldown": 0}
-    assert found[1]["title"] == "Side yard" and found[1]["cooldown"] == 600 and found[1]["clip"]
+    assert [e["key"] for e in found] == ["doorbell", "street", "side_yard"]
+    assert found[0] == {"key": "doorbell", "channel": 5, "kinds": ["animal", "visitor", "motion"], "title": "Front door",
+                        "clip": False, "clip_seconds": 15, "priority": 1, "cooldown": 0}, "the first view takes the rest"
+    assert found[1]["kinds"] == ["person", "vehicle"] and found[2]["kinds"] == list(KINDS), "a camera's only view covers all"
+    assert found[2]["title"] == "Side yard" and found[2]["cooldown"] == 600 and found[2]["clip"]
     assert len(errors) == 1 and "side_yard: push does nothing" in errors[0], errors
-    assert entries({}) == ([], [])
+    assert route(found, 5, "vehicle")["key"] == "street" and route(found, 5, "visitor")["key"] == "doorbell"
+    assert route(found, 9, "person") is None
+    assert views({}) == ([], [])
+    two, errs = views({"cameras": {"a": {"channel": 1, "kinds": ["person", "dog"]},
+                                   "b": {"channel": 1, "kinds": ["person"], "describe": ["person", "vehicle"]}}})
+    assert [e["kinds"] for e in two] == [list(KINDS), []], "two views can't share a kind: the first listed keeps it"
+    assert len(errs) == 4 and "dog" in errs[0] and "already a's" in errs[1] and "b: covers nothing" in errs[2] \
+        and "b: describe lists person, vehicle" in errs[3], errs
 
     garage = {"clip_seconds": 60}
     assert footage_seconds(garage, "Vehicle") == 60 and footage_seconds(garage, "Person") == 15
@@ -307,7 +338,7 @@ if __name__ == "__main__":  # python3 pushes.py
         {"channel": 3, "trigger": "Person", "person": "no", "vehicle": "", "animal": ""}
     assert verdict_data(3, "Person", None)["person"] == ""
 
-    side = found[1]
+    side = found[2]
     a = app_notification(side, "Someone was spotted.", None, "/local/alert-pictures/side_yard-1.jpg", "/cams/0?live=camera.side_yard_fluent")
     assert a == {"title": "Side yard", "message": "Someone was spotted.",
                  "data": {"image": "/local/alert-pictures/side_yard-1.jpg", "url": "/cams/0?live=camera.side_yard_fluent",
@@ -330,6 +361,7 @@ if __name__ == "__main__":  # python3 pushes.py
     import yaml
 
     example = yaml.safe_load((Path(__file__).parents[2] / "alerts/example.yaml").read_text())
-    found, errors = entries(example)
-    assert not errors and [e["key"] for e in found] == ["doorbell", "garage", "side_yard", "crawl_space"], (found, errors)
+    found, errors = views(example)
+    assert not errors and [e["key"] for e in found] == ["doorbell", "garage", "side_yard", "street", "crawl_space"], (found, errors)
+    assert route(found, 5, "vehicle")["key"] == "street" and route(found, 5, "visitor")["key"] == "doorbell"
     print("ok")

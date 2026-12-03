@@ -22,6 +22,7 @@ dashboard: cams/0
 describer: {describer}
 cameras:
   door: {{channel: 5, clip: false, priority: 1, cooldown: 0}}
+  street: {{channel: 5, kinds: [vehicle], clip: false, cooldown: 0}}
   yard: {{channel: 1, clip_seconds: 1, cooldown: 1}}
 """
 DESCRIBER = """import json, sys
@@ -40,6 +41,7 @@ async def main() -> None:
                                 async_create_background_task=lambda hass, coro, name: hass.async_create_background_task(coro, name),
                                 async_on_unload=lambda f: None)
         ids = {("binary_sensor", "NVR_UID5_visitor"): "binary_sensor.door_visitor",
+               ("binary_sensor", "NVR_UID5_vehicle"): "binary_sensor.door_vehicle",
                ("binary_sensor", "NVR_UID1_person"): "binary_sensor.yard_person",
                ("binary_sensor", "NVR_UID1_vehicle"): "binary_sensor.yard_vehicle",
                ("binary_sensor", "NVR_UID1_motion"): "binary_sensor.yard_motion",
@@ -60,9 +62,9 @@ async def main() -> None:
         hass.services.async_register("notify", "mobile_app_pocket", service("app"))
         asked = []
 
-        async def targets(hass, ch, kind):  # someone ticked the bell, people and motion; nobody ticked cars
-            asked.append((ch, kind))
-            return [] if kind == "vehicle" else ["mobile_app_pocket"]
+        async def targets(hass, view, kind):  # someone ticked the bell, people, motion and street cars; not yard cars
+            asked.append((view["key"], kind))
+            return [] if (view["key"], kind) == ("yard", "vehicle") else ["mobile_app_pocket"]
         prefs.async_push_targets = targets
         pushes.async_setup_pushes(hass, entry)
         for _ in range(100):  # setup is a background task, which async_block_till_done doesn't wait for
@@ -85,7 +87,7 @@ async def main() -> None:
         got = await fire("binary_sensor.door_visitor", 15)
         assert [n for n, _ in got] == ["verdict", "app", "keep"], "snapshot only: no footage wait"
         app = got[1][1]
-        assert asked[-1] == (5, "doorbell") and app["title"] == "Door" and app["message"] == "A man is Visitor here." \
+        assert asked[-1] == ("door", "doorbell") and app["title"] == "Door" and app["message"] == "A man is Visitor here." \
             and app["data"] == {"push": {"interruption-level": "time-sensitive"}}, app  # no camera here: no picture or page
 
         prefs.async_push_targets = None  # broken lookup: no alert (unpushed.py describes it, if anything)
@@ -93,7 +95,11 @@ async def main() -> None:
         prefs.async_push_targets = targets
 
         assert await fire("binary_sensor.yard_vehicle", 0.5) == [], "nobody ticked it: left to unpushed.py"
-        assert asked[-1] == (1, "vehicle")
+        assert asked[-1] == ("yard", "vehicle")
+
+        got = await fire("binary_sensor.door_vehicle", 15)
+        assert asked[-1] == ("street", "vehicle"), "the doorbell's cars are the street view's"
+        assert got[1][1]["title"] == "Street" and got[1][1]["message"] == "A man is Vehicle here.", got
 
         got = await fire("binary_sensor.yard_person", 15)
         assert [n for n, _ in got] == ["frames", "verdict", "app", "keep"], got
