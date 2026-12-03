@@ -2,7 +2,7 @@
 
 Not part of upstream HA: added by camera-card (#10). Each detection belongs to one view (pushes.views,
 #35). One someone pushes to their phone is left to the alert (pushes.py). Otherwise the view's
-`describe` list decides, and Auto-Tune (#3) may ask too: one paid call serves both, and its sentence
+`captions` decides, and Auto-Tune (#3) may ask too: one paid call serves both, and its sentence
 is kept either way.
 """
 from datetime import timedelta
@@ -14,31 +14,20 @@ DESCRIBER = "/config/camera-alerts/describe.py"
 TRIGGERS = {"person": "Person", "vehicle": "Vehicle", "pet": "Animal", "visitor": "Visitor", "motion": "Motion"}
 WRITE = 5  # seconds for the NVR to finish writing a recording
 IN_FLIGHT = 4  # footage fetches at once, all cameras
+TUNE_SECONDS = 15  # of recording, for a detection only Auto-Tune wants judged
 
 
-# kept in step with alerts/describe.py, which isn't installed next to the integration
-KINDS = ("person", "vehicle", "animal", "visitor", "motion")
-# COMPAT: remove after 2026-12-28 (the levels `describe` took before it was a list)
-OLD_LEVELS = {"push": [], "event": ["person", "vehicle", "animal", "visitor"], "motion": list(KINDS)}
+def plan(view: dict | None, trigger: str, tuning: bool, alerted: bool) -> tuple[str, bool, int] | None:
+    """(view to ask, whether its `captions` wants it, seconds of recording), or None when there's nothing to do.
 
-
-def covers(describe, trigger: str) -> bool:
-    """Whether a camera's `describe` list (what to describe that isn't pushed) has this trigger."""
-    kinds = OLD_LEVELS.get(describe, describe) if isinstance(describe, str) else describe or []
-    if bad := [k for k in kinds if str(k).lower() not in KINDS]:
-        raise ValueError(f"describe lists {', '.join(map(str, bad))}: each must be one of {', '.join(KINDS)}")
-    return trigger.lower() in [str(k).lower() for k in kinds]
-
-
-def plan(view: str | None, describe, trigger: str, tuning: bool, alerted: bool) -> tuple[str, bool] | None:
-    """(view to ask, whether its `describe` list wants it), or None when there's nothing to do.
-
-    view: the one this detection belongs to, if any. alerted: someone pushes it, so the alert describes and judges it."""
+    view: the one this detection belongs to (pushes.views), if any. alerted: someone pushes it, so the alert
+    describes and judges it."""
     if alerted or not view:
         return None
-    if covers(describe, trigger):
-        return view, True
-    return (view, False) if tuning else None
+    kind = trigger.lower()
+    if kind in view["captions"]:
+        return view["key"], True, view["captions"][kind]
+    return (view["key"], False, TUNE_SECONDS) if tuning else None
 
 
 def async_setup_unpushed(hass) -> None:
@@ -55,7 +44,7 @@ def async_setup_unpushed(hass) -> None:
 
     from . import prefs
     from .const import DOMAIN
-    from .pushes import route, views
+    from .pushes import camera_names, route, views
     from .util import get_host
 
     log = logging.getLogger(__name__)
@@ -114,19 +103,18 @@ def async_setup_unpushed(hass) -> None:
 
     async def _handle(entity_id: str, ch: int, trigger: str, at) -> None:
         settings = await hass.async_add_executor_job(_read)
-        view = route(views(settings)[0], ch, trigger.lower())
+        names = camera_names(get_host(hass, hass.config_entries.async_loaded_entries(DOMAIN)[0].entry_id).api)
+        view = route(views(settings, names)[0], ch, trigger.lower())
         try:  # the same question pushes.py asks, so exactly one of them describes it
             alerted = bool(view and await prefs.async_push_targets(hass, view, prefs.CARD_KIND[trigger]))
         except Exception as err:  # noqa: BLE001 - then pushes.py doesn't alert either
             log.warning("Unpushed ch %s %s: couldn't tell who pushes it: %s", ch, trigger, err)
             alerted = False
         tune = await _verdict(ch, trigger)
-        name = view and view["key"]
-        todo = plan(name, name and settings["cameras"][name].get("describe"), trigger, bool(tune.get("tuning_mode")), alerted)
+        todo = plan(view, trigger, bool(tune.get("tuning_mode")), alerted)
         if not todo:
             return
-        name, wanted = todo
-        clip = int(settings["cameras"][name].get("clip_seconds", 15))
+        name, wanted, clip = todo
         # a second detection inside footage already being taken is the same moment
         if at.timestamp() - last.get((name, trigger), 0) < clip:
             return
@@ -173,17 +161,12 @@ def async_setup_unpushed(hass) -> None:
 
 
 if __name__ == "__main__":  # python3 unpushed.py
-    assert plan("door", None, "Visitor", True, True) is None, "pushed: the alert describes and judges it"
-    assert plan("street", ["person"], "Person", False, False) == ("street", True)
-    assert plan("street", ["person"], "Person", True, True) is None, "pushed wins over the describe list"
-    assert plan("street", ["person"], "Vehicle", False, False) is None, "only what the list names"
-    assert plan("door", None, "Motion", True, False) == ("door", False), "auto-tune alone still gets its call"
-    assert plan("yard", ["Vehicle", "motion"], "Motion", False, False) == ("yard", True)
-    assert plan("old", "event", "Person", False, False) == ("old", True) and plan("old", "event", "Motion", False, False) is None, "old levels"
-    assert plan(None, ["person"], "Person", True, False) is None, "no view has this camera"
-    try:
-        covers(["people"], "Person")
-        raise AssertionError("a misspelt kind must not quietly describe nothing")
-    except ValueError:
-        pass
+    door = {"key": "door", "captions": {}}
+    street = {"key": "street", "captions": {"person": 130}}
+    assert plan(door, "Visitor", True, True) is None, "pushed: the alert describes and judges it"
+    assert plan(street, "Person", False, False) == ("street", True, 130)
+    assert plan(street, "Person", True, True) is None, "pushed wins over captions"
+    assert plan(street, "Vehicle", False, False) is None, "only what captions names"
+    assert plan(door, "Motion", True, False) == ("door", False, TUNE_SECONDS), "auto-tune alone still gets its call"
+    assert plan(None, "Person", True, False) is None, "no view has this detection"
     print("ok")

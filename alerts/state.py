@@ -93,7 +93,7 @@ def facts(cfg, answers, sure):
 
 def check(settings, camera, files, post=post, spend=None):
     """(JSON-ready result, exit status)."""
-    cfg, opts = settings["cameras"][camera], DEFAULTS | (settings.get("state_checks") or {})
+    cfg, opts = (settings.get("views") or settings["cameras"])[camera], DEFAULTS | (settings.get("state_checks") or {})  # COMPAT: cameras until 2027-01-03
     facts(cfg, {k: {"noul": 0.5} for k in names(cfg)}, opts["sure"])  # bad settings cost nothing
     spots = cfg["state"].get("spots") or {}
     with tempfile.TemporaryDirectory() as tmp:

@@ -20,10 +20,10 @@ from custom_components.reolink import prefs, pushes  # noqa: E402
 SETTINGS = """
 dashboard: cams/0
 describer: {describer}
-cameras:
-  door: {{channel: 5, clip: false, priority: 1, cooldown: 0}}
-  street: {{channel: 5, kinds: [vehicle], clip: false, cooldown: 0}}
-  yard: {{channel: 1, clip_seconds: 1, cooldown: 1}}
+views:
+  door: {{camera: Doorbell, watch: [visitor], priority: 1, cooldown: 0}}
+  street: {{camera: doorbell, watch: {{vehicle: 1}}, cooldown: 0}}
+  yard: {{camera: Yard, watch: {{person: 1, vehicle: 1, motion: 0}}, cooldown: 1}}
 """
 DESCRIBER = """import json, sys
 print(json.dumps({"text": "A man is " + sys.argv[4] + " here.", "seen": {"person": "yes"}}))
@@ -35,8 +35,13 @@ async def main() -> None:
         Path(d, "describe.py").write_text(DESCRIBER)
         Path(d, "camera_alerts.yaml").write_text(SETTINGS.format(describer=Path(d, "describe.py")))
         hass = HomeAssistant(d)
-        pushes.WRITE = 0
-        api = SimpleNamespace(channels=[1, 5], is_nvr=True, supported=lambda ch, f: True, camera_uid=lambda ch: f"UID{ch}")
+        snaps: list = []
+
+        async def snapshot(ch, stream):  # the live picture, as the NVR hands it out
+            snaps.append((ch, stream))
+            return b"jpeg"
+        api = SimpleNamespace(channels=[1, 5], is_nvr=True, supported=lambda ch, f: True, camera_uid=lambda ch: f"UID{ch}",
+                              camera_name=lambda ch: {1: "Yard", 5: "Doorbell"}[ch], get_snapshot=snapshot)
         entry = SimpleNamespace(runtime_data=SimpleNamespace(host=SimpleNamespace(unique_id="NVR", api=api)),
                                 async_create_background_task=lambda hass, coro, name: hass.async_create_background_task(coro, name),
                                 async_on_unload=lambda f: None)
@@ -57,7 +62,6 @@ async def main() -> None:
             return handle
         only = SupportsResponse.ONLY
         hass.services.async_register("reolink", "tuning_verdict", service("verdict", lambda c: {"push": True, "tuning": False}), supports_response=only)
-        hass.services.async_register("reolink", "save_keyframes", service("frames", lambda c: {"files": [f"{d}/k.jpg"]}), supports_response=only)
         hass.services.async_register("reolink", "keep_description", service("keep"))
         hass.services.async_register("notify", "mobile_app_pocket", service("app"))
         asked = []
@@ -75,6 +79,7 @@ async def main() -> None:
         async def fire(eid, wait):
             """Calls made within `wait` seconds, returning as soon as the alert's last step (keep) is done."""
             calls.clear()
+            snaps.clear()
             hass.states.async_set(eid, "off")
             await hass.async_block_till_done()
             hass.states.async_set(eid, "on")
@@ -85,13 +90,13 @@ async def main() -> None:
             return list(calls)
 
         got = await fire("binary_sensor.door_visitor", 15)
-        assert [n for n, _ in got] == ["verdict", "app", "keep"], "snapshot only: no footage wait"
+        assert [n for n, _ in got] == ["verdict", "app", "keep"] and snaps == [(5, "main")], "watch 0: one picture, at once"
         app = got[1][1]
-        assert asked[-1] == ("door", "doorbell") and app["title"] == "Door" and app["message"] == "A man is Visitor here." \
-            and app["data"] == {"push": {"interruption-level": "time-sensitive"}}, app  # no camera here: no picture or page
+        assert asked[-1] == ("door", "doorbell") and app["title"] == "Door" and app["message"] == "A man is Visitor here.", app
+        assert app["data"]["image"].startswith("/local/alert-pictures/door-") and "url" not in app["data"], app  # no live page here
 
         prefs.async_push_targets = None  # broken lookup: no alert (unpushed.py describes it, if anything)
-        assert await fire("binary_sensor.door_visitor", 0.5) == []
+        assert await fire("binary_sensor.door_visitor", 0.5) == [] and snaps == []
         prefs.async_push_targets = targets
 
         assert await fire("binary_sensor.yard_vehicle", 0.5) == [], "nobody ticked it: left to unpushed.py"
@@ -99,21 +104,22 @@ async def main() -> None:
 
         got = await fire("binary_sensor.door_vehicle", 15)
         assert asked[-1] == ("street", "vehicle"), "the doorbell's cars are the street view's"
-        assert [n for n, _ in got] == ["app", "keep"], "a car on one still: no verdict, it can't tell moving from parked"
-        assert got[0][1]["title"] == "Street" and got[0][1]["message"] == "A man is Vehicle here.", got
+        assert snaps == [(5, "main")] * pushes.MAX_FRAMES, "a second of live picture, never the NVR's recordings"
+        assert [n for n, _ in got] == ["verdict", "app", "keep"], "pictures over time: the car can be judged"
+        assert got[1][1]["title"] == "Street" and got[1][1]["message"] == "A man is Vehicle here.", got
 
         got = await fire("binary_sensor.yard_person", 15)
-        assert [n for n, _ in got] == ["frames", "verdict", "app", "keep"], got
-        assert got[2][1]["data"]["url"] == "/cams/0?live=camera.yard_fluent"
+        assert [n for n, _ in got] == ["verdict", "app", "keep"], got
+        assert got[1][1]["data"]["url"] == "/cams/0?live=camera.yard_fluent"
         assert await fire("binary_sensor.yard_person", 0.3) == [], "inside the cooldown: dropped"
-        assert await fire("binary_sensor.yard_motion", 0.3) == [], "the cooldown is the camera's, whatever it saw"
+        assert await fire("binary_sensor.yard_motion", 0.3) == [], "the cooldown is the view's, whatever it saw"
         await asyncio.sleep(1.2)  # the cooldown is over
         assert await fire("binary_sensor.yard_person", 15), "after the cooldown: alerts again"
         await asyncio.sleep(1.2)
 
         got = await fire("binary_sensor.yard_motion", 15)
-        assert [n for n, _ in got] == ["app", "keep"], "motion: no footage, no verdict (and the describer gets no pictures)"
-        assert got[0][1]["message"] == "A man is Motion here."
+        assert [n for n, _ in got] == ["app", "keep"] and len(snaps) == 1, "motion: a picture for the phone, no model, no verdict"
+        assert got[0][1]["message"] == "A man is Motion here." and "image" in got[0][1]["data"]
         await hass.async_stop(force=True)
     print("ok")
 

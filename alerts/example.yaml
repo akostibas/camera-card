@@ -15,9 +15,9 @@ thresholds:
 # plain wording until tomorrow, and the first one refused says so.
 daily_limit: 500
 
-# What alerts, and where: each person ticks it in the card's Settings, per camera group. Alerts arrive in
-# the Home Assistant app on their phones with the snapshot; with `dashboard` set, tapping one opens that
-# camera's live view. Every alert is described, except motion, which is never described for now.
+# What alerts, and where: each person ticks it in the card's Settings, per group of views. Alerts arrive
+# in the Home Assistant app on their phones with a picture; with `dashboard` set, tapping one opens that
+# camera's live view. Alerts are described, except motion, which never is for now, and plain views.
 # notify: pushover   # optional: send the warnings through this notify service instead of admins' phones
 dashboard: dashboard-cameras/0
 # describer: /config/camera-alerts/describe.py   # where Home Assistant finds describe.py (this is the default)
@@ -41,7 +41,7 @@ tuning:
   cap: 150
   cap_each: 25
 
-# Detections that don't push are described by the Reolink integration. A limit warning goes to the
+# Captions for the feed are written by the Reolink integration too. A limit warning goes to the
 # `notify` service if one is set, else to admins' phones; `describer` is where it finds describe.py.
 describer: /config/camera-alerts/describe.py
 
@@ -57,10 +57,26 @@ state_checks:
   sure: 0.7            # a fact says yes at or above this, no at or below 1 - sure, otherwise not sure
   daily_limit: 250
 
-# Each entry is a view: one camera, or one scene a camera sees (the doorbell's step, or the street
-# behind it). People pick views in the card's Settings, and each view words what it covers.
+# Views: what the cameras can tell people about (camera-card#35). A view looks through one camera, at all
+# of its picture; one camera can have several (the doorbell's step, and the street behind it). People
+# pick views in the card's Settings, and each view words its own alerts. Read when Home Assistant starts,
+# so restart after changing them.
 #
-# Per view:
+# Which camera, and what it alerts on:
+#   camera         the camera's name in the NVR (or its channel number)
+#   name           what people see in the card and on alerts (default: the view's key)
+#   watch          what it alerts on, and how many seconds of live picture to look at first, e.g.
+#                  {visitor: 0, person: 5, vehicle: 10}: 0 is one picture at once, more shows things
+#                  moving. A list of kinds takes the defaults (person 5, vehicle 10, animal 5, visitor
+#                  and motion 0). Each kind on a camera is one view's; a view without `watch` takes
+#                  whatever its camera's other views don't
+#   look           describe (default): the model words it; plain: no model, "Person detected"
+#   captions       detections it describes in the card's feed when they don't alert anyone, and how many
+#                  seconds of their recording to describe, e.g. {person: 130}. Each one costs a model call
+#   priority       below 0: the alert arrives quietly, without breaking through Focus (default 0)
+#   cooldown       seconds to ignore this view's detections after an alert (default 600)
+#
+# How to describe it:
 #   scene          one-line description of the view, sent with the pictures
 #   actions_list   ask who is there and what they are doing. Entries must read after "is", in the
 #                  order they would happen; the last is the generic fallback
@@ -78,40 +94,24 @@ state_checks:
 #   car_names      ask whether a car drove in or out, and name it by shade: {dark: ..., light: ...}
 #   door_check     ask whether the garage door was left open
 #   fallback       what to say when the model can't be asked (default "<what the camera detected> detected")
-#   describe       detections to describe that aren't pushed, from person, vehicle, animal, visitor,
-#                  motion, so the card can say what happened (default: none). Each one costs a model call
-#   channel        the camera's NVR channel. Entries without one are no view: nothing reaches them
-#   kinds          what this view covers, from person, vehicle, animal, visitor, motion. A camera's
-#                  first view covers everything its other views don't list; two views can't share one
-#   state          facts to keep about what the camera shows (see state_checks above):
-#                    scene      what the view is, if not the camera's own scene
-#                    look_after this camera's own, in place of state_checks' ({} for a street view
-#                               that sees every passing car)
-#                    questions  {name: a yes/no question about one picture}
-#                    spots      {name: {box: [left, top, right, bottom], scene?}}: parts of the picture,
-#                               as fractions of its width and height, each cut out and asked the
-#                               questions in a call of its own. Answers are then "spot.question"
-#                    facts      {sensor name: how it follows from the answers}. A name is a question or
-#                               an earlier fact, "not x" its opposite; a list means all of them; {any:
-#                               [...]} at least one. Each becomes sensor.<name>: yes, no or not sure
-#   clip_seconds   footage to describe an unpushed detection from (default 15)
 #
-# How to alert (read when Home Assistant starts, so restart after changing these):
-#   channel        the camera's NVR channel
-#   title          the alert's title (default: the entry's name)
-#   clip           true (default): wait for footage and describe it; false: describe the snapshot taken
-#                  when it fired, with no wait
-#   clip_seconds   how much footage after a vehicle detection to wait for and describe (default 15).
-#                  People, animals and the bell never wait more than 15s, so their alerts stay quick
-#   priority       below 0: the alert arrives quietly, without breaking through Focus (default 0)
-#   cooldown       seconds to ignore this camera's detections after an alert (default 600)
-#
-# One camera can have several views, e.g. the doorbell's step and the street behind it.
-cameras:
-  doorbell:
-    channel: 5
-    title: Front door
-    clip: false  # someone is waiting at the door: don't hold the alert for footage
+# Facts to keep about what it shows (see state_checks above):
+#   state
+#     scene      what the view is, if not the view's own scene
+#     look_after this view's own, in place of state_checks' ({} for a street view that sees every
+#                passing car)
+#     questions  {name: a yes/no question about one picture}
+#     spots      {name: {box: [left, top, right, bottom], scene?}}: parts of the picture, as fractions
+#                of its width and height, each cut out and asked the questions in a call of its own.
+#                Answers are then "spot.question"
+#     facts      {sensor name: how it follows from the answers}. A name is a question or an earlier
+#                fact, "not x" its opposite; a list means all of them; {any: [...]} at least one. Each
+#                becomes sensor.<name>: yes, no or not sure
+views:
+  front_step:
+    camera: Doorbell
+    name: Front step
+    watch: {visitor: 0, animal: 3, motion: 0}  # someone is waiting at the door: alert at once
     priority: 1
     cooldown: 0
     scene: Doorbell camera looking out from the front door.
@@ -140,8 +140,8 @@ cameras:
         hatchback_out_front: {any: [[left.car, left.light], [right.car, right.light]]}
 
   garage:
-    channel: 0
-    clip_seconds: 60  # a car driving in or out takes most of a minute
+    camera: Garage
+    watch: {person: 5, vehicle: 30, animal: 5}  # a car driving in or out takes most of a minute
     scene: >-
       Security camera on the back wall of a garage, looking out through the garage door at the
       driveway and the street. Cars on the street are not in the garage or driveway: ignore them.
@@ -168,7 +168,7 @@ cameras:
         garage_door_open: open
 
   side_yard:
-    channel: 3
+    camera: Side yard
     scene: Security camera looking down a side yard, with a shed on the left and a gate at the far end.
     actions_list:
       - arriving through the gate
@@ -179,13 +179,12 @@ cameras:
       - standing or working in the yard
 
   street:
-    channel: 5  # the doorbell's camera, seen as a second view
+    camera: Doorbell  # seen as a second view
     scene: >-
       Camera by a front door, looking across the front yard at the street. The near curb is on
       this side of the street and the far curb is across it. Vehicles are usually parked at both.
-    kinds: [person, vehicle]  # the bell, animals and motion stay with the doorbell view, the camera's first
-    describe: [person, vehicle]
-    clip_seconds: 130  # the doorbell records about this long when it sees a person
+    watch: {person: 5, vehicle: 8}  # long enough to see a car park or pull away
+    captions: {person: 130, vehicle: 130}  # the doorbell records about this long when it sees a person
     tally:
       things:
         walking a dog: a live dog with a person
@@ -213,7 +212,7 @@ cameras:
       - passing by
 
   crawl_space:
-    channel: 2
+    camera: Crawl space
     scene: Security camera in a dark crawl space under a house, often in infrared black and white.
     actions_list: [working on equipment or wiring, looking around, in the crawl space]
     animals_list: [rat, mouse, cat, opossum, other]

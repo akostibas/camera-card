@@ -14,7 +14,7 @@ from describe import budget, decide_request, describe, describe_unpushed
 from message import message, questions
 
 EXAMPLE = yaml.safe_load((Path(__file__).parent / "example.yaml").read_text())
-T, CAMERAS = EXAMPLE["thresholds"], EXAMPLE["cameras"]
+T, CAMERAS = EXAMPLE["thresholds"], EXAMPLE["views"]
 
 
 def render(camera, answers, trigger="Person"):
@@ -34,7 +34,7 @@ def doing(camera, key="act", **yes):
 
 
 def demo():
-    garage, yard, crawl, door = "garage", "side_yard", "crawl_space", "doorbell"
+    garage, yard, crawl, door = "garage", "side_yard", "crawl_space", "front_step"
     quiet = {"person": q("no", 0.9), "count": q("0", 0.9), "ages": q("nobody", 0.9),
              "animal": q("no", 0.9), "kind": q("other", 0.5), "door": q("no", 0.9)}
     no_car = {"first": q("no", 0.8), "last": q("no", 0.8), "move": q("no car there", 0.8), "shade": q("no car there", 0.9)}
@@ -173,7 +173,7 @@ def demo():
     assert unpushed(street, "Vehicle", files=()) == ("", 0)
     assert unpushed(street, "Vehicle", still) == ("Vehicle detected, but it looks like a false alarm.", 0)
     assert describe_unpushed(EXAMPLE, street, "Vehicle", ["a.jpg"], ask=fail)[:2] == ("", 0), "plain wording is not worth keeping"
-    motion = {**EXAMPLE, "cameras": {street: {**CAMERAS[street], "describe": ["vehicle", "motion"]}}}
+    motion = {**EXAMPLE, "views": {street: {**CAMERAS[street], "captions": {"vehicle": 15, "motion": 15}}}}
     assert describe_unpushed(motion, street, "Motion", ["a.jpg"], ask=lambda cfg, files: passing)[:2] == ("A car is parking at the near curb.", 0)
 
     # The day's limit: the first call refused carries the warning, later ones are just plain, tomorrow starts over.

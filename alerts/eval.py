@@ -51,7 +51,7 @@ def main(argv):
     argv = [a for i, a in enumerate(argv) if a != "--save" and (i == 0 or argv[i - 1] != "--save")]
     settings_path, camera, *only = argv
     settings = yaml.safe_load(Path(settings_path).read_text())
-    cfg, t = settings["cameras"][camera], settings["thresholds"]
+    cfg, t = (settings.get("views") or settings["cameras"])[camera], settings["thresholds"]  # COMPAT: cameras until 2027-01-03
     out = []
     for rec in sorted((LIB / camera).iterdir()):
         if only and rec.name not in only or not (rec / "clip.yaml").exists():

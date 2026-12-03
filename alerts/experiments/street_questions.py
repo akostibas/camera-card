@@ -26,7 +26,7 @@ MAIN = Path(subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git
                            capture_output=True, text=True, check=True, cwd=ROOT).stdout.strip()).parent
 LIB = MAIN / "testdata/street"
 HERE = LIB  # results and crops stay in the gitignored library
-SCENE = yaml.safe_load(Path(sys.argv[1]).read_text())["cameras"]["street"]["scene"] + " Images are in time order."
+SCENE = yaml.safe_load(Path(sys.argv[1]).read_text())["views"]["street"]["scene"] + " Images are in time order."
 
 # canonical activities; required must be claimed, allowed may be, anything else claimed is invented
 TRUTH = {
