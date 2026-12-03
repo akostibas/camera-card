@@ -85,6 +85,12 @@ async def main() -> None:
             return recorded
         alert_frames.box_frames = box_frames
         pushes.LAG = 0
+        held = []
+
+        async def start_feeds(hass, host, mains):  # no camera streams here: boxes fall back to the recording
+            held.append(mains)
+            return []
+        alert_frames.start_feeds = start_feeds
 
         async def targets(hass, view, kind):  # someone ticked the bell, people, motion and street cars; not yard cars
             asked.append((view["key"], kind))
@@ -153,6 +159,7 @@ async def main() -> None:
         assert [n for n, _ in calls].count("verdict") == 1 and [n for n, _ in calls].count("keep") == 1, \
             "only the camera's own view tunes and words the recording"
         assert looked[-1] == (5, pushes.PRE + 2, [0, 0.5, 0.5, 1]), "from before the detection, never the live picture"
+        assert held == [{5}], "the boxed camera's full stream is held too"
         recorded = {"files": [], "best": None, "scores": [0.01], "times": []}
         got = await fire("binary_sensor.door_vehicle", 15)
         await asyncio.sleep(1.5)

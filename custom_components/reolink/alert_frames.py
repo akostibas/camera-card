@@ -4,6 +4,8 @@ Not part of upstream HA: added by camera-card. Works on a recording still in pro
 Keyframes only (~1 per 2s) because decoding the full 4K stream takes ~10s on a small host; this takes ~1s.
 With `focus` (a detection sensor), returns only `pictures` keyframes, chosen from while that sensor was on.
 
+held_box: the same from the cameras' last minute, held in memory (rolling.py): no waiting on the NVR.
+
 reolink.box_frames: the same for a view's box (camera-card#45): how much the box changed, from the small
 stream, and the keyframes from when it did. No keyframes when nothing in the box changed.
 """
@@ -24,7 +26,10 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.util import dt as dt_util
 
 from .baichuan_cut import CUT_LOCK, download_cut, to_mp4
-from .box_change import FPS, GATE, changed, looks, moments, stills
+import numpy as np
+
+from . import rolling
+from .box_change import FPS, GATE, SIDE, changed, looks, moments, stills
 from .const import DOMAIN
 from .keyframe_pick import pick, windows
 from .util import get_host
@@ -32,6 +37,7 @@ from .util import get_host
 FRAME_DIR = Path("/cache/alert_frames")  # HDD mount; the container's /tmp is on the SD card
 TIMEOUT = 20  # a long playback cut can hold CUT_LOCK; give up so the alert still goes out
 KEEP = 30 * 60  # seconds a call's pictures stay; the slowest reader is describe.py, well under a minute
+FEEDS: dict[tuple[int, str], rolling.Feed] = {}  # (channel, "sub" or "main"): what start_feeds holds
 
 
 def _prune(parent: Path) -> None:
@@ -42,13 +48,18 @@ def _prune(parent: Path) -> None:
             shutil.rmtree(d, ignore_errors=True)
 
 
-def _keyframes(media: bytes, parent: Path, width: int) -> tuple[list[str], list[float]]:
-    """The keyframe JPEGs, and each one's seconds from the start of the cut."""
+def _folder(parent: Path) -> Path:
     # A folder per call: a shared one let one alert's pictures overwrite another's before Gemini read them
     parent.mkdir(parents=True, exist_ok=True)
     _prune(parent)
     out = Path(tempfile.mkdtemp(dir=parent))
     out.chmod(0o755)  # mkdtemp makes it owner-only; bin/testdata copies pictures off the host over ssh
+    return out
+
+
+def _keyframes(media: bytes, parent: Path, width: int) -> tuple[list[str], list[float]]:
+    """The keyframe JPEGs, and each one's seconds from the start of the cut."""
+    out = _folder(parent)
     to_mp4(media, f"{out}/clip.mp4")
     try:
         times = subprocess.run(["ffprobe", "-v", "error", "-skip_frame", "nokey", "-select_streams", "v:0",
@@ -81,6 +92,63 @@ def chosen_keyframes(kscores: list[float], n: int) -> list[int]:
 
 def _keyframe_scores(files: list[str], box: list[float]) -> list[float]:
     return changed(stills(files, box), base=2)  # the two keyframes before the detection: PRE is 6s
+
+
+def held_box(sub: rolling.Feed, main: rolling.Feed | None, t0: float, t1: float, box: list[float],
+             parent: Path, width: int = 1920, pictures: int = 6, gate: float = GATE) -> dict | None:
+    """box_frames from the feeds in memory, t0..t1 in wall seconds; None if the small feed hasn't them.
+    With pictures 0, only the scores: cheap enough to ask every few seconds while a visit goes on."""
+    got = [(w, rolling.grey_box(f, box, SIDE)) for w, f in sub.frames(t0, t1)]
+    if not got:
+        return None
+    walls = np.array([w for w, _ in got])
+    scores = changed(np.stack([got[int(np.abs(walls - t).argmin())][1] for t in np.arange(t0, t1, 1 / FPS)]))
+    hits = [i for i, sc in enumerate(scores) if sc >= gate]
+    if not hits or not pictures:
+        return {"scores": scores, "files": [], "times": [], "best": None}
+    chosen: list[int] = []
+    for i in sorted(hits, key=lambda i: -scores[i]):
+        if all(abs(i - j) >= FPS for j in chosen):  # a second apart: neighbours show the same thing
+            chosen.append(i)
+    chosen = sorted(chosen[:pictures])
+    want = [t0 + i / FPS for i in chosen]
+    src = main if main and main.covers(want[0]) else sub
+    near: dict[int, tuple[float, object]] = {}
+    for w, f in src.frames(want[0] - 0.5, want[-1] + 0.5):
+        for j, t in enumerate(want):
+            if j not in near or abs(w - t) < abs(near[j][0] - t):
+                near[j] = (w, f)
+    out, files, kept = _folder(parent), [], sorted(near)
+    for j in kept:
+        f = near[j][1]
+        w = min(width, f.width)
+        files.append(f"{out}/m{j:02d}.jpg")
+        f.reformat(width=w, height=round(w * f.height / f.width / 2) * 2).to_image().save(files[-1], quality=85)
+    if not files:
+        return {"scores": scores, "files": [], "times": [], "best": None}
+    best = max(range(len(files)), key=lambda k: scores[chosen[kept[k]]])
+    return {"scores": scores, "files": files, "times": [near[j][0] - t0 for j in kept],
+            "kscores": [scores[chosen[j]] for j in kept], "best": files[best]}
+
+
+async def start_feeds(hass: HomeAssistant, host, mains: set[int]) -> list[rolling.Feed]:
+    """Hold every camera's small stream, and the full one of each channel in mains, in FEEDS."""
+    started = []
+    for ch in host.api.channels:
+        for stream in ("sub", "main") if ch in mains else ("sub",):
+            if (ch, stream) in FEEDS or not (url := await host.api.get_rtsp_stream_source(ch, stream)):
+                continue
+            FEEDS[ch, stream] = rolling.Feed(f"ch{ch} {stream}", lambda u=url: u).start()
+            started.append(FEEDS[ch, stream])
+            await asyncio.sleep(2)  # the NVR refused streams all opened in the same instant (2026-12-03)
+    return started
+
+
+def stop_feeds(feeds: list[rolling.Feed]) -> None:
+    for key, f in list(FEEDS.items()):
+        if f in feeds:
+            f.stop()
+            del FEEDS[key]
 
 
 async def box_frames(hass: HomeAssistant, ch: int, start, end, box: list[float], width: int = 1920,

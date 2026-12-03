@@ -59,6 +59,12 @@ repos:
         entry: uv run --no-project --with numpy python custom_components/reolink/box_change.py
         files: ^custom_components/reolink/box_change\.py$
         pass_filenames: false
+    -   id: rolling
+        name: a camera's last minute finds a box's moment
+        language: system
+        entry: uv run --no-project --python 3.14 --with homeassistant==2026.11.3 --with reolink-aio==0.23.0 --with numpy --with av --with PyTurboJPEG --with ha-ffmpeg python custom_components/test_rolling.py
+        files: ^custom_components/(reolink/(rolling|alert_frames|box_change)|test_rolling)\.py$
+        pass_filenames: false
     -   id: view-boxes
         name: view boxes ask only about the box
         language: system
