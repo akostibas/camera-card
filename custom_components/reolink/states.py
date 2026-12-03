@@ -17,21 +17,24 @@ STATE_TIMEOUT = 60
 SIGNAL = "reolink_camera_state"
 
 
-def looks(settings: dict) -> tuple[list[dict], list[str]]:
-    """The camera entries that keep state ({key, channel, facts}), and what is wrong with the others."""
+def looks(settings: dict, channels: dict[str, int]) -> tuple[list[dict], list[str]]:
+    """The views that keep state ({key, channel, facts}), and what is wrong with the others.
+
+    channels: each view's camera, as pushes.views found it."""
     out, errors = [], []
-    for key, cfg in ((settings or {}).get("cameras") or {}).items():
+    s = settings or {}
+    for key, cfg in (s.get("views") or s.get("cameras") or {}).items():  # COMPAT: cameras until 2027-01-03
         st = (cfg or {}).get("state")
         if not st:
             continue
-        if not isinstance(cfg.get("channel"), int):
-            errors.append(f"{key}: state needs the camera's NVR channel, e.g. channel: 0")
+        if key not in channels:
+            errors.append(f"{key}: state needs the view's camera, e.g. camera: Garage")
         elif not st.get("questions") or not st.get("facts"):
             errors.append(f"{key}: state needs both questions and facts")
         elif bad := [k for k in (st.get("look_after") or {}) if k not in SENSORS]:
             errors.append(f"{key}: look_after can't be {', '.join(map(str, bad))} (choose from {', '.join(SENSORS)})")
         else:
-            out.append({"key": key, "channel": cfg["channel"], "facts": list(st["facts"]),
+            out.append({"key": key, "channel": channels[key], "facts": list(st["facts"]),
                         "look_after": st.get("look_after")})
     names = [f for e in out for f in e["facts"]]
     if dup := sorted({f for f in names if names.count(f) > 1}):
@@ -150,12 +153,13 @@ def async_setup_states(hass, config_entry) -> None:
 
     async def _start() -> None:
         settings = await hass.async_add_executor_job(_read)
-        found, errors = looks(settings)
+        host = config_entry.runtime_data.host
+        found, errors = looks(settings, _channels(settings, host))
         for err in errors:
             log.error("%s: %s", SETTINGS_FILE, err)
         if not found:
             return
-        opts, host, reg = options(settings), config_entry.runtime_data.host, er.async_get(hass)
+        opts, reg = options(settings), er.async_get(hass)
 
         def _entity(domain: str, ch: int, key: str) -> str | None:
             return next(filter(None, (reg.async_get_entity_id(domain, DOMAIN, u) for u in unique_ids(host, ch, key))), None)
@@ -235,7 +239,8 @@ async def async_state_sensors(hass, config_entry) -> list:
         except FileNotFoundError:
             return {}
 
-    found, _ = looks(await hass.async_add_executor_job(_read))
+    settings = await hass.async_add_executor_job(_read)
+    found, _ = looks(settings, _channels(settings, config_entry.runtime_data.host))
     host_id = config_entry.runtime_data.host.unique_id
 
     class Fact(SensorEntity, RestoreEntity):
@@ -266,24 +271,31 @@ async def async_state_sensors(hass, config_entry) -> list:
     return [Fact(f, e["key"]) for e in found for f in e["facts"]]
 
 
+def _channels(settings: dict, host) -> dict[str, int]:
+    from .pushes import camera_names, views
+
+    return {e["key"]: e["channel"] for e in views(settings, camera_names(host.api))[0]}
+
+
 if __name__ == "__main__":  # python3 states.py
-    found, errors = looks({"cameras": {
-        "garage": {"channel": 0, "state": {"questions": {"car": "?"}, "facts": {"car_in": "car"}}},
-        "door": {"channel": 5, "state": {"questions": {"c": "?"}, "facts": {"out_front": "c", "car_in": "c"}}},
+    found, errors = looks({"views": {
+        "garage": {"camera": "Garage", "state": {"questions": {"car": "?"}, "facts": {"car_in": "car"}}},
+        "door": {"camera": "Doorbell", "state": {"questions": {"c": "?"}, "facts": {"out_front": "c", "car_in": "c"}}},
         "attic": {"state": {"questions": {"x": "?"}, "facts": {"x": "x"}}},
-        "yard": {"channel": 1, "state": {"questions": {"x": "?"}}},
-        "shed": {"channel": 3, "push": ["person"]},
-    }})
+        "yard": {"camera": "Yard", "state": {"questions": {"x": "?"}}},
+        "shed": {"camera": "Shed"},
+    }}, {"garage": 0, "door": 5, "yard": 1, "shed": 3})
     assert [e["key"] for e in found] == ["garage", "door"] and found[1]["facts"] == ["out_front", "car_in"]
     assert found[0]["look_after"] is None
     o = options({"state_checks": {"look_after": {"vehicle": 60}}})
     assert look_after(found[0], o) == {"vehicle": 60}, "state_checks' when the camera has none"
     assert look_after({"look_after": {}}, o) == {}, "a camera can switch it off"
     assert look_after({"look_after": {"person": 30, "vehicle": 0}}, o) == {"person": 30}, "0 is off"
-    assert looks({"cameras": {"x": {"channel": 1, "state": {"questions": {"a": "?"}, "facts": {"a": "a"},
-                                                                "look_after": {"car": 5}}}}})[1][0].startswith("x: look_after can't be car")
-    assert len(errors) == 3 and "channel" in errors[0] and "both" in errors[1] and "car_in" in errors[2], errors
-    assert looks(None) == ([], [])
+    assert looks({"views": {"x": {"camera": 1, "state": {"questions": {"a": "?"}, "facts": {"a": "a"},
+                                                         "look_after": {"car": 5}}}}}, {"x": 1})[1][0].startswith("x: look_after can't be car")
+    assert len(errors) == 3 and "camera: Garage" in errors[0] and "both" in errors[1] and "car_in" in errors[2], errors
+    assert looks(None, {}) == ([], [])
+    assert looks({"cameras": {"g": {"channel": 0, "state": {"questions": {"a": "?"}, "facts": {"a": "a"}}}}}, {"g": 0})[0][0]["channel"] == 0
 
     o = options({"state_checks": {"night": {"from": "22:00", "to": "06:00", "every": 60}}})
     assert o["every"] == 15 and o["gap"] == 5 and o["look_after"] == {}

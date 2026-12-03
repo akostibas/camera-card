@@ -22,7 +22,7 @@ def yes(**p):
 
 
 def main():
-    garage, door = EXAMPLE["cameras"]["garage"], EXAMPLE["cameras"]["doorbell"]
+    garage, door = EXAMPLE["views"]["garage"], EXAMPLE["views"]["front_step"]
 
     f = facts(garage, yes(car=0.95, dark=0.9, light=0.05, open=0.1), 0.7)
     assert f["wagon_in_garage"]["says"] == "yes" and f["hatchback_in_garage"]["says"] == "no", f
@@ -54,7 +54,7 @@ def main():
     # a misspelt fact is refused before the paid call; a spent budget is refused without one
     paid = []
     post = lambda a, timeout: paid.append(1) or yes(car=1, dark=1, light=0, open=0)  # noqa: E731
-    broken = {"cameras": {"g": {"state": {"questions": {"car": "?"}, "facts": {"x": "cra"}}}}}
+    broken = {"views": {"g": {"state": {"questions": {"car": "?"}, "facts": {"x": "cra"}}}}}
     try:
         check(broken, "g", ["p.jpg"], post=post)
         raise AssertionError("a misspelt name must be refused")
@@ -81,11 +81,11 @@ def spots(post):
             return yes(car=0.9, light=0.95 if len(seen) == 2 else 0.1)
 
         spent = []
-        out, status = check(EXAMPLE, "doorbell", [pic], post=post, spend=lambda cam: spent.append(cam) or (True, ""))
-        assert status == 0 and spent == ["doorbell", "doorbell"], spent
+        out, status = check(EXAMPLE, "front_step", [pic], post=post, spend=lambda cam: spent.append(cam) or (True, ""))
+        assert status == 0 and spent == ["front_step", "front_step"], spent
         assert seen[0][0] == (72, 18) and "small tree" in seen[1][1] and "small tree" not in seen[0][1], seen
         assert out["answers"]["right.light"] == 0.95 and out["facts"]["hatchback_out_front"]["says"] == "yes", out
-        bad = {"cameras": {"d": {"state": {"spots": {"x": {"box": [0.5, 0, 0.2, 1]}}, "questions": {"car": "?"},
+        bad = {"views": {"d": {"state": {"spots": {"x": {"box": [0.5, 0, 0.2, 1]}}, "questions": {"car": "?"},
                                            "facts": {"c": "x.car"}}}}}
         try:
             check(bad, "d", [pic], post=post, spend=lambda cam: spent.append(cam) or (True, ""))

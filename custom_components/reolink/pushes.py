@@ -2,11 +2,10 @@
 
 Not part of upstream HA: added by camera-card (#2). Who gets what is each person's pick in the card's
 Settings (prefs.py, #34); how an alert is worded comes from its view, an entry in /config/camera_alerts.yaml
-(see alerts/example.yaml, #35), read at startup. Each alert: wait for its footage (or take a snapshot), have the
-describer word it, let Auto-Tune decide whether to push, push to those phones, keep the words for the card,
-then cool down.
+(see alerts/example.yaml, #35), read at startup. Each alert: watch the live picture for as long as the view
+says (#38), have the describer word it, let Auto-Tune decide whether to push, push to those phones, keep the
+words for the card, then cool down.
 """
-from datetime import timedelta
 from pathlib import Path
 
 # HA is imported inside async_setup_pushes so the self-check at the bottom runs without it.
@@ -18,49 +17,125 @@ KINDS = {  # push kind -> (the binary sensor's key in this integration, the trig
     "visitor": ("visitor", "Visitor"),
     "motion": ("motion", "Motion"),
 }
-DEFAULTS = {"clip": True, "clip_seconds": 15, "priority": 0, "cooldown": 600}
-LEAD = 5  # seconds of footage before the trigger: by then the person is often already in view
-WRITE = 5  # seconds the NVR takes to finish writing footage
-WIDTH = 1920  # 1280 missed a distant adult; same Gemini cost
+# Seconds of live picture to look at before alerting, when a view's `watch` doesn't say: the bell and
+# motion at once, a car long enough to see it move
+WATCH = {"person": 5, "vehicle": 10, "animal": 5, "visitor": 0, "motion": 0}
+CAPTION = dict.fromkeys(KINDS, 15)  # seconds of a recording to caption it from, when `captions` doesn't say
+MAX_SECONDS = 180
+MAX_FRAMES = 8  # pictures from a watch, all in one call
+LOOKS = ("describe", "plain")
+DEFAULTS = {"priority": 0, "cooldown": 600}
 DESCRIBE_TIMEOUT = 60
 PICTURES = "alert-pictures"  # under www/, so served at /local/alert-pictures/
+FRAMES = "camera-alert-frames"  # under the config folder: a view's pictures from its latest watch
 KEEP_PICTURES = 2 * 86400
 
 
-def views(settings: dict) -> tuple[list[dict], list[str]]:
-    """Each view (an entry with a channel), defaults filled in, with the kinds of detection it covers.
+def section(settings: dict) -> dict:
+    """The views by name. COMPAT: remove `cameras:` after 2027-01-03 (their name before #38)."""
+    s = settings or {}
+    return s.get("views") or s.get("cameras") or {}
 
-    Each kind on a camera is one view's: the kinds a view lists, and the camera's first view takes the rest."""
-    out, errors, owner = [], [], {}  # (channel, kind) -> the view that covers it
-    for key, cfg in ((settings or {}).get("cameras") or {}).items():
+
+def channel_of(cfg: dict, names: dict | None) -> int | None:
+    """A view's NVR channel: its `camera`, by name (names: lower-cased NVR name -> channel) or number."""
+    cam = cfg.get("camera", cfg.get("channel"))  # COMPAT: remove channel after 2027-01-03 (before #38)
+    if isinstance(cam, int) and not isinstance(cam, bool):
+        return cam
+    return (names or {}).get(cam.strip().lower()) if isinstance(cam, str) else None
+
+
+def _seconds(value, default: dict, key: str, what: str, errors: list) -> dict | None:
+    """{kind: seconds} from a list of kinds (their defaults) or a mapping; None when not given."""
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        items = value.items()
+    elif isinstance(value, list):
+        items = ((k, None) for k in value)
+    else:
+        errors.append(f"{key}: {what} is a list of kinds, or kind: seconds")
+        return {}
+    out = {}
+    for k, sec in items:
+        k = str(k).lower()
+        if k not in KINDS:
+            errors.append(f"{key}: {what} can't have {k}: choose from {', '.join(KINDS)}")
+            continue
+        if sec is None:
+            sec = default[k]
+        elif isinstance(sec, bool) or not isinstance(sec, int) or not 0 <= sec <= MAX_SECONDS:
+            errors.append(f"{key}: {what}: {k} needs whole seconds from 0 to {MAX_SECONDS}")
+            sec = default[k]
+        out[k] = sec
+    return out
+
+
+def _before_38(cfg: dict) -> tuple[dict | None, dict, dict]:
+    """COMPAT: remove after 2027-01-03. (watch, captions, default seconds) from an entry under `cameras:`."""
+    secs = int(cfg.get("clip_seconds", 15))
+    wait = {k: 0 if cfg.get("clip") is False else secs if k == "vehicle" else min(secs, 15) for k in KINDS}
+    listed = [str(k).lower() for k in cfg.get("kinds") or []]
+    d = cfg.get("describe")
+    if isinstance(d, str):  # the levels `describe` took before it was a list
+        d = {"event": ["person", "vehicle", "animal", "visitor"], "motion": list(KINDS)}.get(d, [])
+    caps = {str(k).lower(): secs for k in d or [] if str(k).lower() in KINDS}
+    return ({k: wait[k] for k in KINDS if k in listed} if listed else None), caps, wait
+
+
+def views(settings: dict, names: dict | None = None) -> tuple[list[dict], list[str]]:
+    """Each view: its camera's channel, what it alerts on and how long it watches each, what it captions.
+
+    Each kind on a camera is one view's. A view without `watch` takes whatever its camera's other views
+    don't. names: lower-cased NVR camera name -> channel, for views that name their camera."""
+    settings = settings or {}
+    old = "views" not in settings and bool(settings.get("cameras"))
+    out, errors, owner = [], [], {}  # (channel, kind) -> the view that watches it
+    if old:
+        errors.append("cameras: is how views were written before camera-card#38: see its alerts/example.yaml")
+    for key, cfg in section(settings).items():
         cfg = cfg or {}
         if "push" in cfg:  # COMPAT: remove after 2027-01-02 (push lists, before each person picked in Settings)
             errors.append(f"{key}: push does nothing now: each person picks what reaches their phone in the card's Settings")
-        if not isinstance(cfg.get("channel"), int):
+        ch = channel_of(cfg, names)
+        if ch is None:
+            if "camera" in cfg:
+                errors.append(f"{key}: no camera called {cfg['camera']}" + (f" (the NVR has {', '.join(sorted(names))})" if names else ""))
             continue
-        ch, listed = cfg["channel"], [str(k).lower() for k in cfg.get("kinds") or []]
-        if bad := [k for k in listed if k not in KINDS]:
-            errors.append(f"{key}: kinds lists {', '.join(bad)}: each must be one of {', '.join(KINDS)}")
+        if old:
+            watch, captions, default = _before_38(cfg)
+        else:
+            watch = _seconds(cfg.get("watch"), WATCH, key, "watch", errors)
+            captions, default = _seconds(cfg.get("captions"), CAPTION, key, "captions", errors) or {}, WATCH
+        look = cfg.get("look", "describe")
+        if look not in LOOKS:
+            errors.append(f"{key}: look is {' or '.join(LOOKS)}, not {look}")
+            look = "describe"
         e = {**DEFAULTS, **{k: cfg[k] for k in DEFAULTS if k in cfg}}
-        e |= {"key": key, "channel": ch, "kinds": [], "title": cfg.get("title") or key.replace("_", " ").capitalize()}
-        for k in (k for k in KINDS if k in listed):
+        e |= {"key": key, "channel": ch, "look": look, "watch": {}, "captions": captions if look == "describe" else {},
+              "title": cfg.get("name") or cfg.get("title") or key.replace("_", " ").capitalize()}
+        for k, sec in (watch or {}).items():
             if (ch, k) in owner:
-                errors.append(f"{key}: {k} on channel {ch} is already {owner[ch, k]}'s")
+                errors.append(f"{key}: {k} on its camera is already {owner[ch, k]}'s")
             else:
                 owner[ch, k] = key
-                e["kinds"].append(k)
-        out.append(e)
-    for ch in dict.fromkeys(e["channel"] for e in out):
-        first = next(e for e in out if e["channel"] == ch)
-        first["kinds"] = [k for k in KINDS if k in first["kinds"] or (ch, k) not in owner]
-    for e in out:
-        if not e["kinds"]:
-            errors.append(f"{e['key']}: covers nothing: list its kinds, or the camera's other views cover them all")
-        cfg = settings["cameras"][e["key"]] or {}
-        d = cfg.get("describe")
-        if isinstance(d, list) and (off := [k for k in d if str(k).lower() in KINDS and str(k).lower() not in e["kinds"]]):
-            errors.append(f"{e['key']}: describe lists {', '.join(map(str, off))}, which another view on its camera covers")
-    return out, errors
+                e["watch"][k] = sec
+        out.append((e, watch is None, default))
+    rest: dict[int, str] = {}
+    for e, takes_rest, default in out:
+        if takes_rest:
+            if e["channel"] in rest:
+                errors.append(f"{e['key']}: say what it watches: {rest[e['channel']]} already takes what its camera's other views don't")
+                continue
+            rest[e["channel"]] = e["key"]
+            e["watch"] = {k: default[k] for k in KINDS if (e["channel"], k) not in owner}
+    found = [e for e, _, _ in out]
+    for e in found:
+        e["watch"] = {k: e["watch"][k] for k in KINDS if k in e["watch"]}
+        e["kinds"] = list(e["watch"])
+        if off := [k for k in e["captions"] if k not in e["kinds"]]:
+            errors.append(f"{e['key']}: captions {', '.join(off)}, which it doesn't watch")
+    return found, errors
 
 
 def route(found: list[dict], ch: int, kind: str) -> dict | None:
@@ -68,15 +143,11 @@ def route(found: list[dict], ch: int, kind: str) -> dict | None:
     return next((e for e in found if e["channel"] == ch and kind in e["kinds"]), None)
 
 
-def footage_seconds(e: dict, trigger: str) -> int:
-    """Only a vehicle needs long footage (a drive-in takes most of a minute); a person alert shouldn't wait for it."""
-    return e["clip_seconds"] if trigger == "Vehicle" else min(e["clip_seconds"], DEFAULTS["clip_seconds"])
-
-
-def ranges(t, clip_seconds: int) -> list[tuple]:
-    """Keyframe ranges to try in turn: with a lead-in, then without (the NVR refuses a start before the recording's)."""
-    return [(t - timedelta(seconds=LEAD), t + timedelta(seconds=clip_seconds)),
-            (t, t + timedelta(seconds=clip_seconds))]
+def frame_times(seconds: int) -> list[float]:
+    """When to take each picture of a watch, in seconds after the detection: one at once for 0."""
+    if not seconds:
+        return [0.0]
+    return [round(seconds * i / (MAX_FRAMES - 1), 2) for i in range(MAX_FRAMES)]
 
 
 def said(out: dict | None, title: str) -> str:
@@ -102,6 +173,14 @@ def app_notification(e: dict, text: str, tune: dict | None, image: str | None, p
     return {"title": e["title"], "message": ("[TUNING] " if tune and tune.get("tuning") else "") + text, "data": data}
 
 
+KIND_OF = {trigger: kind for kind, (_, trigger) in KINDS.items()}
+
+
+def camera_names(api) -> dict[str, int]:
+    """Lower-cased NVR camera name -> channel, as views name their camera."""
+    return {str(api.camera_name(ch)).strip().lower(): ch for ch in api.channels}
+
+
 def unique_ids(host, ch: int, key: str) -> list[str]:
     """What this integration names a channel's entity, as entity.ReolinkChannelCoordinatorEntity does."""
     ids = [f"{host.unique_id}_{ch}_{key}"]
@@ -118,7 +197,6 @@ def async_setup_pushes(hass, config_entry) -> None:
 
     import yaml
 
-    from homeassistant.components.camera import async_get_image
     from homeassistant.core import callback
     from homeassistant.helpers import entity_registry as er
     from homeassistant.helpers.event import async_track_state_change_event
@@ -130,6 +208,7 @@ def async_setup_pushes(hass, config_entry) -> None:
     log = logging.getLogger(__name__)
     path = hass.config.path(SETTINGS_FILE)
     busy: set[str] = set()  # one alert per view at a time, through its cooldown; triggers meanwhile are dropped
+    hosts: dict = {}  # the NVR, once set up
 
     def _read() -> dict:
         try:
@@ -173,34 +252,34 @@ def async_setup_pushes(hass, config_entry) -> None:
             return None
         return got if response else True
 
-    async def _alert(settings: dict, e: dict, trigger: str, at, camera: str | None, targets: list[str]) -> None:
-        plain = trigger == "Motion"  # never described, for now: the owner's call (2026-12-02), as motion is mostly noise
-        snapshot = None
-        if camera:
+    async def _watch(e: dict, seconds: int) -> list[str]:
+        """Pictures from the live stream over `seconds`: they never wait on the NVR having recorded (#38)."""
+        folder = Path(hass.config.path(FRAMES, e["key"]))
+        start, files = asyncio.get_running_loop().time(), []
+        for i, t in enumerate(frame_times(seconds)):
+            await asyncio.sleep(max(0, start + t - asyncio.get_running_loop().time()))
             try:
-                image = await async_get_image(hass, camera)
-                snapshot = hass.config.path("www", f"{e['key']}_latest.jpg")
-                await hass.async_add_executor_job(_write, snapshot, image.content)
-            except Exception as err:  # noqa: BLE001 - a push without a picture beats none
-                log.warning("Alert %s: no snapshot from %s: %s", e["key"], camera, err)
-                snapshot = None
-        files = [snapshot] if snapshot and not plain else []
-        if e["clip"] and not plain:
-            seconds = footage_seconds(e, trigger)
-            await asyncio.sleep(seconds + WRITE)
-            files = []
-            for start, end in ranges(at, seconds):
-                frames = await _service(DOMAIN, "save_keyframes", {
-                    "channel": e["channel"], "start": start.isoformat(), "end": end.isoformat(), "width": WIDTH},
-                    response=True)
-                if frames is not None:
-                    files = frames.get("files") or []
-                    break
+                image = await hosts["host"].api.get_snapshot(e["channel"], "main")
+            except Exception as err:  # noqa: BLE001 - fewer pictures beat none
+                log.warning("Alert %s: no picture %s from the camera: %s", e["key"], i, err)
+                continue
+            if image:
+                files.append(str(folder / f"{i}.jpg"))
+                await hass.async_add_executor_job(_write, files[-1], image)
+        return files
+
+    async def _alert(settings: dict, e: dict, trigger: str, at, camera: str | None, targets: list[str]) -> None:
+        kind = KIND_OF[trigger]
+        # motion is never described, for now: the owner's call (2026-12-02), as it is mostly noise
+        plain = trigger == "Motion" or e["look"] == "plain"
+        frames = await _watch(e, 0 if plain else e["watch"].get(kind, 0))
+        snapshot = frames[0] if frames else None
+        files = [] if plain else frames
         describer = settings.get("describer") or hass.config.path("camera-alerts", "describe.py")
-        # With no files (motion, or the NVR busy) this still runs, and words it plainly without asking the model.
+        # With no files (plain, or the camera not answering) this still runs, and words it without the model.
         out = await _describe(describer, e, trigger, files)
         text = said(out, e["title"])
-        # Unseen motion has nothing to judge, and one still can't show a car moving (the street's questions
+        # Unseen motion has nothing to judge, and one picture can't show a car moving (the street's questions
         # ask that): a verdict on either would count a real one as a false alarm (seen 2026-12-03).
         tune = None if plain or (trigger == "Vehicle" and len(files) < 2) else await _service(DOMAIN, "tuning_verdict", verdict_data(e["channel"], trigger, out), response=True)
         push = tune.get("push", True) if tune else True
@@ -243,12 +322,12 @@ def async_setup_pushes(hass, config_entry) -> None:
 
     async def _start() -> None:
         settings = await hass.async_add_executor_job(_read)
-        found, errors = views(settings)
+        host = hosts["host"] = config_entry.runtime_data.host
+        found, errors = views(settings, camera_names(host.api))
         for err in errors:
             log.error("%s: %s", SETTINGS_FILE, err)
         if not found:
             return
-        host = config_entry.runtime_data.host
         reg = er.async_get(hass)
 
         def _entity(domain: str, ch: int, key: str) -> str | None:
@@ -304,34 +383,50 @@ def _write(path: str, content: bytes) -> None:
 if __name__ == "__main__":  # python3 pushes.py
     from datetime import datetime
 
-    found, errors = views({"cameras": {
-        "doorbell": {"channel": 5, "title": "Front door", "clip": False, "priority": 1, "cooldown": 0},
-        "street": {"channel": 5, "kinds": ["Person", "vehicle"], "describe": ["person"]},
-        "side_yard": {"channel": 3, "push": ["person"], "kinds": ["person"]},
-        "attic": {"title": "No channel"},
-    }})
-    assert [e["key"] for e in found] == ["doorbell", "street", "side_yard"]
-    assert found[0] == {"key": "doorbell", "channel": 5, "kinds": ["animal", "visitor", "motion"], "title": "Front door",
-                        "clip": False, "clip_seconds": 15, "priority": 1, "cooldown": 0}, "the first view takes the rest"
-    assert found[1]["kinds"] == ["person", "vehicle"] and found[2]["kinds"] == list(KINDS), "a camera's only view covers all"
-    assert found[2]["title"] == "Side yard" and found[2]["cooldown"] == 600 and found[2]["clip"]
-    assert len(errors) == 1 and "side_yard: push does nothing" in errors[0], errors
-    assert route(found, 5, "vehicle")["key"] == "street" and route(found, 5, "visitor")["key"] == "doorbell"
+    names = {"doorbell": 5, "side yard": 3}
+    found, errors = views({"views": {
+        "front_door": {"camera": "Doorbell", "name": "Front door", "watch": {"visitor": 0, "animal": 3}, "priority": 1, "cooldown": 0},
+        "street": {"camera": "doorbell", "watch": ["Person", "vehicle"], "captions": {"person": 130}},
+        "side_yard": {"camera": "Side Yard", "push": ["person"], "look": "plain"},
+        "attic": {"camera": "Attic"},
+        "no_camera": {"name": "nothing to look through"},
+    }}, names)
+    assert [e["key"] for e in found] == ["front_door", "street", "side_yard"]
+    assert found[0] == {"key": "front_door", "channel": 5, "kinds": ["animal", "visitor"], "watch": {"animal": 3, "visitor": 0},
+                        "captions": {}, "look": "describe", "title": "Front door", "priority": 1, "cooldown": 0}
+    assert found[1]["watch"] == {"person": 5, "vehicle": 10} and found[1]["captions"] == {"person": 130}, "default seconds"
+    assert found[2]["kinds"] == list(KINDS) and found[2]["look"] == "plain", "a view without watch takes the rest"
+    assert found[2]["title"] == "Side yard" and found[2]["cooldown"] == 600
+    assert errors == ["side_yard: push does nothing now: each person picks what reaches their phone in the card's Settings",
+                      "attic: no camera called Attic (the NVR has doorbell, side yard)"], errors
+    assert route(found, 5, "vehicle")["key"] == "street" and route(found, 5, "visitor")["key"] == "front_door"
+    assert route(found, 5, "motion") is None, "nobody watches it: no alert"
     assert route(found, 9, "person") is None
     assert views({}) == ([], [])
-    two, errs = views({"cameras": {"a": {"channel": 1, "kinds": ["person", "dog"]},
-                                   "b": {"channel": 1, "kinds": ["person"], "describe": ["person", "vehicle"]}}})
-    assert [e["kinds"] for e in two] == [list(KINDS), []], "two views can't share a kind: the first listed keeps it"
-    assert len(errs) == 4 and "dog" in errs[0] and "already a's" in errs[1] and "b: covers nothing" in errs[2] \
-        and "b: describe lists person, vehicle" in errs[3], errs
+    assert views({"views": {"x": {"camera": 2}}})[0][0]["channel"] == 2, "a camera by its channel"
+    two, errs = views({"views": {"a": {"camera": 1, "watch": {"person": 5, "dog": 1, "vehicle": 999}},
+                                 "b": {"camera": 1, "watch": ["person"], "captions": ["person", "animal"]},
+                                 "c": {"camera": 1}, "d": {"camera": 1, "look": "loud"}, "e": {"camera": 1, "watch": "all"}}})
+    assert [e["kinds"] for e in two] == [["person", "vehicle"], [], ["animal", "visitor", "motion"], [], []], two
+    assert two[0]["watch"]["vehicle"] == 10 and two[3]["look"] == "describe"
+    assert len(errs) == 7 and "can't have dog" in errs[0] and "vehicle needs whole seconds" in errs[1] \
+        and "already a's" in errs[2] and "look is describe or plain" in errs[3] and "a list of kinds" in errs[4] \
+        and "d: say what it watches: c already takes" in errs[5] and "b: captions person, animal" in errs[6], errs
 
-    garage = {"clip_seconds": 60}
-    assert footage_seconds(garage, "Vehicle") == 60 and footage_seconds(garage, "Person") == 15
-    assert footage_seconds({"clip_seconds": 1}, "Person") == 1
+    # COMPAT: remove after 2027-01-03 (views written under cameras: before #38)
+    old, errs = views({"cameras": {
+        "doorbell": {"channel": 5, "title": "Front door", "clip": False, "priority": 1, "cooldown": 0},
+        "street": {"channel": 5, "kinds": ["person", "vehicle"], "clip": False, "clip_seconds": 130, "describe": ["person"]},
+        "garage": {"channel": 0, "clip_seconds": 60, "describe": "event"},
+    }})
+    assert [(e["key"], e["watch"]) for e in old] == [
+        ("doorbell", {"animal": 0, "visitor": 0, "motion": 0}), ("street", {"person": 0, "vehicle": 0}),
+        ("garage", {"person": 15, "vehicle": 60, "animal": 15, "visitor": 15, "motion": 15})], old
+    assert old[1]["captions"] == {"person": 130} and set(old[2]["captions"]) == {"person", "vehicle", "animal", "visitor"}
+    assert len(errs) == 1 and "before camera-card#38" in errs[0], errs
 
-    t = datetime(2026, 11, 28, 9, 0, 0)
-    assert ranges(t, 60) == [(datetime(2026, 11, 28, 8, 59, 55), datetime(2026, 11, 28, 9, 1)),
-                             (t, datetime(2026, 11, 28, 9, 1))]
+    assert frame_times(0) == [0.0] and frame_times(7) == [0, 1, 2, 3, 4, 5, 6, 7]
+    assert len(frame_times(10)) == MAX_FRAMES and frame_times(10)[-1] == 10
 
     assert said({"text": " A man is leaving through the gate. \n"}, "Side yard") == "A man is leaving through the gate."
     assert said(None, "Side yard") == said({"text": " "}, "Side yard") == "Side yard camera alert."
@@ -362,7 +457,7 @@ if __name__ == "__main__":  # python3 pushes.py
     import yaml
 
     example = yaml.safe_load((Path(__file__).parents[2] / "alerts/example.yaml").read_text())
-    found, errors = views(example)
-    assert not errors and [e["key"] for e in found] == ["doorbell", "garage", "side_yard", "street", "crawl_space"], (found, errors)
-    assert route(found, 5, "vehicle")["key"] == "street" and route(found, 5, "visitor")["key"] == "doorbell"
+    found, errors = views(example, {"doorbell": 5, "garage": 0, "side yard": 3, "crawl space": 2})
+    assert not errors and [e["key"] for e in found] == ["front_step", "garage", "side_yard", "street", "crawl_space"], (found, errors)
+    assert route(found, 5, "vehicle")["key"] == "street" and route(found, 5, "visitor")["key"] == "front_step"
     print("ok")

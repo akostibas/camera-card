@@ -22,10 +22,10 @@ from custom_components.reolink import prefs, unpushed  # noqa: E402
 SETTINGS = """
 notify: phone
 describer: {describer}
-cameras:
-  door: {{channel: 5}}
-  street: {{channel: 5, kinds: [person], describe: [person], clip_seconds: 1}}
-  shed: {{channel: 3, clip_seconds: 1}}
+views:
+  door: {{camera: Doorbell}}
+  street: {{camera: Doorbell, watch: [person], captions: {{person: 1}}}}
+  shed: {{camera: Shed}}
 """
 # prints what it was asked, as the text: --anyway shows when Auto-Tune paid for the call
 DESCRIBER = """import json, sys
@@ -42,7 +42,8 @@ async def main() -> None:
         Path(d, "camera_alerts.yaml").write_text(SETTINGS.format(describer=Path(d, "describe.py")))
         hass = HomeAssistant(d)
         unpushed.WRITE = 0
-        api = SimpleNamespace(channels=[3, 5], camera_uid=lambda ch: f"UID{ch}")
+        api = SimpleNamespace(channels=[3, 5], camera_uid=lambda ch: f"UID{ch}", camera_name=lambda ch: {3: "Shed", 5: "Doorbell", 9: "Limit"}[ch])
+        unpushed.TUNE_SECONDS = 1
         util.get_host = lambda hass, entry_id: SimpleNamespace(unique_id="NVR", api=api)
         hass.config_entries = SimpleNamespace(async_loaded_entries=lambda domain: [SimpleNamespace(entry_id="e")])
         # entity registry, faked: {entity_id: unique_id}, as ReolinkChannelCoordinatorEntity names them
@@ -99,7 +100,7 @@ async def main() -> None:
 
         tuning.update(tuning_mode=False)
         Path(d, "camera_alerts.yaml").write_text(SETTINGS.format(describer=Path(d, "describe.py")).replace(
-            "  shed:", "  limit: {channel: 9, describe: motion, clip_seconds: 1}\n  shed:"))
+            "  shed:", "  limit: {camera: Limit, captions: {motion: 1}}\n  shed:"))
         api.channels.append(9)
         uids["limit_motion"] = "NVR_9_motion"
         got = await fire("limit_motion")
