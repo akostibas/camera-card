@@ -25,12 +25,23 @@ def looks(mp4: str, box: list[float]) -> np.ndarray:
     return np.frombuffer(raw, np.uint8).reshape(-1, SIDE, SIDE)
 
 
-def changed(frames: np.ndarray) -> list[float]:
-    """Each look's share of the box that changed from its empty look. A cloud dims the whole box evenly,
-    so each look's overall shift is taken out first."""
+def stills(files: list[str], box: list[float]) -> np.ndarray:
+    """The box in each picture, as looks() gives it."""
+    if not files:
+        return np.zeros((0, SIDE, SIDE), np.uint8)
+    x0, y0, x1, y1 = box
+    crop = f"crop=iw*{x1 - x0:.4f}:ih*{y1 - y0:.4f}:iw*{x0:.4f}:ih*{y0:.4f},scale={SIDE}:{SIDE},format=gray"
+    raw = b"".join(subprocess.run(["ffmpeg", "-v", "error", "-i", f, "-vf", crop, "-f", "rawvideo", "-"],
+                                  capture_output=True, check=True).stdout for f in files)
+    return np.frombuffer(raw, np.uint8).reshape(-1, SIDE, SIDE)
+
+
+def changed(frames: np.ndarray, base: int = int(BASELINE * FPS)) -> list[float]:
+    """Each look's share of the box that changed from its empty look, the median of the first `base`
+    looks. A cloud dims the whole box evenly, so each look's overall shift is taken out first."""
     if not len(frames):
         return []
-    base = np.median(frames[:max(1, int(BASELINE * FPS))], axis=0)
+    base = np.median(frames[:max(1, base)], axis=0)
     out = []
     for f in frames.astype(np.int16):
         d = f - base
@@ -60,5 +71,11 @@ if __name__ == "__main__":  # python3 box_change.py: needs ffmpeg
         assert hit and all(2.75 <= t <= 4.25 for t in hit), (hit, s)
         assert max(s) > 0.1, "the arm fills a good part of the box"
         assert moments(changed(looks(mp4, [0.6, 0.1, 0.95, 0.5]))) == [], "elsewhere: nothing, drift and all"
+        pics = []
+        for t in (0.5, 1.5, 3.5, 5.5):  # pictures before, during and after the arm
+            pics.append(str(Path(d, f"{t}.jpg")))
+            subprocess.run(["ffmpeg", "-v", "error", "-ss", str(t), "-i", mp4, "-frames:v", "1", pics[-1]], check=True)
+        s = changed(stills(pics, box), base=2)
+        assert s[2] > 0.1 and max(s[:2] + s[3:]) < GATE, s
     assert changed(np.zeros((0, SIDE, SIDE), np.uint8)) == []
     print("box change: ok")

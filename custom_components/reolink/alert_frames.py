@@ -24,7 +24,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.util import dt as dt_util
 
 from .baichuan_cut import CUT_LOCK, download_cut, to_mp4
-from .box_change import FPS, GATE, changed, looks, moments
+from .box_change import FPS, GATE, changed, looks, moments, stills
 from .const import DOMAIN
 from .keyframe_pick import pick, windows
 from .util import get_host
@@ -72,12 +72,15 @@ def _box_scores(media: bytes, parent: Path, box: list[float]) -> list[float]:
         return changed(looks(f"{d}/sub.mp4", box))
 
 
-def chosen_keyframes(times: list[float], scores: list[float], gate: float, n: int) -> list[int]:
-    """Up to n keyframes (indexes into times) where the box changed most, in time order. Each keyframe
-    takes the biggest change within a second of it: the small and full streams' cuts can start ~1s apart."""
-    near = [max((sc for i, sc in enumerate(scores) if abs(i / FPS - t) <= 1.0), default=0.0) for t in times]
-    best = sorted((i for i, sc in enumerate(near) if sc >= gate), key=lambda i: -near[i])[:n]
-    return sorted(best)
+def chosen_keyframes(kscores: list[float], n: int) -> list[int]:
+    """Up to n keyframes where the box changed most, in time order. Scored on the keyframes themselves:
+    the small stream's cut began 4s before the full one's on 2026-12-03, and its times picked the wrong ones."""
+    ranked = sorted(range(len(kscores)), key=lambda i: -kscores[i])
+    return sorted(i for i in ranked[:n] if kscores[i] >= GATE / 2) or ranked[:1]
+
+
+def _keyframe_scores(files: list[str], box: list[float]) -> list[float]:
+    return changed(stills(files, box), base=2)  # the two keyframes before the detection: PRE is 6s
 
 
 async def box_frames(hass: HomeAssistant, ch: int, start, end, box: list[float], width: int = 1920,
@@ -103,10 +106,11 @@ async def box_frames(hass: HomeAssistant, ch: int, start, end, box: list[float],
     finally:
         CUT_LOCK.release()
     files, times = await hass.async_add_executor_job(_keyframes, main, parent, width)
-    pick_ = chosen_keyframes(times, scores, gate, pictures)
-    best = chosen_keyframes(times, scores, gate, 1)
+    kscores = await hass.async_add_executor_job(_keyframe_scores, files, box)
+    pick_ = chosen_keyframes(kscores, pictures)
+    best = max(pick_, key=lambda i: kscores[i]) if pick_ else None
     return {"scores": scores, "files": [files[i] for i in pick_], "times": [times[i] for i in pick_],
-            "best": files[best[0]] if best else None}
+            "kscores": [kscores[i] for i in pick_], "best": files[best] if best is not None else None}
 
 
 async def _async_box_frames(call: ServiceCall) -> ServiceResponse:
