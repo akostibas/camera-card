@@ -32,20 +32,26 @@ assert.ok(shown(clip(5, ['vehicle'], true), fd, vs)); // scheduled, but a car wa
 const prefs = { groups: [{ name: 'Yard', views: ['yard', 'gone'], feed: ['person', 'animal'] },
   { name: 'Street', views: ['street'], feed: ['person'] }, { name: 'Door', views: ['doorbell'], feed: ['doorbell'] }] };
 gs = groupsFor(prefs, vs);
-assert.deepEqual(gs.map((g) => g.views), [['yard', 'cam0'], ['street'], ['doorbell']]); // 'gone' is gone; cam0 joins the first
+assert.deepEqual(gs.map((g) => g.views), [['yard'], ['street'], ['doorbell']]); // 'gone' is gone; cam0 stays out
 fd = feedOf(gs);
 assert.ok(!shown(clip(5, ['vehicle']), fd, vs));
 assert.ok(shown(clip(5, ['person', 'vehicle']), fd, vs));
 assert.ok(shown(clip(5, ['doorbell']), fd, vs));
 assert.ok(!shown(clip(5, []), fd, vs)); // motion: the door view's, which doesn't want it
-assert.ok(!shown(clip(0, []), fd, vs)); // motion only, in a group that doesn't want it
+assert.ok(shown(clip(0, []), fd, vs)); // a view in no group: everything shows
 assert.ok(shown(clip(7, ['vehicle']), fd, vs)); // a camera no view knows yet: shown rather than lost
 assert.deepEqual(kindsOf(clip(1, [], true)), ['sched']);
 assert.deepEqual(prefs.groups[0].views, ['yard', 'gone']); // the saved settings aren't changed by reading them
 
+// One view in two groups: the feed shows what either group shows.
+gs = groupsFor({ groups: [{ name: 'Cars', views: ['street'], feed: ['vehicle'] }, { name: 'People', views: ['street', 'yard'], feed: ['person'] }] }, vs);
+fd = feedOf(gs);
+assert.ok(shown(clip(5, ['vehicle']), fd, vs) && shown(clip(5, ['person']), fd, vs));
+assert.ok(!shown(clip(1, ['vehicle']), fd, vs));
+
 // COMPAT: groups of cameras, saved before views: each takes its cameras' views, keeping its ticks
 const old = { groups: [{ name: 'Yard', cams: [1, 9], feed: ['person'], push: ['person'] }, { name: 'Street', cams: [5], feed: ['doorbell'], push: ['doorbell'] }] };
 gs = groupsFor(old, vs);
-assert.deepEqual(gs.map((g) => [g.views, g.push]), [[['yard', 'cam0'], ['person']], [['doorbell', 'street'], ['doorbell']]]);
+assert.deepEqual(gs.map((g) => [g.views, g.push]), [[['yard'], ['person']], [['doorbell', 'street'], ['doorbell']]]);
 
 console.log('feed settings: ok');

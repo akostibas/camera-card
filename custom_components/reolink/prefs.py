@@ -25,11 +25,11 @@ def clean(body) -> dict:
     groups = body["groups"]
     if not isinstance(groups, list) or not 1 <= len(groups) <= MAX_GROUPS:
         raise ValueError(f"need 1 to {MAX_GROUPS} groups")
-    out, seen = [], set()
-    for g in groups:
+    out = []
+    for g in groups:  # a view can be in several groups (#37)
         # COMPAT: remove after 2027-01-03 (cams: groups of cameras, from a card before views)
-        cams = [c for c in map(int, g.get("cams") or []) if ("cam", c) not in seen and not seen.add(("cam", c))]
-        views = [v for v in map(str, g.get("views") or []) if v not in seen and not seen.add(v)]
+        cams = list(dict.fromkeys(map(int, g.get("cams") or [])))
+        views = list(dict.fromkeys(map(str, g.get("views") or [])))
         if any(len(v) > KEY_MAX for v in views):
             raise ValueError("view name too long")
         out.append({"name": str(g["name"]).strip()[:NAME_MAX] or "Cameras", "views": views,
@@ -39,13 +39,9 @@ def clean(body) -> dict:
 
 
 def wants_push(prefs: dict, view: dict, kind: str) -> bool:
-    """Whether these settings push this kind from this view ({key, channel}). A view no group names is in the first, as on the card."""
-    groups = (prefs or {}).get("groups") or []
-    if not groups:
-        return False
-    g = next((g for g in groups if view["key"] in g.get("views", [])), None)
-    g = g or next((g for g in groups if view["channel"] in g.get("cams", [])), groups[0])  # COMPAT: as clean's cams
-    return kind in g.get("push", [])
+    """Whether any of these groups pushes this kind from this view ({key, channel})."""
+    return any(kind in g.get("push", []) and (view["key"] in g.get("views", []) or view["channel"] in g.get("cams", []))
+               for g in (prefs or {}).get("groups") or [])  # COMPAT: cams, as clean's
 
 
 def card_views(found: list[dict]) -> list[dict]:
@@ -147,7 +143,7 @@ if __name__ == "__main__":  # python3 prefs.py
     p = clean({"groups": [{"name": " Street ", "views": ["street", "street"], "feed": ["person", "bogus", "doorbell"], "push": ["doorbell", "sched"]},
                           {"name": "", "views": ["street", "yard"], "cams": [5, "5"], "feed": KINDS}]})
     assert p == {"groups": [{"name": "Street", "views": ["street"], "feed": ["person", "doorbell"], "push": ["doorbell"]},
-                            {"name": "Cameras", "views": ["yard"], "feed": list(KINDS), "push": [], "cams": [5]}]}, p  # a view lives in one group
+                            {"name": "Cameras", "views": ["street", "yard"], "feed": list(KINDS), "push": [], "cams": [5]}]}, p
     for bad in ({"groups": []}, {"groups": "x"}, {}, {"groups": [{"name": "a", "cams": ["x"], "feed": []}]},
                 {"groups": [{"name": "a", "views": ["x" * 99], "feed": []}]}):
         try:
@@ -159,9 +155,9 @@ if __name__ == "__main__":  # python3 prefs.py
     assert wants_push(p, street, "doorbell") and not wants_push(p, street, "person")
     assert not wants_push(p, yard, "person")
     p["groups"][1]["push"] = ["person"]
-    assert wants_push(p, yard, "person")
+    assert wants_push(p, yard, "person") and wants_push(p, street, "person"), "a view in two groups: either one's push counts"
     assert wants_push(p, door, "person"), "COMPAT: a group of cameras holds every view on them"
-    assert wants_push(p, {"key": "attic", "channel": 7}, "doorbell"), "unnamed view: the first group's choices"
+    assert not wants_push(p, {"key": "attic", "channel": 7}, "doorbell"), "a view in no group pushes nothing"
     assert not wants_push({}, street, "person") and not wants_push({"groups": []}, street, "person")
     assert card_views([{"key": "doorbell", "channel": 5, "title": "Front door", "kinds": ["visitor", "motion"]}]) == \
         [{"key": "doorbell", "ch": 5, "name": "Front door", "kinds": ["doorbell", "motion"]}]
