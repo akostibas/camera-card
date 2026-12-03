@@ -82,7 +82,8 @@ def chosen_keyframes(times: list[float], scores: list[float], gate: float, n: in
 
 async def box_frames(hass: HomeAssistant, ch: int, start, end, box: list[float], width: int = 1920,
                      pictures: int = 6, gate: float = GATE) -> dict:
-    """{"scores": [...], "files": [...], "times": [...]}: files empty when nothing in the box changed.
+    """{"scores", "files", "times", "best"}: files empty when nothing in the box changed; best is the file
+    where it changed most, for the phone's picture.
     start and end are the NVR's local wall clock, as datetimes without a zone."""
     host = get_host(hass, hass.config_entries.async_loaded_entries(DOMAIN)[0].entry_id)  # one NVR, as card_api
     parent = FRAME_DIR / f"ch{ch}"
@@ -94,7 +95,7 @@ async def box_frames(hass: HomeAssistant, ch: int, start, end, box: list[float],
         CUT_LOCK.release()
     scores = await hass.async_add_executor_job(_box_scores, sub, parent, box)
     if not moments(scores, gate):
-        return {"scores": scores, "files": [], "times": []}
+        return {"scores": scores, "files": [], "times": [], "best": None}
     async with asyncio.timeout(TIMEOUT):
         await CUT_LOCK.acquire()
     try:
@@ -103,7 +104,9 @@ async def box_frames(hass: HomeAssistant, ch: int, start, end, box: list[float],
         CUT_LOCK.release()
     files, times = await hass.async_add_executor_job(_keyframes, main, parent, width)
     pick_ = chosen_keyframes(times, scores, gate, pictures)
-    return {"scores": scores, "files": [files[i] for i in pick_], "times": [times[i] for i in pick_]}
+    best = chosen_keyframes(times, scores, gate, 1)
+    return {"scores": scores, "files": [files[i] for i in pick_], "times": [times[i] for i in pick_],
+            "best": files[best[0]] if best else None}
 
 
 async def _async_box_frames(call: ServiceCall) -> ServiceResponse:

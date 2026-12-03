@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from homeassistant.core import HomeAssistant, SupportsResponse  # noqa: E402
 from homeassistant.helpers import entity_registry as er  # noqa: E402
 
-from custom_components.reolink import prefs, pushes  # noqa: E402
+from custom_components.reolink import alert_frames, prefs, pushes  # noqa: E402
 
 SETTINGS = """
 dashboard: cams/0
@@ -77,6 +77,14 @@ async def main() -> None:
         asked = []
 
         spot = {"picked": False}
+        recorded = {"files": [str(Path(d, "r1.jpg"))], "best": str(Path(d, "r1.jpg")), "scores": [0.0, 0.2], "times": [1.0]}
+        looked = []
+
+        async def box_frames(hass, ch, start, end, box):  # the recording, as the NVR hands it out (#45)
+            looked.append((ch, round((end - start).total_seconds()), box))
+            return recorded
+        alert_frames.box_frames = box_frames
+        pushes.LAG = 0
 
         async def targets(hass, view, kind):  # someone ticked the bell, people, motion and street cars; not yard cars
             asked.append((view["key"], kind))
@@ -132,7 +140,7 @@ async def main() -> None:
         assert took < 1 + 0.5 + 1, f"the watch ran over: {took:.1f}s"
         camera["slow"] = 0.0
 
-        # A box someone picked (#39): asked after its own watch; a no alerts nobody, a yes alerts as itself
+        # A box someone picked (#39): asked about its recording (#45); a no alerts nobody, a yes alerts as itself
         spot["picked"] = True
         got = await fire("binary_sensor.door_vehicle", 15)
         await asyncio.sleep(1.5)  # the box's watch and question run beside the street's alert
@@ -144,6 +152,11 @@ async def main() -> None:
         assert sorted(apps) == ["Our spot", "Street"], calls
         assert [n for n, _ in calls].count("verdict") == 1 and [n for n, _ in calls].count("keep") == 1, \
             "only the camera's own view tunes and words the recording"
+        assert looked[-1] == (5, pushes.PRE + 2, [0, 0.5, 0.5, 1]), "from before the detection, never the live picture"
+        recorded = {"files": [], "best": None, "scores": [0.01], "times": []}
+        got = await fire("binary_sensor.door_vehicle", 15)
+        await asyncio.sleep(1.5)
+        assert [c["title"] for n, c in calls if n == "app"] == ["Street"], "nothing changed in the box: not even asked"
         spot["picked"] = False
 
         got = await fire("binary_sensor.yard_person", 15)

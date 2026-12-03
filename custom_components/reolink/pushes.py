@@ -23,7 +23,9 @@ WATCH = {"person": 5, "vehicle": 10, "animal": 5, "visitor": 0, "motion": 0}
 CAPTION = dict.fromkeys(KINDS, 15)  # seconds of a recording to caption it from, when `captions` doesn't say
 MAX_SECONDS = 180
 MAX_FRAMES = 8
-LATE = 4  # seconds past the watch a picture may still arrive: the camera takes ~2.4 s to hand one over  # pictures from a watch, all in one call
+LATE = 4  # seconds past the watch a picture may still arrive: the camera takes ~2.4 s to hand one over
+PRE = 6  # seconds of recording before a detection a box looks at: the NVR keeps ~8 (#45)
+LAG = 22  # seconds the NVR's recording runs behind live (~20, measured 2026-12-03)  # pictures from a watch, all in one call
 LOOKS = ("describe", "plain")
 DEFAULTS = {"priority": 0, "cooldown": 600}
 DESCRIBE_TIMEOUT = 60
@@ -230,8 +232,12 @@ def async_setup_pushes(hass, config_entry) -> None:
     from homeassistant.helpers import entity_registry as er
     from homeassistant.helpers.event import async_track_state_change_event
 
+    from datetime import timedelta
+
+    from homeassistant.util import dt as dt_util
+
     from .const import DOMAIN
-    from . import prefs  # module, not function: the test swaps in its own targets
+    from . import alert_frames, prefs  # modules, not functions: the test swaps in its own
     from .tuning import SETTINGS_FILE
 
     log = logging.getLogger(__name__)
@@ -312,13 +318,39 @@ def async_setup_pushes(hass, config_entry) -> None:
             log.info("Alert %s: %s of %s pictures came too late to use", e["key"], len(late), len(tasks))
         return [f for t in tasks if t in done and (f := t.result())]
 
+    async def _recorded(e: dict, kind: str, at) -> dict | None:
+        """A box's moments of change from the recording (#45): it holds the seconds before the detection,
+        which live pictures never do. None, logged, when nothing in the box changed or the NVR can't say."""
+        watch = max(e["watch"].get(kind, 0), 2)
+        await asyncio.sleep(max(0, (at - dt_util.utcnow()).total_seconds() + watch + LAG))
+        start = dt_util.as_local(at).replace(tzinfo=None) - timedelta(seconds=PRE)
+        end = start + timedelta(seconds=PRE + watch)
+        for attempt in range(2):
+            try:
+                got = await alert_frames.box_frames(hass, e["channel"], start, end, e["box"])
+                break
+            except Exception as err:  # noqa: BLE001 - the recording may not have caught up yet
+                if attempt:
+                    log.warning("Alert %s: no recording to look in: %s", e["key"], err)
+                    return None
+                await asyncio.sleep(5)
+        if not got["files"]:
+            log.info("Alert %s: nothing changed in its box (at most %.0f%%)", e["key"], 100 * max(got["scores"], default=0))
+            return None
+        return got
+
     async def _alert(settings: dict, e: dict, trigger: str, at, camera: str | None, targets: list[str]) -> None:
         kind = KIND_OF[trigger]
         # motion is never described, for now: the owner's call (2026-12-02), as it is mostly noise
         plain = trigger == "Motion" or e["look"] == "plain"
         boxed = "box" in e
-        frames = await _watch(e, 0 if plain and not boxed else e["watch"].get(kind, 0))
-        snapshot = frames[0] if frames else None
+        if boxed:
+            if not (got := await _recorded(e, kind, at)):
+                return
+            frames, snapshot = got["files"], got["best"]
+        else:
+            frames = await _watch(e, 0 if plain else e["watch"].get(kind, 0))
+            snapshot = frames[0] if frames else None
         files = [] if plain else frames
         describer = settings.get("describer") or hass.config.path("camera-alerts", "describe.py")
         if boxed:  # a no, or no answer, alerts nobody: the detection was real, just not here

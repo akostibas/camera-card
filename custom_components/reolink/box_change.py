@@ -12,7 +12,7 @@ FPS = 4  # box looks per second
 SIDE = 64  # the box, scaled to SIDE x SIDE grey pixels
 LEVEL = 24  # a pixel changed when it moved this many grey levels (of 255), after the box's overall shift
 BASELINE = 1.5  # seconds at the start of the cut taken as the box's empty look
-GATE = 0.03  # a look counts as changed when this share of the box changed; set from real recordings
+GATE = 0.07  # share of the box that must change: the mailbox (2026-12-03) went 13-21% for hands, 2-5% for passers-by and rain
 
 
 def looks(mp4: str, box: list[float]) -> np.ndarray:

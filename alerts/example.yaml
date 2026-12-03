@@ -71,9 +71,12 @@ state_checks:
 #                  and motion 0). Each kind on a camera is one view's; a view without `watch` takes
 #                  whatever its camera's other views don't
 #   box            [left, top, right, bottom] as fractions of the picture: only what's there (camera-card#39).
-#                  Needs `ask` and `watch`. A boxed view shares its kinds with the camera's other views;
-#                  each detection someone pushes from it is cut out and asked `ask`, one paid yes/no call
-#                  counted with the descriptions. A no alerts nobody, and boxes never teach auto-tune
+#                  Needs `ask` and `watch`. A boxed view shares its kinds with the camera's other views.
+#                  For each detection someone pushes from it, it looks in the recording, from 6s before
+#                  the detection to `watch` seconds after, about 25s behind live (camera-card#45). Only if
+#                  something in the box changed are those moments cut out and asked `ask`: one paid
+#                  yes/no call, counted with the descriptions. Keep the box tight: a sidewalk in it lets
+#                  passers-by through. A no alerts nobody, and boxes never teach auto-tune
 #   ask            the yes/no question about the box, e.g. "Is a car parking in this spot?"
 #   look           describe (default): the model words it; plain: no model, "Person detected"
 #   captions       detections it describes in the card's feed when they don't alert anyone, and how many
