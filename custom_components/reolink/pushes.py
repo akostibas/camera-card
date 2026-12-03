@@ -340,7 +340,8 @@ def async_setup_pushes(hass, config_entry) -> None:
                 break
             await asyncio.sleep(1)
         got = await hass.async_add_executor_job(alert_frames.held_box, sub, main, t0, t1, e["box"], parent)
-        log.info("Alert %s: looked in the camera's last minute, %.0fs after the detection", e["key"], time.time() - at.timestamp())
+        log.info("Alert %s: looked in the camera's last minute, %.0fs after the detection%s", e["key"],
+                 time.time() - at.timestamp(), f"; pictures in {Path(got['files'][0]).parent}" if got and got["files"] else "")
         return got
 
     async def _recorded(e: dict, kind: str, at) -> dict | None:

@@ -72,12 +72,13 @@ state_checks:
 #                  whatever its camera's other views don't
 #   box            [left, top, right, bottom] as fractions of the picture: only what's there (camera-card#39).
 #                  Needs `ask` and `watch`. A boxed view shares its kinds with the camera's other views.
-#                  For each detection someone pushes from it, it looks in the recording, from 6s before
-#                  the detection to `watch` seconds after, about 25s behind live (camera-card#45). Only if
-#                  something in the box changed are those moments cut out and asked `ask`: one paid
-#                  yes/no call, counted with the descriptions. Keep the box tight: a sidewalk in it lets
-#                  passers-by through. A no alerts nobody, and boxes never teach auto-tune
-#   ask            the yes/no question about the box, e.g. "Is a car parking in this spot?"
+#                  For each detection someone pushes from it, it watches the box in the camera's last
+#                  minute, held in memory, from 6s before the detection up to `watch` seconds after
+#                  (camera-card#45). Only if something in the box changed are those moments cut out and
+#                  asked `ask`, once the box is still again: one paid yes/no call, counted with the
+#                  descriptions. Keep the box tight: a sidewalk in it lets passers-by through. A no
+#                  alerts nobody, and boxes never teach auto-tune. Tuning: docs/box-tuning.md
+#   ask            the yes/no question about what a still of the box shows, e.g. "Is a car in this spot?"
 #   look           describe (default): the model words it; plain: no model, "Person detected"
 #   captions       detections it describes in the card's feed when they don't alert anyone, and how many
 #                  seconds of their recording to describe, e.g. {person: 130}. Each one costs a model call
