@@ -137,6 +137,38 @@ def _write_still(path: Path, jpg: bytes) -> None:
     _prune_stills()
 
 
+class LatestView(HomeAssistantView):
+    """GET /api/reolink/latest/{ch}: the camera's newest frame, from the last minute held in memory (#43).
+
+    At once, where a snapshot from the camera takes 2-4s. The full stream where it's held, else the small
+    one; 404 when neither is, so the card falls back to the camera's own picture.
+    """
+
+    requires_auth = True
+    url = "/api/reolink/latest/{ch}"
+    name = "api:reolink_latest"
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        self.hass = hass
+        self._recent: dict[int, tuple[float, bytes]] = {}  # (made, JPEG): a grid of phones asks often
+
+    async def get(self, request: web.Request, ch: str) -> web.Response:
+        from .alert_frames import FEEDS  # numpy and av: only once someone asks
+
+        try:
+            channel = int(ch)
+        except ValueError:
+            return web.Response(status=HTTPStatus.BAD_REQUEST, text="channel is a number")
+        made, jpg = self._recent.get(channel, (0.0, b""))
+        if time.time() - made > 1:
+            feed = next((f for f in (FEEDS.get((channel, "main")), FEEDS.get((channel, "sub"))) if f and f.last), None)
+            got = await self.hass.async_add_executor_job(feed.latest) if feed else None
+            if not got or time.time() - got[0] > 10:  # a feed that stalled: its picture would lie
+                return web.Response(status=HTTPStatus.NOT_FOUND, text="no recent picture held")
+            made, jpg = self._recent[channel] = (time.time(), got[1])
+        return web.Response(body=jpg, content_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
 class StillView(HomeAssistantView):
     """GET /api/reolink/still/{ch}/{epoch seconds}: a JPEG of that moment, cached on the HDD.
 

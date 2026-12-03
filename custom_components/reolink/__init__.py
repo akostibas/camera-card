@@ -57,7 +57,7 @@ from .pushes import async_setup_pushes
 from .states import async_setup_states
 from .services import async_setup_services
 from .util import ReolinkConfigEntry, ReolinkData, get_device_uid_and_ch, get_store
-from .card_api import RecordingsView, StillView
+from .card_api import LatestView, RecordingsView, StillView
 from .hls import HlsView, PlayView
 from .views import PlaybackProxyView
 
@@ -277,6 +277,7 @@ async def async_setup_entry(
     hass.http.register_view(PlaybackProxyView(hass))
     hass.http.register_view(RecordingsView(hass))  # camera-card: our camera card
     hass.http.register_view(StillView(hass))
+    hass.http.register_view(LatestView(hass))
     hass.http.register_view(PlayView(hass))
     hass.http.register_view(HlsView(hass))
 
