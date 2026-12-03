@@ -46,7 +46,8 @@ def wants_push(prefs: dict, view: dict, kind: str) -> bool:
 
 def card_views(found: list[dict]) -> list[dict]:
     """The views (pushes.views) for the card, in its kinds: each can push what it covers."""
-    return [{"key": e["key"], "ch": e["channel"], "name": e["title"], "kinds": [VIEW_KIND[k] for k in e["kinds"]]} for e in found]
+    return [{"key": e["key"], "ch": e["channel"], "name": e["title"], "kinds": [VIEW_KIND[k] for k in e["kinds"]]}
+            | ({"box": True} if "box" in e else {}) for e in found]
 
 
 def _store(hass):

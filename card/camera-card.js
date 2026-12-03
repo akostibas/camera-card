@@ -292,7 +292,8 @@ function viewsFor(server, chs, nameOf) {
   });
 }
 // The view a clip of this kind belongs to; a camera's first view takes what none lists (scheduled, too).
-const viewOf = (vs, ch, k) => vs.find((v) => v.ch === ch && v.kinds.includes(k)) || vs.find((v) => v.ch === ch);
+// A clip is its camera's own view's: a boxed view (#39) only pushes, when its question says yes
+const viewOf = (vs, ch, k) => vs.find((v) => v.ch === ch && !v.box && v.kinds.includes(k)) || vs.find((v) => v.ch === ch && !v.box);
 // Saved groups, minus views that are gone. A view can be in several groups (#37); nothing saved yet is one
 // group with every view, and a view in no group shows everything and pushes nothing.
 function groupsFor(prefs, vs) {

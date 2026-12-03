@@ -24,6 +24,10 @@ views:
   door: {{camera: Doorbell, watch: [visitor], priority: 1, cooldown: 0}}
   street: {{camera: doorbell, watch: {{vehicle: 1}}, cooldown: 0}}
   yard: {{camera: Yard, watch: {{person: 1, vehicle: 1, motion: 0}}, cooldown: 1}}
+  spot: {{camera: Doorbell, name: Our spot, box: [0, 0.5, 0.5, 1], ask: "Parking here?", watch: {{vehicle: 1}}, cooldown: 0}}
+"""
+BOX = """import json, pathlib, sys
+print(json.dumps({"yes": pathlib.Path(sys.argv[0]).with_name("answer").read_text() == "yes", "p": 0.9}))
 """
 DESCRIBER = """import json, sys
 print(json.dumps({"text": "A man is " + sys.argv[4] + " here.", "seen": {"person": "yes"}}))
@@ -33,6 +37,8 @@ print(json.dumps({"text": "A man is " + sys.argv[4] + " here.", "seen": {"person
 async def main() -> None:
     with tempfile.TemporaryDirectory() as d:
         Path(d, "describe.py").write_text(DESCRIBER)
+        Path(d, "box.py").write_text(BOX)
+        Path(d, "answer").write_text("no")
         Path(d, "camera_alerts.yaml").write_text(SETTINGS.format(describer=Path(d, "describe.py")))
         hass = HomeAssistant(d)
         snaps: list = []
@@ -70,8 +76,12 @@ async def main() -> None:
         hass.services.async_register("notify", "mobile_app_pocket", service("app"))
         asked = []
 
+        spot = {"picked": False}
+
         async def targets(hass, view, kind):  # someone ticked the bell, people, motion and street cars; not yard cars
             asked.append((view["key"], kind))
+            if view["key"] == "spot":
+                return ["mobile_app_pocket"] if spot["picked"] else []
             return [] if (view["key"], kind) == ("yard", "vehicle") else ["mobile_app_pocket"]
         prefs.async_push_targets = targets
         pushes.async_setup_pushes(hass, entry)
@@ -94,7 +104,7 @@ async def main() -> None:
             return list(calls)
 
         got = await fire("binary_sensor.door_visitor", 15)
-        assert [n for n, _ in got] == ["verdict", "app", "keep"] and snaps == [(5, "main")], "watch 0: one picture, at once"
+        assert [n for n, _ in got] == ["verdict", "app", "keep"] and snaps == [(5, "main")], ("watch 0: one picture, at once", got, snaps)
         app = got[1][1]
         assert asked[-1] == ("door", "doorbell") and app["title"] == "Door" and app["message"] == "A man is Visitor here.", app
         assert app["data"]["image"].startswith("/local/alert-pictures/door-") and "url" not in app["data"], app  # no live page here
@@ -107,7 +117,7 @@ async def main() -> None:
         assert asked[-1] == ("yard", "vehicle")
 
         got = await fire("binary_sensor.door_vehicle", 15)
-        assert asked[-1] == ("street", "vehicle"), "the doorbell's cars are the street view's"
+        assert ("street", "vehicle") in asked[-2:] and ("door", "vehicle") not in asked, "the doorbell's cars are the street view's"
         assert snaps == [(5, "main")] * pushes.MAX_FRAMES, "a second of live picture, never the NVR's recordings"
         assert [n for n, _ in got] == ["verdict", "app", "keep"], "pictures over time: the car can be judged"
         assert got[1][1]["title"] == "Street" and got[1][1]["message"] == "A man is Vehicle here.", got
@@ -121,6 +131,20 @@ async def main() -> None:
         assert 1 <= len(snaps) < pushes.MAX_FRAMES and [n for n, _ in got] == ["verdict", "app", "keep"], (snaps, got)
         assert took < 1 + 0.5 + 1, f"the watch ran over: {took:.1f}s"
         camera["slow"] = 0.0
+
+        # A box someone picked (#39): asked after its own watch; a no alerts nobody, a yes alerts as itself
+        spot["picked"] = True
+        got = await fire("binary_sensor.door_vehicle", 15)
+        await asyncio.sleep(1.5)  # the box's watch and question run beside the street's alert
+        assert [n for n, _ in calls] == ["verdict", "app", "keep"], calls
+        Path(d, "answer").write_text("yes")
+        got = await fire("binary_sensor.door_vehicle", 15)
+        await asyncio.sleep(1.5)
+        apps = [c["title"] for n, c in calls if n == "app"]
+        assert sorted(apps) == ["Our spot", "Street"], calls
+        assert [n for n, _ in calls].count("verdict") == 1 and [n for n, _ in calls].count("keep") == 1, \
+            "only the camera's own view tunes and words the recording"
+        spot["picked"] = False
 
         got = await fire("binary_sensor.yard_person", 15)
         assert [n for n, _ in got] == ["verdict", "app", "keep"], got
