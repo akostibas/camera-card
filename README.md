@@ -12,6 +12,8 @@ Home Assistant needs `GEMINI_API_KEY` in its environment and
 `alerts/describe.py` and `alerts/message.py` at the settings' `describer` path. A save there is
 checked first and takes effect in seconds; after editing the file by hand, reload the Reolink integration. Each alert with pictures is one paid model call, up to the settings'
 `daily_limit`. `uv run alerts/test_message.py` checks the wording rules and costs nothing.
+To choose what alerts on, tune it against your own week of alerts, and see what works well and what
+doesn't, start at [docs/tuning.md](docs/tuning.md).
 
 To try the wording by hand: `python3 alerts/describe.py SETTINGS.yaml VIEW TRIGGER PICTURE...`.
 
@@ -21,7 +23,7 @@ integration below does this on its own for the detections a view lists under `ca
 
 A view with a `box` alerts only when something happens in that part of the picture ("someone opened
 the mailbox"), checked by one paid yes/no call. To set one up and tune it on your own visits, see
-[docs/box-tuning.md](docs/box-tuning.md).
+[docs/tuning.md](docs/tuning.md).
 
 A view can also keep standing yes/no facts about what it shows ("is our car
 parked out front?", "is the garage door open?"): its `state:` block lists questions about one
@@ -32,7 +34,7 @@ the detections its `look_after` names (a car moving, someone at a door). Each lo
 call, capped by `state_checks.daily_limit` apart from the alerts. `alerts/state.py` must sit next to
 `describe.py`. `uv run alerts/test_state.py` checks the math and costs nothing;
 `python3 alerts/state.py SETTINGS.yaml CAMERA PICTURE` tries it by hand (paid). To choose
-questions and spots that work on your cameras, see [docs/state-tuning.md](docs/state-tuning.md).
+questions and spots that work on your cameras, see [docs/tuning.md](docs/tuning.md).
 
 Both need `custom_components/reolink`: Home Assistant's own Reolink integration with our changes
 on top, which plays NVR clips, keeps the recording lists fast, and serves what the card and alerts
