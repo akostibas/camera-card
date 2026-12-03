@@ -4,14 +4,13 @@ A Home Assistant dashboard card for our Reolink cameras: recent recordings as a 
 one-tap playback, live view, and a camera grid. Start with the [product intent](docs/intent.md).
 
 `alerts/` writes the sentence a phone alert says ("A man is leaving through the gate.") from
-what a vision model sees in a camera's pictures. An admin sets up views in
-`/config/camera_alerts.yaml` (shape in `alerts/example.yaml`): each looks through one camera, says what
+what a vision model sees in a camera's pictures. An admin sets up views in the
+card's Settings, Views setup tab, which edits `/config/camera_alerts.yaml` (shape in `alerts/example.yaml`): each looks through one camera, says what
 it alerts on and how long to watch the live picture first, and how to describe it. Each person picks
 views and what reaches their phone in the card's Settings; alerts arrive in the Home Assistant app.
 Home Assistant needs `GEMINI_API_KEY` in its environment and
-`alerts/describe.py` and `alerts/message.py` at the settings' `describer` path. Restart Home
-Assistant after changing when or how a camera alerts; what is asked and how it is worded applies to
-the next alert. Each alert with pictures is one paid model call, up to the settings'
+`alerts/describe.py` and `alerts/message.py` at the settings' `describer` path. A save there is
+checked first and takes effect in seconds; after editing the file by hand, reload the Reolink integration. Each alert with pictures is one paid model call, up to the settings'
 `daily_limit`. `uv run alerts/test_message.py` checks the wording rules and costs nothing.
 
 To try the wording by hand: `python3 alerts/describe.py SETTINGS.yaml VIEW TRIGGER PICTURE...`.
