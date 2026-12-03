@@ -23,7 +23,11 @@ WATCH = {"person": 5, "vehicle": 10, "animal": 5, "visitor": 0, "motion": 0}
 CAPTION = dict.fromkeys(KINDS, 15)  # seconds of a recording to caption it from, when `captions` doesn't say
 MAX_SECONDS = 180
 MAX_FRAMES = 8
-LATE = 4  # seconds past the watch a picture may still arrive: the camera takes ~2.4 s to hand one over  # pictures from a watch, all in one call
+LATE = 4  # seconds past the watch a picture may still arrive: the camera takes ~2.4 s to hand one over
+PRE = 6  # seconds of recording before a detection a box looks at: the NVR keeps ~8 (#45)
+LAG = 22  # seconds the NVR's recording runs behind live (~20, measured 2026-12-03)
+TRIES = 7  # 10s apart: a recording that just began wasn't listed until ~75s after the detection (2026-12-03)
+SETTLE = 3  # seconds a box stays still after it changed before it's asked about: the hand is gone  # pictures from a watch, all in one call
 LOOKS = ("describe", "plain")
 DEFAULTS = {"priority": 0, "cooldown": 600}
 DESCRIBE_TIMEOUT = 60
@@ -223,6 +227,7 @@ def async_setup_pushes(hass, config_entry) -> None:
     import json
     import logging
     import sys
+    import time
 
     import yaml
 
@@ -230,8 +235,12 @@ def async_setup_pushes(hass, config_entry) -> None:
     from homeassistant.helpers import entity_registry as er
     from homeassistant.helpers.event import async_track_state_change_event
 
+    from datetime import timedelta
+
+    from homeassistant.util import dt as dt_util
+
     from .const import DOMAIN
-    from . import prefs  # module, not function: the test swaps in its own targets
+    from . import alert_frames, prefs  # modules, not functions: the test swaps in its own
     from .tuning import SETTINGS_FILE
 
     log = logging.getLogger(__name__)
@@ -312,13 +321,69 @@ def async_setup_pushes(hass, config_entry) -> None:
             log.info("Alert %s: %s of %s pictures came too late to use", e["key"], len(late), len(tasks))
         return [f for t in tasks if t in done and (f := t.result())]
 
+    async def _held(e: dict, kind: str, at) -> dict | None:
+        """A box's moments of change from the camera's last minute in memory, asked once the box has
+        settled or the watch is over. None when the feed doesn't hold the moment: then the recording."""
+        sub, main = alert_frames.FEEDS.get((e["channel"], "sub")), alert_frames.FEEDS.get((e["channel"], "main"))
+        t0 = at.timestamp() - PRE
+        if not sub or not sub.covers(t0):
+            return None
+        end = at.timestamp() + max(e["watch"].get(kind, 0), 2)
+        parent = alert_frames.FRAME_DIR / f"ch{e['channel']}"
+        while True:
+            t1 = min(time.time() - 1, end)  # a second for the last packets to arrive
+            got = await hass.async_add_executor_job(alert_frames.held_box, sub, main, t0, t1, e["box"], parent, 1920, 0)
+            if got is None:
+                return None
+            hits = [i for i, sc in enumerate(got["scores"]) if sc >= alert_frames.GATE]
+            if t1 >= end or (hits and t1 - (t0 + hits[-1] / alert_frames.FPS) >= SETTLE):
+                break
+            await asyncio.sleep(1)
+        got = await hass.async_add_executor_job(alert_frames.held_box, sub, main, t0, t1, e["box"], parent)
+        log.info("Alert %s: looked in the camera's last minute, %.0fs after the detection%s", e["key"],
+                 time.time() - at.timestamp(), f"; pictures in {Path(got['files'][0]).parent}" if got and got["files"] else "")
+        return got
+
+    async def _recorded(e: dict, kind: str, at) -> dict | None:
+        """A box's moments of change, from memory or else the recording (#45): both hold the seconds before
+        the detection, which live pictures never do. None, logged, when nothing in it changed or none answer."""
+        if (got := await _held(e, kind, at)) is None:
+            got = await _from_nvr(e, kind, at)
+        if got is None:
+            return None
+        if not got["files"]:
+            log.info("Alert %s: nothing changed in its box (at most %.0f%%)", e["key"], 100 * max(got["scores"], default=0))
+            return None
+        return got
+
+    async def _from_nvr(e: dict, kind: str, at) -> dict | None:
+        watch = max(e["watch"].get(kind, 0), 2)
+        await asyncio.sleep(max(0, (at - dt_util.utcnow()).total_seconds() + watch + LAG))
+        start = dt_util.as_local(at).replace(tzinfo=None) - timedelta(seconds=PRE)
+        end = start + timedelta(seconds=PRE + watch)
+        for attempt in range(TRIES):
+            try:
+                got = await alert_frames.box_frames(hass, e["channel"], start, end, e["box"])
+                break
+            except Exception as err:  # noqa: BLE001 - the recording may not have caught up yet
+                if attempt == TRIES - 1:
+                    log.warning("Alert %s: no recording to look in: %s", e["key"], err)
+                    return None
+                await asyncio.sleep(10)
+        return got
+
     async def _alert(settings: dict, e: dict, trigger: str, at, camera: str | None, targets: list[str]) -> None:
         kind = KIND_OF[trigger]
         # motion is never described, for now: the owner's call (2026-12-02), as it is mostly noise
         plain = trigger == "Motion" or e["look"] == "plain"
         boxed = "box" in e
-        frames = await _watch(e, 0 if plain and not boxed else e["watch"].get(kind, 0))
-        snapshot = frames[0] if frames else None
+        if boxed:
+            if not (got := await _recorded(e, kind, at)):
+                return
+            frames, snapshot = got["files"], got["best"]
+        else:
+            frames = await _watch(e, 0 if plain else e["watch"].get(kind, 0))
+            snapshot = frames[0] if frames else None
         files = [] if plain else frames
         describer = settings.get("describer") or hass.config.path("camera-alerts", "describe.py")
         if boxed:  # a no, or no answer, alerts nobody: the detection was real, just not here
@@ -381,6 +446,9 @@ def async_setup_pushes(hass, config_entry) -> None:
             log.error("%s: %s", SETTINGS_FILE, err)
         if not found:
             return
+        # every camera's small stream: boxes now, and pictures without waiting on a camera later
+        feeds = await alert_frames.start_feeds(hass, host, {e["channel"] for e in found if "box" in e})
+        config_entry.async_on_unload(lambda: alert_frames.stop_feeds(feeds))
         reg = er.async_get(hass)
 
         def _entity(domain: str, ch: int, key: str) -> str | None:

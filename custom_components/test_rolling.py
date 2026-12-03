@@ -1,0 +1,49 @@
+"""A camera's last minute in memory finds the moment a box changed, and its picture (camera-card#45).
+
+uv run --no-project --python 3.14 --with homeassistant==2026.11.3 --with reolink-aio==0.23.0 --with numpy \
+    --with av --with PyTurboJPEG --with ha-ffmpeg python custom_components/test_rolling.py   (needs ffmpeg)
+"""
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import av
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+from custom_components.reolink import alert_frames, rolling  # noqa: E402
+
+
+def fed(mp4: str, wall0: float) -> rolling.Feed:
+    """A feed holding mp4 as if it had arrived live from wall0 on."""
+    f = rolling.Feed("test", lambda: mp4)
+    with av.open(mp4) as c:
+        st = c.streams.video[0]
+        f.codec = (st.codec_context.name, bytes(st.codec_context.extradata or b""), st.time_base)
+        for p in c.demux(st):
+            if p.size:
+                f._hold(wall0 + float(p.pts * st.time_base), bytes(p), p.pts, p.is_keyframe)
+    return f
+
+
+with tempfile.TemporaryDirectory() as d:
+    sub, main = str(Path(d, "sub.mp4")), str(Path(d, "main.mp4"))
+    # 12s of grey yard, a dark "arm" in the lower-left from 7s to 8s, keyframes 4s apart as the NVR sends
+    for out, size, rate in ((sub, "320x240", 10), (main, "1280x960", 20)):
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=c=0x707070:s={size}:r={rate}:d=12",
+                        "-vf", "drawbox=x=iw/8:y=ih*5/8:w=iw/8:h=ih/6:c=0x202020:t=fill:enable='between(t,7,8)'",
+                        "-c:v", "libx264", "-g", str(4 * rate), "-pix_fmt", "yuv420p", out], check=True)
+    now = 1_000_000.0  # wall seconds the clips "arrived" from; the detection is 6s in
+    s, m = fed(sub, now), fed(main, now)
+    box = [0.1, 0.55, 0.4, 0.95]
+    assert s.covers(now + 0.5) and not s.covers(now - 1)
+    only = alert_frames.held_box(s, m, now + 0.5, now + 11.5, box, Path(d, "pics"), pictures=0)
+    assert only["files"] == [] and max(only["scores"]) > 0.1, "scores alone: nothing decoded in full"
+    got = alert_frames.held_box(s, m, now + 0.5, now + 11.5, box, Path(d, "pics"), width=640)
+    assert got["files"] and all(6.25 <= t <= 7.75 for t in got["times"]), got
+    big = av.open(got["best"]).streams.video[0].codec_context
+    assert big.width == 640, "the full stream's picture, at the width asked"
+    calm = alert_frames.held_box(s, m, now + 0.5, now + 11.5, [0.6, 0.1, 0.95, 0.5], Path(d, "pics"))
+    assert calm["files"] == [], "elsewhere: nothing to ask about"
+    assert alert_frames.held_box(rolling.Feed("empty", lambda: ""), None, now, now + 5, box, Path(d, "pics")) is None
+    print("rolling: ok")

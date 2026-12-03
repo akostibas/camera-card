@@ -1,0 +1,116 @@
+"""The last minute of a camera, held in memory as it arrives (camera-card#45).
+
+A boxed view looks here first: the seconds around a detection are ready at once, where the NVR lists a
+fresh recording only ~75s later. Packets are kept compressed (~0.3 Mbit/s small, ~3 full); they are
+decoded only when someone asks. Each feed reconnects by itself; a feed down a minute is logged.
+"""
+import logging
+import threading
+import time
+from collections import deque
+
+import av
+import numpy as np
+
+log = logging.getLogger(__name__)
+KEEP = 60  # seconds held: keyframes came up to 7s apart (2026-12-03), and a box looks back 6s
+QUIET = 60  # seconds without a packet before a feed is logged as down
+
+
+class Feed:
+    """One stream of one camera, kept in a thread of its own. `url` is a callable: the address can change."""
+
+    def __init__(self, name: str, url):
+        self.name, self._url = name, url
+        self._packets: deque = deque()  # (wall seconds, bytes, pts, keyframe)
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self.codec = None  # (name, extradata, time_base) of the stream now held
+        self.last = 0.0
+        self._thread = threading.Thread(target=self._run, name=f"rolling {name}", daemon=True)
+
+    def start(self) -> "Feed":
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _run(self) -> None:
+        down_since, told = time.time(), False
+        while not self._stop.is_set():
+            try:
+                with av.open(self._url(), options={"rtsp_transport": "tcp", "timeout": "5000000"}, timeout=10) as c:
+                    st = c.streams.video[0]
+                    codec = (st.codec_context.name, bytes(st.codec_context.extradata or b""), st.time_base)
+                    with self._lock:
+                        if codec != self.codec:
+                            self._packets.clear()
+                        self.codec = codec
+                    for p in c.demux(st):
+                        if self._stop.is_set():
+                            return
+                        if not p.size or p.pts is None:
+                            continue
+                        now = time.time()
+                        self._hold(now, bytes(p), p.pts, p.is_keyframe)
+                        if told:
+                            log.info("Camera feed %s is back", self.name)
+                        down_since, told = None, False
+            except Exception as err:  # noqa: BLE001 - any failure is a reconnect
+                if down_since is None:
+                    down_since = time.time()
+                if not told and time.time() - down_since > QUIET:
+                    log.warning("Camera feed %s down for a minute: %s", self.name, str(err).split("rtsp://")[0])
+                    told = True
+            if down_since is None:
+                down_since = time.time()
+            self._stop.wait(5)
+
+    def _hold(self, now: float, data: bytes, pts: int, key: bool) -> None:
+        with self._lock:
+            self._packets.append((now, data, pts, key))
+            self.last = now
+            while self._packets and self._packets[0][0] < now - KEEP:
+                self._packets.popleft()
+
+    def covers(self, t0: float) -> bool:
+        """Holds a keyframe at or before t0, so t0 onward can be decoded."""
+        with self._lock:
+            return any(k and w <= t0 for w, _, _, k in self._packets)
+
+    def frames(self, t0: float, t1: float):
+        """(wall seconds, av.VideoFrame) for t0..t1, decoded from the keyframe before t0. Blocking."""
+        with self._lock:
+            packets, codec = list(self._packets), self.codec
+        if not codec:
+            return
+        starts = [i for i, (w, _, _, k) in enumerate(packets) if k and w <= t0]
+        if not starts:
+            return
+        name, extra, tb = codec
+        dec = av.CodecContext.create(name, "r")
+        if extra:
+            dec.extradata = extra
+        k_wall, _, k_pts, _ = packets[starts[-1]]
+        for w, data, pts, _ in packets[starts[-1]:]:
+            if w > t1 + 2:  # decoders hold a frame or two back
+                break
+            pk = av.Packet(data)
+            pk.pts, pk.time_base = pts, tb
+            for f in dec.decode(pk):
+                # by the stream's own clock from the keyframe: packets arrive in bursts
+                at = k_wall + float((f.pts - k_pts) * tb) if f.pts is not None else w
+                if t0 <= at <= t1:
+                    yield at, f
+
+
+def grey_box(frame, box: list[float], side: int) -> np.ndarray:
+    """The box of a decoded frame as side x side grey levels, as box_change.looks gives them."""
+    g = frame.to_ndarray(format="gray")
+    h, w = g.shape
+    x0, y0, x1, y1 = box
+    crop = g[int(h * y0):max(int(h * y1), int(h * y0) + 1), int(w * x0):max(int(w * x1), int(w * x0) + 1)]
+    ys = (np.arange(side) + 0.5) * crop.shape[0] / side
+    xs = (np.arange(side) + 0.5) * crop.shape[1] / side
+    return crop[ys.astype(int)][:, xs.astype(int)]

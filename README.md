@@ -19,6 +19,10 @@ An event nobody is alerted about can still be described so the card can show it.
 integration below does this on its own for the detections a view lists under `captions` (see
 `alerts/example.yaml`). Nothing needs adding to Home Assistant per camera.
 
+A view with a `box` alerts only when something happens in that part of the picture ("someone opened
+the mailbox"), checked by one paid yes/no call. To set one up and tune it on your own visits, see
+[docs/box-tuning.md](docs/box-tuning.md).
+
 A view can also keep standing yes/no facts about what it shows ("is our car
 parked out front?", "is the garage door open?"): its `state:` block lists questions about one
 picture (or about named spots cut out of it) and how each fact follows from the answers (shape in
