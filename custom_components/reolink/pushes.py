@@ -200,8 +200,9 @@ def async_setup_pushes(hass, config_entry) -> None:
         # With no files (motion, or the NVR busy) this still runs, and words it plainly without asking the model.
         out = await _describe(describer, e, trigger, files)
         text = said(out, e["title"])
-        # Unseen motion has nothing to judge: a verdict on it would count as a false alarm.
-        tune = None if plain else await _service(DOMAIN, "tuning_verdict", verdict_data(e["channel"], trigger, out), response=True)
+        # Unseen motion has nothing to judge, and one still can't show a car moving (the street's questions
+        # ask that): a verdict on either would count a real one as a false alarm (seen 2026-12-03).
+        tune = None if plain or (trigger == "Vehicle" and len(files) < 2) else await _service(DOMAIN, "tuning_verdict", verdict_data(e["channel"], trigger, out), response=True)
         push = tune.get("push", True) if tune else True
         if push:
             log.info("Alert %s (%s): %s", e["key"], trigger, text)

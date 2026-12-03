@@ -99,7 +99,8 @@ async def main() -> None:
 
         got = await fire("binary_sensor.door_vehicle", 15)
         assert asked[-1] == ("street", "vehicle"), "the doorbell's cars are the street view's"
-        assert got[1][1]["title"] == "Street" and got[1][1]["message"] == "A man is Vehicle here.", got
+        assert [n for n, _ in got] == ["app", "keep"], "a car on one still: no verdict, it can't tell moving from parked"
+        assert got[0][1]["title"] == "Street" and got[0][1]["message"] == "A man is Vehicle here.", got
 
         got = await fire("binary_sensor.yard_person", 15)
         assert [n for n, _ in got] == ["frames", "verdict", "app", "keep"], got
