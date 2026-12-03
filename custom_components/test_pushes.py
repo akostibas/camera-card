@@ -41,7 +41,8 @@ async def main() -> None:
             snaps.append((ch, stream))
             return b"jpeg"
         api = SimpleNamespace(channels=[1, 5], is_nvr=True, supported=lambda ch, f: True, camera_uid=lambda ch: f"UID{ch}",
-                              camera_name=lambda ch: {1: "Yard", 5: "Doorbell"}[ch], get_snapshot=snapshot)
+                              camera_name=lambda ch: {1: "Yard", 5: "Doorbell"}[ch], get_snapshot=snapshot,
+                              ai_supported=lambda ch, t: True, is_doorbell=lambda ch: ch == 5)
         entry = SimpleNamespace(runtime_data=SimpleNamespace(host=SimpleNamespace(unique_id="NVR", api=api)),
                                 async_create_background_task=lambda hass, coro, name: hass.async_create_background_task(coro, name),
                                 async_on_unload=lambda f: None)

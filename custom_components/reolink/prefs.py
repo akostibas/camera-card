@@ -97,7 +97,7 @@ def async_setup_prefs(hass) -> None:
     from homeassistant.components.http import HomeAssistantView
 
     from .const import DOMAIN
-    from .pushes import camera_names, views
+    from .pushes import camera_names, detects, views
     from .util import get_host
     from .tuning import SETTINGS_FILE
 
@@ -121,8 +121,8 @@ def async_setup_prefs(hass) -> None:
         async def get(self, request: web.Request) -> web.Response:
             users = await store.async_load() or {}
             loaded = hass.config_entries.async_loaded_entries(DOMAIN)
-            names = camera_names(get_host(hass, loaded[0].entry_id).api) if loaded else {}  # one NVR, as card_api
-            found, _ = views(await hass.async_add_executor_job(_alerts), names)
+            api = get_host(hass, loaded[0].entry_id).api if loaded else None  # one NVR, as card_api
+            found, _ = views(await hass.async_add_executor_job(_alerts), camera_names(api) if api else {}, detects(api) if api else None)
             return self.json(users.get(request["hass_user"].id, {}) | {"views": card_views(found)})
 
         async def post(self, request: web.Request) -> web.Response:

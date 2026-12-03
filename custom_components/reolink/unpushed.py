@@ -44,7 +44,7 @@ def async_setup_unpushed(hass) -> None:
 
     from . import prefs
     from .const import DOMAIN
-    from .pushes import camera_names, route, views
+    from .pushes import camera_names, detects, route, views
     from .util import get_host
 
     log = logging.getLogger(__name__)
@@ -103,8 +103,8 @@ def async_setup_unpushed(hass) -> None:
 
     async def _handle(entity_id: str, ch: int, trigger: str, at) -> None:
         settings = await hass.async_add_executor_job(_read)
-        names = camera_names(get_host(hass, hass.config_entries.async_loaded_entries(DOMAIN)[0].entry_id).api)
-        view = route(views(settings, names)[0], ch, trigger.lower())
+        api = get_host(hass, hass.config_entries.async_loaded_entries(DOMAIN)[0].entry_id).api
+        view = route(views(settings, camera_names(api), detects(api))[0], ch, trigger.lower())
         try:  # the same question pushes.py asks, so exactly one of them describes it
             alerted = bool(view and await prefs.async_push_targets(hass, view, prefs.CARD_KIND[trigger]))
         except Exception as err:  # noqa: BLE001 - then pushes.py doesn't alert either
