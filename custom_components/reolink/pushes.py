@@ -22,7 +22,8 @@ KINDS = {  # push kind -> (the binary sensor's key in this integration, the trig
 WATCH = {"person": 5, "vehicle": 10, "animal": 5, "visitor": 0, "motion": 0}
 CAPTION = dict.fromkeys(KINDS, 15)  # seconds of a recording to caption it from, when `captions` doesn't say
 MAX_SECONDS = 180
-MAX_FRAMES = 8  # pictures from a watch, all in one call
+MAX_FRAMES = 8
+LATE = 4  # seconds past the watch a picture may still arrive: the camera takes ~2.4 s to hand one over  # pictures from a watch, all in one call
 LOOKS = ("describe", "plain")
 DEFAULTS = {"priority": 0, "cooldown": 600}
 DESCRIBE_TIMEOUT = 60
@@ -266,20 +267,32 @@ def async_setup_pushes(hass, config_entry) -> None:
         return got if response else True
 
     async def _watch(e: dict, seconds: int) -> list[str]:
-        """Pictures from the live stream over `seconds`: they never wait on the NVR having recorded (#38)."""
+        """Pictures from the live stream over `seconds`: they never wait on the NVR having recorded (#38).
+        Each is asked for on time without waiting for the last, and the watch ends on time: one taken in
+        turn ran a 5 s watch to 17 s (seen 2026-12-03)."""
         folder = Path(hass.config.path(FRAMES, e["key"]))
-        start, files = asyncio.get_running_loop().time(), []
-        for i, t in enumerate(frame_times(seconds)):
-            await asyncio.sleep(max(0, start + t - asyncio.get_running_loop().time()))
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+
+        async def picture(i: int, t: float) -> str | None:
+            await asyncio.sleep(max(0, start + t - loop.time()))
             try:
                 image = await hosts["host"].api.get_snapshot(e["channel"], "main")
             except Exception as err:  # noqa: BLE001 - fewer pictures beat none
                 log.warning("Alert %s: no picture %s from the camera: %s", e["key"], i, err)
-                continue
-            if image:
-                files.append(str(folder / f"{i}.jpg"))
-                await hass.async_add_executor_job(_write, files[-1], image)
-        return files
+                return None
+            if not image:
+                return None
+            await hass.async_add_executor_job(_write, str(folder / f"{i}.jpg"), image)
+            return str(folder / f"{i}.jpg")
+
+        tasks = [asyncio.create_task(picture(i, t)) for i, t in enumerate(frame_times(seconds))]
+        done, late = await asyncio.wait(tasks, timeout=seconds + LATE)
+        for t in late:
+            t.cancel()
+        if late:
+            log.info("Alert %s: %s of %s pictures came too late to use", e["key"], len(late), len(tasks))
+        return [f for t in tasks if t in done and (f := t.result())]
 
     async def _alert(settings: dict, e: dict, trigger: str, at, camera: str | None, targets: list[str]) -> None:
         kind = KIND_OF[trigger]
