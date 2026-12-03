@@ -36,9 +36,12 @@ async def main() -> None:
         Path(d, "camera_alerts.yaml").write_text(SETTINGS.format(describer=Path(d, "describe.py")))
         hass = HomeAssistant(d)
         snaps: list = []
+        camera = {"slow": 0.0, "lock": asyncio.Lock()}
 
-        async def snapshot(ch, stream):  # the live picture, as the NVR hands it out
-            snaps.append((ch, stream))
+        async def snapshot(ch, stream):  # the live picture, as the NVR hands it out: one at a time
+            async with camera["lock"]:
+                await asyncio.sleep(camera["slow"])
+                snaps.append((ch, stream))
             return b"jpeg"
         api = SimpleNamespace(channels=[1, 5], is_nvr=True, supported=lambda ch, f: True, camera_uid=lambda ch: f"UID{ch}",
                               camera_name=lambda ch: {1: "Yard", 5: "Doorbell"}[ch], get_snapshot=snapshot,
@@ -108,6 +111,16 @@ async def main() -> None:
         assert snaps == [(5, "main")] * pushes.MAX_FRAMES, "a second of live picture, never the NVR's recordings"
         assert [n for n, _ in got] == ["verdict", "app", "keep"], "pictures over time: the car can be judged"
         assert got[1][1]["title"] == "Street" and got[1][1]["message"] == "A man is Vehicle here.", got
+
+        # A slow camera: the watch still ends on time, with the pictures that came
+        snaps.clear()
+        camera["slow"], pushes.LATE = 0.6, 0.5
+        t0 = asyncio.get_running_loop().time()
+        got = await fire("binary_sensor.door_vehicle", 15)
+        took = asyncio.get_running_loop().time() - t0
+        assert 1 <= len(snaps) < pushes.MAX_FRAMES and [n for n, _ in got] == ["verdict", "app", "keep"], (snaps, got)
+        assert took < 1 + 0.5 + 1, f"the watch ran over: {took:.1f}s"
+        camera["slow"] = 0.0
 
         got = await fire("binary_sensor.yard_person", 15)
         assert [n for n, _ in got] == ["verdict", "app", "keep"], got
