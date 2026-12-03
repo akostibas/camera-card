@@ -87,8 +87,8 @@ def _before_38(cfg: dict) -> tuple[dict | None, dict, dict]:
 def views(settings: dict, names: dict | None = None, able: dict | None = None) -> tuple[list[dict], list[str]]:
     """Each view: its camera's channel, what it alerts on and how long it watches each, what it captions.
 
-    Each kind on a camera is one view's. A view without `watch` takes whatever its camera's other views
-    don't. names: lower-cased NVR camera name -> channel, for views that name their camera. able: channel -> the
+    Each kind on a camera is one view's, apart from boxed views (#39), which share theirs. A view without
+    `watch` takes whatever its camera's other views don't. names: lower-cased NVR camera name -> channel, for views that name their camera. able: channel -> the
     kinds its camera detects (detects()); without it, every camera is taken to detect every kind."""
     settings = settings or {}
     old = "views" not in settings and bool(settings.get("cameras"))
@@ -113,16 +113,31 @@ def views(settings: dict, names: dict | None = None, able: dict | None = None) -
         if look not in LOOKS:
             errors.append(f"{key}: look is {' or '.join(LOOKS)}, not {look}")
             look = "describe"
+        box = cfg.get("box")
+        if box is not None:
+            if not (isinstance(box, list) and len(box) == 4 and all(isinstance(x, (int, float)) for x in box)
+                    and 0 <= box[0] < box[2] <= 1 and 0 <= box[1] < box[3] <= 1):
+                errors.append(f"{key}: box is [left, top, right, bottom], fractions from 0 to 1, not {box}")
+                continue
+            if not str(cfg.get("ask") or "").strip():
+                errors.append(f"{key}: a box needs ask: the yes/no question about what's in it")
+                continue
+            if watch is None:
+                errors.append(f"{key}: a box needs watch: what it alerts on")
+                continue
         e = {**DEFAULTS, **{k: cfg[k] for k in DEFAULTS if k in cfg}}
         e |= {"key": key, "channel": ch, "look": look, "watch": {}, "captions": captions if look == "describe" else {},
               "title": cfg.get("name") or cfg.get("title") or key.replace("_", " ").capitalize()}
+        if box is not None:
+            e |= {"box": box, "ask": str(cfg["ask"]).strip(), "captions": {}}  # the camera's own view captions
         for k, sec in (watch or {}).items():
             if able is not None and k not in able.get(ch, ()):
                 errors.append(f"{key}: its camera can't detect {k}")
-            elif (ch, k) in owner:
+            elif box is None and (ch, k) in owner:
                 errors.append(f"{key}: {k} on its camera is already {owner[ch, k]}'s")
             else:
-                owner[ch, k] = key
+                if box is None:
+                    owner[ch, k] = key
                 e["watch"][k] = sec
         out.append((e, watch is None, default))
     rest: dict[int, str] = {}
@@ -144,8 +159,8 @@ def views(settings: dict, names: dict | None = None, able: dict | None = None) -
 
 
 def route(found: list[dict], ch: int, kind: str) -> dict | None:
-    """The view a detection belongs to."""
-    return next((e for e in found if e["channel"] == ch and kind in e["kinds"]), None)
+    """The view a detection belongs to: never a boxed one, which only alerts when its question says yes."""
+    return next((e for e in found if e["channel"] == ch and kind in e["kinds"] and "box" not in e), None)
 
 
 def frame_times(seconds: int) -> list[float]:
@@ -232,12 +247,15 @@ def async_setup_pushes(hass, config_entry) -> None:
             return {}
 
     async def _describe(describer: str, e: dict, trigger: str, files: list[str]) -> dict | None:
+        return await _script(e, describer, "--json", path, e["key"], trigger, *files)
+
+    async def _script(e: dict, script: str, *args: str) -> dict | None:
+        """A script's JSON answer, or None (logged) if it fails or is slow."""
         try:
             proc = await asyncio.create_subprocess_exec(
-                sys.executable, describer, "--json", path, e["key"], trigger, *files,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                sys.executable, script, *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         except OSError as err:
-            log.warning("Alert %s: can't run the describer %s: %s", e["key"], describer, err)
+            log.warning("Alert %s: can't run %s: %s", e["key"], script, err)
             return None
         try:
             async with asyncio.timeout(DESCRIBE_TIMEOUT):
@@ -245,12 +263,12 @@ def async_setup_pushes(hass, config_entry) -> None:
         except TimeoutError:
             proc.kill()
             await proc.wait()
-            log.warning("Alert %s: the describer took over %ss", e["key"], DESCRIBE_TIMEOUT)
+            log.warning("Alert %s: %s took over %ss", e["key"], Path(script).name, DESCRIBE_TIMEOUT)
             return None
         if stderr.strip():
             log.info("Alert %s answers:\n%s", e["key"], stderr.decode(errors="replace").rstrip())
         if proc.returncode != 0:
-            log.warning("Alert %s: the describer exited %s", e["key"], proc.returncode)
+            log.warning("Alert %s: %s exited %s", e["key"], Path(script).name, proc.returncode)
             return None
         try:
             return json.loads(stdout)
@@ -298,16 +316,24 @@ def async_setup_pushes(hass, config_entry) -> None:
         kind = KIND_OF[trigger]
         # motion is never described, for now: the owner's call (2026-12-02), as it is mostly noise
         plain = trigger == "Motion" or e["look"] == "plain"
-        frames = await _watch(e, 0 if plain else e["watch"].get(kind, 0))
+        boxed = "box" in e
+        frames = await _watch(e, 0 if plain and not boxed else e["watch"].get(kind, 0))
         snapshot = frames[0] if frames else None
         files = [] if plain else frames
         describer = settings.get("describer") or hass.config.path("camera-alerts", "describe.py")
+        if boxed:  # a no, or no answer, alerts nobody: the detection was real, just not here
+            out = await _script(e, str(Path(describer).with_name("box.py")), path, e["key"], *frames)
+            if not (out or {}).get("yes"):
+                log.info("Alert %s (%s): not in its box (%s)", e["key"], trigger, out)
+                return
+            log.info("Alert %s (%s): in its box, %s", e["key"], trigger, out.get("p"))
         # With no files (plain, or the camera not answering) this still runs, and words it without the model.
         out = await _describe(describer, e, trigger, files)
         text = said(out, e["title"])
         # Unseen motion has nothing to judge, and one picture can't show a car moving (the street's questions
         # ask that): a verdict on either would count a real one as a false alarm (seen 2026-12-03).
-        tune = None if plain or (trigger == "Vehicle" and len(files) < 2) else await _service(DOMAIN, "tuning_verdict", verdict_data(e["channel"], trigger, out), response=True)
+        # A boxed view never tunes: its camera's own view judges the same detection.
+        tune = None if plain or boxed or (trigger == "Vehicle" and len(files) < 2) else await _service(DOMAIN, "tuning_verdict", verdict_data(e["channel"], trigger, out), response=True)
         push = tune.get("push", True) if tune else True
         if push:
             log.info("Alert %s (%s): %s", e["key"], trigger, text)
@@ -327,7 +353,8 @@ def async_setup_pushes(hass, config_entry) -> None:
         else:
             log.info("Alert %s (%s): not pushed, Auto-Tune calls it a false alarm: %s", e["key"], trigger, text)
         # After the push, so it never delays it: the card shows the same words on this recording.
-        await _service(DOMAIN, "keep_description", {"channel": e["channel"], "time": at.isoformat(), "text": text})
+        if not boxed:  # the camera's own view words its recording
+            await _service(DOMAIN, "keep_description", {"channel": e["channel"], "time": at.isoformat(), "text": text})
         if push:  # a silent false alarm doesn't hold back the next alert
             await asyncio.sleep(e["cooldown"])
 
@@ -484,8 +511,22 @@ if __name__ == "__main__":  # python3 pushes.py
 
     example = yaml.safe_load((Path(__file__).parents[2] / "alerts/example.yaml").read_text())
     found, errors = views(example, {"doorbell": 5, "garage": 0, "side yard": 3, "crawl space": 2})
-    assert not errors and [e["key"] for e in found] == ["front_step", "garage", "side_yard", "street", "crawl_space"], (found, errors)
+    assert not errors and [e["key"] for e in found] == ["front_step", "garage", "side_yard", "street", "parking", "crawl_space"], (found, errors)
     assert route(found, 5, "vehicle")["key"] == "street" and route(found, 5, "visitor")["key"] == "front_step"
+
+    # Boxes (#39): they share their camera's kinds, but a detection is routed to the camera's own view
+    found, errors = views({"views": {
+        "street": {"camera": 5, "watch": ["person", "vehicle"]},
+        "spot": {"camera": 5, "box": [0.1, 0.5, 0.3, 0.7], "ask": " Is a car parking here? ", "watch": {"vehicle": 8}},
+        "no_ask": {"camera": 5, "box": [0, 0, 1, 1], "watch": ["vehicle"]},
+        "no_watch": {"camera": 5, "box": [0, 0, 1, 1], "ask": "?"},
+        "backwards": {"camera": 5, "box": [0.5, 0, 0.2, 1], "ask": "?", "watch": ["vehicle"]},
+    }})
+    assert [e["key"] for e in found] == ["street", "spot"], found
+    assert found[1]["box"] == [0.1, 0.5, 0.3, 0.7] and found[1]["ask"] == "Is a car parking here?" and found[1]["kinds"] == ["vehicle"]
+    assert "box" not in found[0] and route(found, 5, "vehicle")["key"] == "street"
+    assert route([found[1]], 5, "vehicle") is None, "a box alone holds no recordings"
+    assert [e.split(":")[0] for e in errors] == ["no_ask", "no_watch", "backwards"], errors
 
     # What a camera can't detect: never a leftover, and an error when asked for
     able = {5: set(KINDS), 0: {"person", "vehicle", "animal", "motion"}}

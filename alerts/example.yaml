@@ -58,9 +58,9 @@ state_checks:
   daily_limit: 250
 
 # Views: what the cameras can tell people about (camera-card#35). A view looks through one camera, at all
-# of its picture; one camera can have several (the doorbell's step, and the street behind it). People
-# pick views in the card's Settings, and each view words its own alerts. Read when Home Assistant starts,
-# so restart after changing them.
+# of its picture or a box in it; one camera can have several (the doorbell's step, and the street behind
+# it). People pick views in the card's Settings, and each view words its own alerts. Admins edit them in
+# the card's Views setup tab, which checks them and reloads the alerts (camera-card#42).
 #
 # Which camera, and what it alerts on:
 #   camera         the camera's name in the NVR (or its channel number)
@@ -70,6 +70,11 @@ state_checks:
 #                  moving. A list of kinds takes the defaults (person 5, vehicle 10, animal 5, visitor
 #                  and motion 0). Each kind on a camera is one view's; a view without `watch` takes
 #                  whatever its camera's other views don't
+#   box            [left, top, right, bottom] as fractions of the picture: only what's there (camera-card#39).
+#                  Needs `ask` and `watch`. A boxed view shares its kinds with the camera's other views;
+#                  each detection someone pushes from it is cut out and asked `ask`, one paid yes/no call
+#                  counted with the descriptions. A no alerts nobody, and boxes never teach auto-tune
+#   ask            the yes/no question about the box, e.g. "Is a car parking in this spot?"
 #   look           describe (default): the model words it; plain: no model, "Person detected"
 #   captions       detections it describes in the card's feed when they don't alert anyone, and how many
 #                  seconds of their recording to describe, e.g. {person: 130}. Each one costs a model call
@@ -210,6 +215,13 @@ views:
       - pulling away from the near curb
       - pulling away from the far curb
       - passing by
+
+  parking:
+    camera: Doorbell
+    name: Our parking spot
+    box: [0.1, 0.5, 0.35, 0.75]
+    ask: Is a car parking in, or pulling out of, this parking spot?
+    watch: {vehicle: 8}
 
   crawl_space:
     camera: Crawl space

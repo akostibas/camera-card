@@ -53,3 +53,9 @@ repos:
         entry: sh -c 'uv run alerts/test_state.py && uv run --no-project --with pyyaml python custom_components/reolink/states.py'
         files: ^(alerts/(state|describe|test_state)\.py|alerts/example\.yaml|custom_components/reolink/states\.py)$
         pass_filenames: false
+    -   id: view-boxes
+        name: view boxes ask only about the box
+        language: system
+        entry: sh -c 'cd alerts && uv run test_box.py'
+        files: ^alerts/(box|state|describe|test_box)\.py|alerts/example\.yaml$
+        pass_filenames: false
