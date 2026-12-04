@@ -137,7 +137,7 @@ def _describe(settings, camera, trigger, files, ask, spend):
         answers = ask(cfg, files) if files else None
         for name, answer, confidence in named(cfg, answers or {}):
             print(f"  {name}: {answer} {confidence:.0%}", file=sys.stderr)
-        return message(cfg, t, answers, trigger), warning, answers
+        return message(cfg, t, answers, trigger, len(files)), warning, answers
     except Exception as err:  # whatever went wrong, the alert still goes out
         print(f"describe: {err!r}", file=sys.stderr)
         return message(cfg, t, None, trigger), warning, None

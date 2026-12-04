@@ -185,7 +185,17 @@ def seen(answers, t):
     return out
 
 
-def message(cfg, t, answers, trigger):
+def false_alarm(answers, t, trigger, pictures=2):
+    """Whether the model is sure the thing that set off the camera isn't there: the same verdict auto-tuning uses."""
+    saw = seen(answers, t)
+    # one picture can't show a car moving, so it can't rule one out either
+    if pictures < 2:
+        saw["vehicle"] = None
+    kind = {"person": "person", "visitor": "person", "vehicle": "vehicle", "animal": "animal"}.get(str(trigger).lower())
+    return saw[kind] == "no" if kind else all(v == "no" for v in saw.values())
+
+
+def message(cfg, t, answers, trigger, pictures=2):
     """The alert text. answers is None when the model could not be asked; trigger is what the camera detected."""
     a = answers
     fb = cfg["fallback"] if "fallback" in cfg else f"{trigger} detected"
@@ -207,8 +217,11 @@ def message(cfg, t, answers, trigger):
                 parts.append(car)
         if cfg.get("door_check") and a["door"]["answer"] == "yes" and a["door"]["confidence"] >= t["sure"]:
             door = " The garage door is open."
+        # every view is asked about animals; one without a list names none, and says so only when nothing else is news
+        if not parts and not cfg.get("animals_list") and seen(a, t)["animal"] == "yes":
+            parts.append("There is an animal.")
     if parts:
         return " ".join(parts) + door
-    if a is not None and a["person"]["answer"] == "no" and a["person"]["confidence"] >= t["false_alarm"]:
+    if a is not None and false_alarm(a, t, trigger, pictures):
         return f"{fb}, but it looks like a false alarm.{door}"
     return f"{fb}.{door}"

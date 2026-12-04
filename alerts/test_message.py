@@ -36,13 +36,14 @@ def doing(camera, key="act", **yes):
 def demo():
     garage, yard, crawl, door = "garage", "side_yard", "crawl_space", "front_step"
     quiet = {"person": q("no", 0.9), "count": q("0", 0.9), "ages": q("nobody", 0.9),
-             "animal": q("no", 0.9), "kind": q("other", 0.5), "door": q("no", 0.9)}
+             "animal": q("no", 0.9), "kind": q("other", 0.5), "door": q("no", 0.9),
+             "vmove": q("no", 0.9)}
     no_car = {"first": q("no", 0.8), "last": q("no", 0.8), "move": q("no car there", 0.8), "shade": q("no car there", 0.9)}
     adult = {"person": q("yes", 0.97), "count": q("1", 0.9), "ages": q("adults", 0.9),
              "men": q("cannot tell", 0.6), "women": q("cannot tell", 0.6)}
     parked = {"first": q("yes", 0.9), "last": q("yes", 0.9), "move": q("stays still", 0.9), "shade": q("light", 0.8)}
 
-    # Garage empty, a car parked on the street, traffic passing.
+    # Garage empty and nothing moving: the vehicle the camera saw isn't there.
     empty = {**quiet, **doing(garage), **no_car}
     assert render(garage, empty, "Vehicle") == "Vehicle detected, but it looks like a false alarm."
     # Before and after disagree with the direction of travel: say nothing about a car.
@@ -96,6 +97,17 @@ def demo():
     assert render(crawl, {**pest, "kind": q("rat", 0.8)}, "Animal") == "There is a rat."
     assert render(crawl, {**pest, "kind": q("opossum", 0.4)}, "Animal") == "There is an animal, maybe an opossum."
     assert render(crawl, {**pest, "kind": q("other", 0.9)}, "Animal") == "There is an animal."
+    # "False alarm" is about what set the camera off: a cat seen on an animal alert is real, even with nobody there.
+    assert render(crawl, {**quiet, **doing(crawl)}, "Animal") == "Animal detected, but it looks like a false alarm."
+    assert render(crawl, {**quiet, **doing(crawl), "animal": q("yes", 0.6)}, "Person") == "There is an animal."
+    # A view with no animal list still says a sure one, when nothing else is news (the backyard cats, 2026-12-03).
+    cat = {**quiet, **doing(yard), "animal": q("yes", 0.95)}
+    assert render(yard, cat, "Animal") == "There is an animal."
+    assert render(yard, {**cat, "animal": q("yes", 0.4)}, "Animal") == "Animal detected."
+    assert render(yard, {**cat, **adult, **doing(yard, leaving_through_the_gate=0.8)}) == "An adult is leaving through the gate."
+    # Motion is a false alarm only when the model is sure nothing at all is there.
+    assert render(yard, {**quiet, **doing(yard)}, "Motion") == "Motion detected, but it looks like a false alarm."
+    assert render(yard, {**quiet, **doing(yard), "vmove": q("yes", 0.7)}, "Motion") == "Motion detected."
 
     # Doorbell: one activity only, and a delivery needs more than a lukewarm yes.
     visit = {**adult, **doing(door, delivering_a_package=0.69, here_for_maintenance_or_repair_work=0.62, waiting_at_the_door=0.86)}
@@ -119,14 +131,14 @@ def demo():
 
     def traffic(kind, sure=0.9, moving=("yes", 0.9), **yes):
         return {**nobody, "vmove": q(*moving), "vkind": q(kind, sure), **doing(street, "vact", **yes)}
-    # Traffic going past is never news.
-    assert render(street, traffic("pickup truck", passing_by=0.9), "Vehicle") == "Vehicle detected, but it looks like a false alarm."
+    # Traffic going past is never news, but it is no false alarm either: a vehicle was there.
+    assert render(street, traffic("pickup truck", passing_by=0.9), "Vehicle") == "Vehicle detected."
     vkind = next(x for x in questions(CAMERAS[street], ["a.jpg"]) if x.startswith("vkind="))
     assert vkind.startswith("vkind=What kind of vehicle is doing something other than passing by?:car,")
     assert render(street, traffic("trash truck", collecting_the_trash=0.8, passing_by=0.9), "Vehicle") == "A trash truck is collecting the trash."
     assert render(street, traffic("van", 0.3, parking_at_the_near_curb=0.7), "Vehicle") == "A vehicle is parking at the near curb."
     assert render(street, traffic("other", pulling_away_from_the_far_curb=0.5), "Vehicle") == "A vehicle is maybe pulling away from the far curb."
-    assert render(street, traffic("car"), "Vehicle") == "Vehicle detected, but it looks like a false alarm."
+    assert render(street, traffic("car"), "Vehicle") == "Vehicle detected."
     no_list = {k: v for k, v in CAMERAS[street].items() if k != "vehicle_actions_list"}
     assert message(no_list, T, traffic("car"), "Vehicle") == "A car was spotted."
     # One vehicle does one thing: the surest, however many the model says yes to.
@@ -171,7 +183,8 @@ def demo():
     assert unpushed(crawl, "Animal", pest) == ("", 0), "cameras describe on push unless told otherwise"
     assert unpushed(crawl, "Animal", pest, anyway=True)[0], "auto-tuning's call is kept whatever the list says"
     assert unpushed(street, "Vehicle", files=()) == ("", 0)
-    assert unpushed(street, "Vehicle", still) == ("Vehicle detected, but it looks like a false alarm.", 0)
+    assert unpushed(street, "Vehicle", still, files=("a.jpg", "b.jpg")) == ("Vehicle detected, but it looks like a false alarm.", 0)
+    assert unpushed(street, "Vehicle", still) == ("", 0), "one picture can't show a car moving, so can't rule one out"
     assert describe_unpushed(EXAMPLE, street, "Vehicle", ["a.jpg"], ask=fail)[:2] == ("", 0), "plain wording is not worth keeping"
     motion = {**EXAMPLE, "views": {street: {**CAMERAS[street], "captions": {"vehicle": 15, "motion": 15}}}}
     assert describe_unpushed(motion, street, "Motion", ["a.jpg"], ask=lambda cfg, files: passing)[:2] == ("A car is parking at the near curb.", 0)
