@@ -123,6 +123,7 @@ svg.f{fill:currentColor;stroke:none}
 .panel>header h2{flex:1;margin:0;font-size:17px}
 .panel>header button{width:36px;height:36px;display:grid;place-items:center;border-radius:18px}
 .panel .how{font-size:13px;color:var(--mut);padding:10px 16px 4px}
+.panel .how ol{margin:4px 0;padding-left:20px}
 #tlist,#plist{flex:1;overflow-y:auto;padding:0 16px}
 .tc{padding:10px 0;border-bottom:.5px solid var(--sep)}
 .tc h3{margin:0 0 6px;font-size:15px;display:flex;align-items:center;gap:6px}
@@ -249,7 +250,7 @@ const HTML = `
     <header><h2>Settings</h2><button id="sclose" aria-label="Close"></button></header>
     <nav class="tabs" role="tablist"><button role="tab" data-tab="prefs" aria-selected="true">My feed</button><button role="tab" data-tab="tune" aria-selected="false" hidden>Auto-tune</button><button role="tab" data-tab="admin" aria-selected="false" hidden>Views setup</button></nav>
     <div class="pane" id="prefs">
-      <div class="how">Just for you. Views are what the cameras can tell you about: one camera can have several, like the doorbell's step and the street behind it. Drag views from here into your groups (a view can go in more than one), then pick what each group shows and what it pushes to the Home Assistant app on your phone. Hidden clips aren't deleted: each day lists how many, and the filter buttons above the clips still find them.</div>
+      <div class="how">Just for you.<ol><li>Drag views into a group. A view is a camera, or part of one: tap it to see what it watches.</li><li>For each group, tick what shows in your feed and what pushes to your phone.</li></ol>Hidden clips aren't deleted: the filter buttons still find them.</div>
       <div id="ppal" aria-label="Views"></div>
       <div id="vinfo" role="dialog" aria-modal="true" aria-labelledby="vit" hidden><div class="vi">
         <header><h3 id="vit"></h3><button id="vix" aria-label="Close"></button></header>
