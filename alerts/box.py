@@ -15,6 +15,7 @@ from pathlib import Path
 
 import yaml
 
+import describe
 from describe import budget, post, views
 from state import crop, p_yes
 
@@ -46,6 +47,10 @@ if __name__ == "__main__":
     path, view, files = sys.argv[1], sys.argv[2], sys.argv[3:]
     with open(path) as f:
         settings = yaml.safe_load(f)
+    if settings.get("describing") is False:  # nothing paid for: a box can't be checked, so its view alerts nobody
+        print(json.dumps({"yes": False, "p": None}))
+        sys.exit(0)
+    describe.USAGE = path + ".usage"
     try:
         out, status = check(settings, view, files, spend=budget(path + ".count", settings.get("daily_limit", 500), date.today().isoformat()))
     except Exception as err:  # noqa: BLE001 - the caller alerts nobody

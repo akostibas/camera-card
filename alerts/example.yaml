@@ -15,6 +15,14 @@ thresholds:
 # plain wording until tomorrow, and the first one refused says so.
 daily_limit: 500
 
+# The card's Describing tab (admins) changes these lines and daily_limit. describing: false pays for
+# nothing: alerts are worded plainly, boxed views stay quiet and auto-tune waits. cooldown is each view's
+# default (below). price_per_million (dollars per million tokens) turns the tokens counted in
+# camera_alerts.yaml.usage into a monthly estimate.
+describing: true
+cooldown: 60
+price_per_million: 0.10
+
 # What alerts, and where: each person ticks it in the card's Settings, per group of views. Alerts arrive
 # in the Home Assistant app on their phones with a picture; with `dashboard` set, tapping one opens that
 # camera's live view. Alerts are described, except motion, which never is for now, and plain views.
@@ -83,7 +91,7 @@ state_checks:
 #   captions       detections it describes in the card's feed when they don't alert anyone, and how many
 #                  seconds of their recording to describe, e.g. {person: 130}. Each one costs a model call
 #   priority       below 0: the alert arrives quietly, without breaking through Focus (default 0)
-#   cooldown       seconds to ignore this view's detections after an alert (default 60)
+#   cooldown       seconds to ignore this view's detections after an alert (default: cooldown above)
 #
 # How to describe it:
 #   scene          one-line description of the view, sent with the pictures

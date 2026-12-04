@@ -6,8 +6,50 @@ one kept beside it, and the integration reloaded so alerts use the new settings 
 # HA is imported inside async_setup_admin so the self-check at the bottom runs without it.
 
 KNOWN = {"views", "thresholds", "daily_limit", "tuning", "dashboard", "state_checks", "describer", "notify",
-         "cameras"}  # COMPAT: remove "cameras" after 2027-01-03, with pushes.section
+         "describing", "cooldown", "price_per_million", "cameras"}  # COMPAT: remove "cameras" after 2027-01-03, with pushes.section
 MAX_BYTES = 256_000
+MONTH = 30
+
+
+def _house_errors(settings: dict) -> list[str]:
+    errors = []
+    if "describing" in settings and not isinstance(settings["describing"], bool):
+        errors.append("describing: true or false")
+    for k in ("daily_limit", "cooldown"):
+        v = settings.get(k, 0)
+        if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+            errors.append(f"{k}: a whole number, 0 or more")
+    v = settings.get("price_per_million", 0)
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
+        errors.append("price_per_million: dollars per million tokens, 0 or more")
+    return errors
+
+
+def set_house(text: str, values: dict) -> str:
+    """The settings with these top-level lines changed (or added), keeping each line's comment and the rest as written."""
+    import json
+    import re
+
+    for k, v in values.items():
+        line = f"{k}: {json.dumps(v)}"
+        pat = re.compile(rf"^{re.escape(k)}:[^\n#]*?(\s+#.*)?$", re.M)
+        text, n = pat.subn(lambda m: line + (m.group(1) or ""), text, count=1)
+        if not n:
+            text = text.rstrip("\n") + f"\n{line}\n"
+    return text
+
+
+def usage(days: dict, today: str, price: float) -> dict:
+    """The last MONTH days of paid calls and what a month at that pace costs. days: date -> {calls, tokens}."""
+    from datetime import date, timedelta
+
+    start = (date.fromisoformat(today) - timedelta(days=MONTH - 1)).isoformat()
+    seen = sorted(d for d in days if start <= d <= today)
+    n = (date.fromisoformat(today) - date.fromisoformat(seen[0])).days + 1 if seen else 0
+    calls = sum(days[d]["calls"] for d in seen)
+    tokens = sum(days[d]["tokens"] for d in seen)
+    return {"days": n, "calls": calls, "tokens": tokens,
+            "month": round(tokens / n * MONTH * price / 1e6, 2) if n else None}
 
 
 def check(text: str, names: dict | None = None, able: dict | None = None) -> list[str]:
@@ -34,6 +76,7 @@ def check(text: str, names: dict | None = None, able: dict | None = None) -> lis
         errors.append("thresholds: needed, as the describer reads them")
     if not settings.get("views") and not settings.get("cameras"):
         errors.append("views: needed, or no camera alerts anyone")
+    errors += _house_errors(settings)
     try:
         errors += views(settings, names, able)[1]
     except (AttributeError, TypeError, ValueError) as err:
@@ -43,6 +86,7 @@ def check(text: str, names: dict | None = None, able: dict | None = None) -> lis
 
 def async_setup_admin(hass) -> None:
     import asyncio
+    import json
     import os
     import shutil
     import tempfile
@@ -52,7 +96,9 @@ def async_setup_admin(hass) -> None:
     from homeassistant.components.http import HomeAssistantView
 
     from .const import DOMAIN
-    from .pushes import camera_names, detects
+    from homeassistant.util import dt as dt_util
+
+    from .pushes import HOUSE, camera_names, detects
     from .tuning import SETTINGS_FILE
     from .util import get_host
 
@@ -95,18 +141,62 @@ def async_setup_admin(hass) -> None:
                 assert isinstance(text, str)
             except (ValueError, KeyError, TypeError, AssertionError):
                 return web.Response(status=400, text="bad request: send {text}")
-            loaded = hass.config_entries.async_loaded_entries(DOMAIN)
-            api = get_host(hass, loaded[0].entry_id).api if loaded else None  # one NVR, as card_api
-            errors = check(text, camera_names(api) if api else None, detects(api) if api else None)
-            if errors:
-                return self.json({"errors": errors}, status_code=400)
-            async with lock:
-                await hass.async_add_executor_job(_write, text)
-            for entry in loaded:  # alerts and state checks read the settings when they start
-                hass.config_entries.async_schedule_reload(entry.entry_id)
-            return self.json({"saved": True})
+            return await _save(text)
+
+    async def _save(text: str) -> web.Response:
+        loaded = hass.config_entries.async_loaded_entries(DOMAIN)
+        api = get_host(hass, loaded[0].entry_id).api if loaded else None  # one NVR, as card_api
+        errors = check(text, camera_names(api) if api else None, detects(api) if api else None)
+        if errors:
+            return web.json_response({"errors": errors}, status=400)
+        async with lock:
+            await hass.async_add_executor_job(_write, text)
+        for entry in loaded:  # alerts and state checks read the settings when they start
+            hass.config_entries.async_schedule_reload(entry.entry_id)
+        return web.json_response({"saved": True})
+
+    def _json(suffix: str) -> dict:
+        try:
+            return json.loads(Path(str(path) + suffix).read_text())
+        except (FileNotFoundError, ValueError):
+            return {}
+
+    def _describing() -> dict:
+        import yaml
+
+        try:
+            settings = yaml.safe_load(_read()) or {}
+        except yaml.YAMLError:
+            settings = {}
+        house = {k: settings.get(k, v) for k, v in HOUSE.items()}
+        today = dt_util.now().date().isoformat()
+        count = _json(".count")
+        return {**house, "today": sum(count.get("by", {}).values()) if count.get("day") == today else 0,
+                "usage": usage(_json(".usage"), today, house["price_per_million"])}
+
+    class DescribingView(HomeAssistantView):
+        """The Describing tab (#46). GET: the switch, caps, price and last month's use. POST: any of those. Admins only."""
+
+        requires_auth = True
+        url = "/api/reolink/describing"
+        name = "api:reolink_describing"
+
+        async def get(self, request: web.Request) -> web.Response:
+            if not request["hass_user"].is_admin:
+                return web.Response(status=403, text="admins only")
+            return self.json(await hass.async_add_executor_job(_describing))
+
+        async def post(self, request: web.Request) -> web.Response:
+            if not request["hass_user"].is_admin:
+                return web.Response(status=403, text="admins only")
+            try:
+                values = {k: v for k, v in (await request.json()).items() if k in HOUSE}
+            except (ValueError, AttributeError):
+                return web.Response(status=400, text="bad request: send {describing, daily_limit, cooldown, price_per_million}")
+            return await _save(set_house(await hass.async_add_executor_job(_read), values))
 
     hass.http.register_view(AdminView())
+    hass.http.register_view(DescribingView())
 
 
 if __name__ == "__main__":  # python3 admin.py
@@ -122,4 +212,21 @@ if __name__ == "__main__":  # python3 admin.py
     errs = check(example + "\n  porch: {camera: Garage, watch: [visitor]}\n", names, {0: {"person", "motion"}, 5: {"visitor"}})
     assert any("porch: its camera can't detect visitor" in e for e in errs), errs
     assert check("x" * (MAX_BYTES + 1))[0].startswith("too long")
+    errs = check(example + "\ndescribing: maybe\ncooldown: -1\nprice_per_million: free\n", names)
+    assert errs == ["describing: true or false", "cooldown: a whole number, 0 or more",
+                    "price_per_million: dollars per million tokens, 0 or more"], errs
+
+    # the Describing tab changes only its own lines, keeping their comments
+    text = "daily_limit: 500  # all cameras\nstate_checks:\n  daily_limit: 400\nviews:\n  a: {cooldown: 0}\n"
+    out = set_house(text, {"daily_limit": 200, "describing": False, "price_per_million": 0.1})
+    assert out == ("daily_limit: 200  # all cameras\nstate_checks:\n  daily_limit: 400\nviews:\n  a: {cooldown: 0}\n"
+                   "describing: false\nprice_per_million: 0.1\n"), out
+    assert set_house(out, {"describing": True}).count("describing: true") == 1
+    assert check(set_house(example, {"describing": False, "cooldown": 30}), names) == []
+
+    # a month's cost at the pace of the days seen; older days don't count
+    days = {"2026-10-01": {"calls": 9, "tokens": 9_000_000}, "2026-12-03": {"calls": 10, "tokens": 300_000},
+            "2026-12-04": {"calls": 2, "tokens": 100_000}}
+    assert usage(days, "2026-12-04", 0.10) == {"days": 2, "calls": 12, "tokens": 400_000, "month": 0.6}
+    assert usage({}, "2026-12-04", 0.10)["month"] is None
     print("ok")

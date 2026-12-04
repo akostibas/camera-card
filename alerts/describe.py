@@ -15,7 +15,8 @@ say. --anyway describes it whatever `captions` says: auto-tuning is paying for t
 
 Paid calls are counted in SETTINGS.yaml.count and stop for the day at the settings' daily_limit.
 The first call refused says so: on the end of a pushed alert, or alone with exit status 3 when
---unpushed.
+--unpushed. With `describing: false` in the settings nothing is paid for: alerts are worded plainly.
+Every paid call's tokens are added up by day in SETTINGS.yaml.usage, for the card's Describing tab.
 """
 import base64
 import fcntl
@@ -32,6 +33,25 @@ from message import message, questions, seen
 
 DECISIONS = "https://generativelanguage.googleapis.com/v1beta/decisions"
 MODEL = "gemini-decision-1"
+USAGE = None  # where post() adds up each day's tokens: SETTINGS.yaml.usage, set by each script
+KEEP_DAYS = 31
+
+
+def add_usage(path, day, tokens):
+    """One more paid call on this day; only the last KEEP_DAYS days are kept."""
+    with open(path, "a+") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        f.seek(0)
+        try:
+            s = json.loads(f.read())
+        except ValueError:
+            s = {}
+        d = s.setdefault(day, {"calls": 0, "tokens": 0})
+        d["calls"] += 1
+        d["tokens"] += tokens
+        f.seek(0)
+        f.truncate()
+        json.dump({k: s[k] for k in sorted(s)[-KEEP_DAYS:]}, f)
 
 
 def decide_request(args):
@@ -71,6 +91,12 @@ def post(args, timeout=15):
                                  {"Content-Type": "application/json", "x-goog-api-key": os.environ["GEMINI_API_KEY"]})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         body = json.loads(r.read())
+    if USAGE:
+        u = body.get("usage") or {}
+        try:  # a broken count must not cost the answer
+            add_usage(USAGE, date.today().isoformat(), int(u.get("total_tokens") or u.get("total_input_tokens") or 0))
+        except (OSError, ValueError) as err:
+            print(f"describe: usage not counted: {err!r}", file=sys.stderr)
     if body.get("error") or not body.get("answers"):
         raise RuntimeError(f"decisions API: {str(body)[:500]}")
     answers = {k: v for k, v in body["answers"].items() if isinstance(v, dict)}
@@ -187,6 +213,9 @@ if __name__ == "__main__":
     with open(args[0]) as f:
         settings = yaml.safe_load(f)
     spend = budget(args[0] + ".count", settings.get("daily_limit", 500), date.today().isoformat())
+    USAGE = args[0] + ".usage"
+    if settings.get("describing") is False:
+        args = args[:3]
     if unpushed:
         text, status, saw = describe_unpushed(settings, args[1], args[2], args[3:], spend=spend, anyway=anyway)
     else:

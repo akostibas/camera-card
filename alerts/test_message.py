@@ -6,11 +6,12 @@
 
   uv run test_message.py
 """
+import json
 from pathlib import Path
 
 import yaml
 
-from describe import budget, decide_request, describe, describe_unpushed
+from describe import KEEP_DAYS, add_usage, budget, decide_request, describe, describe_unpushed
 from message import message, questions
 
 EXAMPLE = yaml.safe_load((Path(__file__).parent / "example.yaml").read_text())
@@ -224,6 +225,17 @@ def demo():
     assert req["questions"]["move"] == {"type": "choice", "instructions": "Over the images, a car in the garage or on its driveway",
                                         "criteria": dict.fromkeys(["gets closer to the camera", "gets farther from the camera",
                                                                    "stays still", "no car there"], "")}
+
+    # each paid call's tokens, by day, for the Describing tab (#46); old days fall off
+    with tempfile.TemporaryDirectory() as d:
+        for day in ("2026-12-01", "2026-12-01", "2026-12-02"):
+            add_usage(f"{d}/u", day, 1500)
+        assert json.loads(Path(f"{d}/u").read_text()) == {"2026-12-01": {"calls": 2, "tokens": 3000},
+                                                          "2026-12-02": {"calls": 1, "tokens": 1500}}
+        for i in range(KEEP_DAYS):
+            add_usage(f"{d}/u", f"2027-01-{i + 1:02}", 1)
+        kept = json.loads(Path(f"{d}/u").read_text())
+        assert len(kept) == KEEP_DAYS and "2026-12-01" not in kept
     print("ok")
 
 
