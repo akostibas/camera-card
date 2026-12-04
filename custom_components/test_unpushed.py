@@ -70,6 +70,10 @@ async def main() -> None:
         async def targets(hass, view, kind, at=None):  # someone pushes the door's bell and the shed's people
             return ["mobile_app_pocket"] if (view["key"], kind) in {("door", "doorbell"), ("shed", "person")} else []
         prefs.async_push_targets = targets
+
+        async def quiet(hass, view, kind):
+            return "hours" if view["key"] == "shed" else "nobody"
+        prefs.async_quiet = quiet
         unpushed.async_setup_unpushed(hass)
 
         async def fire(eid, wait=2.5, times=1):
@@ -88,6 +92,7 @@ async def main() -> None:
         got = await fire("doorbell_person", times=2)
         assert got == [("verdict", None), ("verdict", None), ("frames", "binary_sensor.doorbell_person"),
                        ("keep", f"--unpushed street Person {d}/5.jpg")], "the street view's, once inside the same footage"
+        assert calls[-1][1]["why"] == {"view": "street", "kind": "person", "alert": "nobody", "look": "caption"}, "why (#24)"
 
         tuning["tuning_mode"] = True
         got = await fire("shed_pet")
@@ -97,7 +102,8 @@ async def main() -> None:
         tuning["judge"] = False
         await asyncio.sleep(1)  # past the last shed footage
         got = await fire("shed_pet")
-        assert got == [("verdict", None), ("frames", "binary_sensor.shed_pet"), ("verdict", True)], got
+        assert got == [("verdict", None), ("frames", "binary_sensor.shed_pet"), ("verdict", True), ("keep", None)], got
+        assert calls[-1][1]["why"] == {"view": "shed", "kind": "animal", "alert": "hours", "look": "none"}, "not described, and why"
 
         tuning.update(tuning_mode=False)
         Path(d, "camera_alerts.yaml").write_text(SETTINGS.format(describer=Path(d, "describe.py")).replace(

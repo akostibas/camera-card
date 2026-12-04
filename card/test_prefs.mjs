@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 
 const src = readFileSync(new URL('camera-card.js', import.meta.url), 'utf8');
 const helpers = src.slice(src.indexOf('// ---- feed settings'), src.indexOf('class CameraCard'));
-const { groupsFor, feedOf, shown, kindsOf, viewsFor, viewOf, offers, EVN, boxOf, moments } = new Function(`${helpers}; return { groupsFor, feedOf, shown, kindsOf, viewsFor, viewOf, offers, EVN, boxOf, moments };`)();
+const { groupsFor, feedOf, shown, kindsOf, viewsFor, viewOf, offers, EVN, boxOf, moments, whyLines } = new Function(`${helpers}; return { groupsFor, feedOf, shown, kindsOf, viewsFor, viewOf, offers, EVN, boxOf, moments, whyLines };`)();
 
 const clip = (cam, tags, sched = false) => ({ cam, tags, sched });
 // The integration's views: the doorbell (5) seen as its step and the street; the yard (1) as one view
@@ -93,5 +93,29 @@ assert.notEqual(ms[0].key, ms[1].key);
 const plain = moments(rec, []);
 assert.deepEqual([plain.length, plain[0].at, plain[0].key, plain[0].split], [1, S0, '1:x', undefined], 'no detections kept: one row, as before');
 assert.equal(moments(rec, [det(1, 'person', -5, 30)])[0].at, S0, 'already going when the recording began: from its start');
+
+// A why goes to its own kind's moment, even when another kind's began later (#24)
+const mixed = moments({ ...rec, notes: [{ t: S0 + 162e3, why: { view: 'street', kind: 'vehicle', alert: 'nobody', look: 'none' } },
+  { t: S0 + 161e3, text: 'A man.', why: { view: 'street', kind: 'person', alert: 'nobody', look: 'caption' } }] },
+[det(1, 'vehicle', 120, 200), det(1, 'person', 160, 170)]);
+assert.deepEqual(mixed.map((m) => [m.tags[0], m.notes.map((n) => n.why.kind)]), [['vehicle', ['vehicle']], ['person', ['person']]]);
+
+// Why (#24): per view, plain lines, each said once however many detections the moment holds
+const gate = [{ key: 'gate', ch: 3, name: 'Gate & Shed', kinds: ['person'] }, ...box];
+const quiet = { view: 'gate', kind: 'person', alert: 'hours', look: 'none' };
+let why = whyLines([{ t: 1, why: quiet }, { t: 2, why: quiet }, { t: 3, text: 'A man.' }], [], gate);
+assert.deepEqual(why.map((g) => [g.view, g.lines.length]), [['Gate & Shed', 2]]);
+assert.match(why[0].lines[0], /no one gets person alerts from Gate & Shed at this time of day/);
+assert.match(why[0].lines[1], /^Not described/);
+why = whyLines([{ why: { view: 'gate', kind: 'person', alert: 'sent', to: ['Alexi'], look: 'cooldown' } },
+  { why: { view: 'mailbox', kind: 'person', box: 'changed', asked: 'asked', checked: ['mailbox.opened'], to: [] } }], ['mailbox.near'], gate);
+assert.deepEqual(why.map((g) => g.view), ['Gate & Shed', 'Mail']);
+assert.equal(why[0].lines[0], 'Alerted Alexi');
+assert.match(why[0].lines[1], /cooldown/);
+assert.ok(why[1].lines.some((l) => l.startsWith('Saw: ')), why[1].lines);
+assert.deepEqual(whyLines([{ t: 1, text: 'no why' }], [], gate), []);
+why = whyLines([{ why: { ...quiet, look: 'no_footage' } }, { why: { ...quiet, look: 'caption' } }, { why: quiet }], [], gate);
+assert.equal(why[0].lines.filter((l) => /described/i.test(l)).length, 1, 'one describing line');
+assert.match(why[0].lines[1], /^Described by AI for the feed/);
 
 console.log('feed settings: ok');
