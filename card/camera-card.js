@@ -79,7 +79,7 @@ svg.f{fill:currentColor;stroke:none}
 .cd{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px}
 #filters{padding-top:0;border-bottom:.5px solid var(--sep)}
 #filters .sp{flex:1;min-width:0}
-#cams .chip{padding:0 6px}
+#cams .chip{padding:0 6px;user-select:none;-webkit-user-select:none}
 .chip svg{width:15px;height:15px}
 #filters .chip{padding:0 12px}
 #filters .chip span{font-size:17px;line-height:1}
@@ -902,11 +902,13 @@ function mount(host, config) {
   // ---- cameras & filters
   const camsEl = $('#cams');
   function pressChips() { camsEl.querySelectorAll('.chip').forEach((x) => x.setAttribute('aria-pressed', x.dataset.cam === 'all' ? !S.pick.size : S.pick.has(+x.dataset.cam))); }
-  // Camera chips toggle (All clears): they filter the list. The player follows: one camera is live, more is a grid.
+  // A tap picks just that camera (live); shift/ctrl/cmd-click toggles it for a multi-camera grid. All clears.
   camsEl.addEventListener('click', (e) => {
     const b = e.target.closest('[data-cam]'); if (!b) return;
     const ch = b.dataset.cam === 'all' ? null : +b.dataset.cam;
-    if (ch === null) S.pick.clear(); else S.pick.has(ch) ? S.pick.delete(ch) : S.pick.add(ch);
+    if (ch === null) S.pick.clear();
+    else if (e.shiftKey || e.ctrlKey || e.metaKey) S.pick.has(ch) ? S.pick.delete(ch) : S.pick.add(ch);
+    else { S.pick.clear(); S.pick.add(ch); }
     pressChips();
     rebuild();
     S.pick.size === 1 ? goLive([...S.pick][0]) : showGrid();
