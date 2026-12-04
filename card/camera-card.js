@@ -27,6 +27,7 @@ const I = {
   cam: '<rect x="2.5" y="6.5" width="14" height="11" rx="2"/><path d="M16.5 10.5l5-3v9l-5-3"/>',
   grip: '<circle cx="9" cy="6" r="1.3"/><circle cx="15" cy="6" r="1.3"/><circle cx="9" cy="12" r="1.3"/><circle cx="15" cy="12" r="1.3"/><circle cx="9" cy="18" r="1.3"/><circle cx="15" cy="18" r="1.3"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.6v.01"/>',
   part: '<rect x="2.5" y="5" width="19" height="14" rx="2"/><rect x="11" y="10.5" width="7" height="5.5" stroke-dasharray="2 1.6"/>',
   down: '<path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.7a2 2 0 0 0-2 1.7l-1.4 9a2 2 0 0 0 2 2.3zM17 2h3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-3"/>',
 };
@@ -152,6 +153,9 @@ svg.f{fill:currentColor;stroke:none}
 #ppal .pcam{height:36px;font-size:13px}
 .pcam .rm{width:22px;height:22px;margin-left:2px;display:grid;place-items:center;border-radius:11px;color:var(--mut)}
 .pcam .rm svg{width:14px;height:14px}
+.pcam .inf{width:24px;height:24px;margin:0 -6px 0 2px;display:grid;place-items:center;border-radius:12px;color:var(--acc)}
+.pcam .inf svg{width:17px;height:17px}
+.pcam:has(.rm) .inf{margin-right:-2px}
 .pcams{display:flex;flex-wrap:wrap;gap:8px;min-height:60px;padding:8px;border-radius:12px;background:var(--cell2);border:1.5px dashed transparent}
 .pcams.over,.pnew.over{border-color:var(--acc)}
 .pcams .none{font-size:13px;color:var(--mut);align-self:center;padding:0 6px}
@@ -159,9 +163,9 @@ svg.f{fill:currentColor;stroke:none}
 .pcam svg{width:18px;height:18px}
 .pcam .gr{color:var(--mut);width:14px}
 .pcam.lift{opacity:.3}
-.pcg{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
-.pch{display:flex;align-items:center;gap:5px;font-size:12px;font-weight:600;color:var(--mut);padding:0 2px 0 4px}
-.pch i,.vcam i{width:8px;height:8px;border-radius:4px;display:inline-block}
+.pn{display:flex;flex-direction:column;line-height:1.15}
+.pn small{font-size:11px;font-weight:400;color:var(--mut)}
+.vcam i{width:8px;height:8px;border-radius:4px;display:inline-block}
 #ppal .phint{flex-basis:100%;font-size:12px;color:var(--mut)}
 #vinfo{position:absolute;inset:0;z-index:9;background:#0009;display:grid;place-items:center;padding:16px}
 #vinfo[hidden]{display:none}
@@ -474,11 +478,10 @@ function mount(host, config) {
   function rowHTML(c) {
     const v = viewOf(S.views, c.cam, ordered(c.tags)[0] || 'motion');
     const camName = S.pick.size !== 1 ? `<span class="cn"><span class="cd" style="background:${camDot(c.cam)}"></span>${esc(v ? vname(v) : cam[c.cam].short)}</span>` : '';
-    const said = c.said.length; // a sentence gets the whole line: the camera's name moves to the line below
     const sub = [at(c.start, len(c) >= 300 && c.end), ago(c.start)].filter(Boolean).join(' · ');
     return `<button class="row" data-play="${c.key}" data-t="${c.start}" aria-label="${esc(label(c))} ${esc(cam[c.cam].name)} ${at(c.start)}">
       ${stillHTML(c, short(len(c)))}
-      <span class="tx"><span class="t1">${icons(c)}<span class="sd">${esc(label(c))}</span>${said ? '' : camName}</span><span class="t2">${said && camName ? camName + ' · ' : ''}${sub}</span></span></button>`;
+      <span class="tx"><span class="t1">${icons(c)}<span class="sd">${esc(label(c))}</span></span><span class="t2">${camName ? camName + ' · ' : ''}${sub}</span></span></button>`;
   }
   function burstHTML(r) {
     const first = r[0], lastC = r[r.length - 1], key = first.key;
@@ -487,8 +490,8 @@ function mount(host, config) {
     return `<div class="burst${open ? ' open' : ''}" data-key="${esc(key)}">
       <button class="row grp" data-burst="${esc(key)}" data-t="${lastC.start}" aria-label="Burst of ${r.length} clips">
         ${stillHTML(lastC, r.length, 'stack')}
-        <span class="tx"><span class="t1">${tags.length ? ordered(tags).map((t) => svg(t)).join('') : svg('motion')}${r.length} clips${S.pick.size !== 1 ? `<span class="cn">${esc(cam[first.cam].short)}</span>` : ''}</span>
-        <span class="t2">${at(first.start, lastC.end)} · ${kind(tags, r.every((c) => c.sched))}</span></span>
+        <span class="tx"><span class="t1">${tags.length ? ordered(tags).map((t) => svg(t)).join('') : svg('motion')}${r.length} clips</span>
+        <span class="t2">${S.pick.size !== 1 ? `<span class="cn"><span class="cd" style="background:${camDot(first.cam)}"></span>${esc(cam[first.cam].short)}</span> · ` : ''}${at(first.start, lastC.end)} · ${kind(tags, r.every((c) => c.sched))}</span></span>
         ${svg('chev', 'chev')}</button>
       <div class="kids" ${open ? '' : 'hidden'}>${r.slice().reverse().map((c) => rowHTML(c)).join('')}</div></div>`;
   }
@@ -956,17 +959,14 @@ function mount(host, config) {
   // From the palette a tile is copied into a group; in a group it moves, or its x takes it out.
   const tile = (key, inGroup) => { const v = S.views.find((x) => x.key === key); return `<div class="pcam" role="button" data-v="${esc(key)}" style="box-shadow:inset 3px 0 ${camDot(v.ch)},0 1px 3px #0003"`
     + ` title="${v.box ? `Part of ${esc(cam[v.ch].name)}'s picture. ` : ''}Tap for details, drag into a group">`
-    + `${svg('grip', 'gr')}${svg(v.box ? 'part' : 'cam')}${esc(vname(v))}`
+    + `${svg('grip', 'gr')}${svg(v.box ? 'part' : 'cam')}<span class="pn">${esc(cam[v.ch].short)}`
+    + `${S.views.filter((x) => x.ch === v.ch).length > 1 ? `<small>${esc(v.name)}</small>` : ''}</span>`
+    + `<button class="inf" data-info="${esc(key)}" aria-label="What ${esc(vname(v))} watches">${svg('info')}</button>`
     + (inGroup ? `<button class="rm" data-rm="${esc(key)}" aria-label="Take ${esc(vname(v))} out of this group">${svg('x')}</button>` : '') + '</div>'; };
   // Only the kinds its views listen for get a row; scheduled recordings are any camera's
   const rows = (g) => { const has = new Set(S.views.filter((v) => g.views.includes(v.key)).flatMap((v) => v.kinds)); return Object.keys(KINDS).filter((k) => k === 'sched' ? g.views.length : has.has(k)); };
   function drawPrefs() {
-    // By camera (#43): a view is a camera's, and its clips show under that camera in the feed
-    // (a camera with one view is its own heading)
-    ppal.innerHTML = S.cams.map((c) => [c, S.views.filter((v) => v.ch === c.ch)]).filter(([, vs]) => vs.length).map(([c, vs]) => `<div class="pcg">`
-      + (vs.length > 1 ? `<span class="pch"><i style="background:${camDot(c.ch)}"></i>${esc(cam[c.ch].short)}</span>` : '')
-      + vs.map((v) => tile(v.key, false)).join('') + '</div>').join('')
-      + '<div class="phint">Tap a view to see what it watches.</div>';
+    ppal.innerHTML = S.views.map((v) => tile(v.key, false)).join('') + '<div class="phint">Tap a view to see what it watches.</div>';
     plist.innerHTML = draft.map((g, i) => `<div class="pg" data-g="${i}"><header>`
       + `<input value="${esc(g.name)}" aria-label="Group name" maxlength="40">`
       + (draft.length > 1 ? `<button class="pdel" data-del="${i}" aria-label="Remove group">${svg('x')}</button>` : '') + '</header>'
