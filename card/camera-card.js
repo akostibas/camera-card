@@ -186,9 +186,19 @@ svg.f{fill:currentColor;stroke:none}
 .pn{display:flex;flex-direction:column;line-height:1.15}
 .pn small{font-size:11px;font-weight:400;color:var(--mut)}
 .vcam i{width:8px;height:8px;border-radius:4px;display:inline-block}
-#vinfo{position:absolute;inset:0;z-index:9;background:#0009;display:grid;place-items:center;padding:16px}
-#vinfo[hidden]{display:none}
-#vinfo .vi{background:var(--pg);border-radius:14px;width:100%;max-width:560px;max-height:100%;overflow:auto;padding:14px;box-shadow:0 8px 30px #0008}
+#vinfo,#winfo{position:absolute;inset:0;z-index:9;background:#0009;display:grid;place-items:center;padding:16px}
+#vinfo[hidden],#winfo[hidden]{display:none}
+#winfo header{display:flex;align-items:center;gap:8px}
+#winfo h3{flex:1;margin:0;font-size:16px}
+#winfo dl{margin:4px 0 0;font-size:14px}
+#winfo dt{font-size:12px;color:var(--mut);margin-top:12px}
+#winfo dd{margin:4px 0 0}
+#wix{width:32px;height:32px;display:grid;place-items:center;border-radius:16px;color:var(--mut)}
+.rw{position:relative}
+.rw .row{padding-right:48px}
+.ri{position:absolute;right:8px;top:50%;transform:translateY(-50%);width:36px;height:36px;display:grid;place-items:center;border-radius:18px;color:var(--mut)}
+.ri svg{width:20px;height:20px}
+#vinfo .vi,#winfo .vi{background:var(--pg);border-radius:14px;width:100%;max-width:560px;max-height:100%;overflow:auto;padding:14px;box-shadow:0 8px 30px #0008}
 #vinfo header{display:flex;align-items:center;gap:8px;margin-bottom:10px}
 #vinfo h3{flex:1;margin:0;font-size:17px}
 #vix{width:32px;height:32px;display:grid;place-items:center;border-radius:16px;color:var(--mut)}
@@ -270,6 +280,9 @@ const HTML = `
     <button class="chip" id="bset" aria-label="Settings"></button>
   </div>
   <main id="feed"><div id="more"></div></main>
+  <div id="winfo" role="dialog" aria-modal="true" aria-labelledby="wit" hidden><div class="vi">
+    <header><h3 id="wit"></h3><button id="wix" aria-label="Close"></button></header><dl id="wdl"></dl>
+  </div></div>
   <section id="settings" class="panel" hidden>
     <header><h2>Settings</h2><button id="sclose" aria-label="Close"></button></header>
     <nav class="tabs" role="tablist"><button role="tab" data-tab="prefs" aria-selected="true">My feed</button><button role="tab" data-tab="tune" aria-selected="false" hidden>Auto-tune</button><button role="tab" data-tab="desc" aria-selected="false" hidden>Descriptions</button><button role="tab" data-tab="admin" aria-selected="false" hidden>Views setup</button></nav>
@@ -402,6 +415,58 @@ function moments(e, dets) {
     return { ...e, key: `${e.cam}:${m.at}:${m.kind}`, at: m.at, until: Math.min(m.until, e.end), split: true, tags: [m.kind], notes,
       said: [...new Set(notes.filter((n) => n.text).map((n) => n.text))], events: [...new Set(notes.filter((n) => n.event).map((n) => n.event))] };
   });
+}
+// Why a moment was or wasn't alerted and described (#24), from the notes the integration keeps: per view, lines.
+const ONE = { person: 'person', vehicle: 'car', animal: 'animal', doorbell: 'doorbell', motion: 'motion' };
+const SETTINGS_DESC = 'Settings › Descriptions';
+const ALERTED = {
+  sent: (w) => `Alerted ${w.to?.length ? w.to.join(', ') : 'someone'}`,
+  burst: () => 'Not alerted: everyone who gets it had already had a few alerts in this burst (each group’s pace, in Settings › My feed)',
+  false_alarm: () => 'Not alerted: Auto-Tune judged it a false alarm',
+  hours: (w, vn) => `Not alerted: no one gets ${ONE[w.kind] || w.kind} alerts from ${vn} at this time of day (Settings › My feed)`,
+  nobody: (w, vn) => `Not alerted: no one gets ${ONE[w.kind] || w.kind} alerts from ${vn} (Settings › My feed)`,
+  no_view: (w) => `Not alerted: no view watches for a ${ONE[w.kind] || w.kind} on this camera`,
+};
+const LOOKED = {
+  described: 'Described by AI',
+  caption: 'Described by AI for the feed: this view describes these even without an alert',
+  tune: 'Described by AI, to check it for Auto-Tune',
+  cooldown: `Not described: it came within the cooldown after this view’s last description (${SETTINGS_DESC})`,
+  off: `Not described: describing is off (${SETTINGS_DESC})`,
+  motion: 'Not described: motion alone never is',
+  plain: 'Not described: this view’s alerts are always plain',
+  limit: `Not described: today’s limit was used up (${SETTINGS_DESC})`,
+  no_pictures: 'Not described: no pictures came from the camera',
+  no_footage: 'Not described: there was no recording to look at',
+  failed: 'Not described: the AI didn’t answer',
+  none: 'Not described: only alerts are described, unless a view asks for every one',
+};
+const BOXED = {
+  no_footage: () => 'No footage of the outlined part to check',
+  unchanged: () => 'Nothing changed in the outlined part, so nothing more was checked',
+  changed: (w) => ({ asked: `Something changed in the outlined part; AI was asked about ${(w.checked || []).map((x) => EVN.get(x) || x).join(', ')}`,
+    cooldown: `Something changed in the outlined part; AI wasn’t asked, within the cooldown (${SETTINGS_DESC})`,
+    off: `Something changed in the outlined part; AI wasn’t asked, describing is off (${SETTINGS_DESC})`,
+    failed: 'Something changed in the outlined part; AI was asked but didn’t answer' }[w.asked] || 'Something changed in the outlined part'),
+};
+function whyLines(notes, events, vs) {
+  const by = new Map();
+  for (const { why: w } of notes) {
+    if (!w) continue;
+    const v = vs.find((x) => x.key === w.view), vn = v?.name || 'this camera';
+    const lines = by.get(vn) || by.set(vn, []).get(vn);
+    const add = (s) => { if (s && !lines.includes(s)) lines.push(s); };
+    if (w.box) {
+      add(BOXED[w.box]?.(w));
+      const saw = events.filter((x) => x.startsWith(`${w.view}.`)).map((x) => EVN.get(x) || x);
+      if (w.box === 'changed') add(saw.length ? `Saw: ${saw.join(', ')}` : 'None of its events happened');
+      if (w.to?.length) add(`Alerted ${w.to.join(', ')}`);
+    } else {
+      add(ALERTED[w.alert]?.(w, vn));
+      add(LOOKED[w.look]);
+    }
+  }
+  return [...by].map(([view, lines]) => ({ view, lines }));
 }
 // A camera no view knows yet still shows, rather than be lost
 const shown = (e, feed, vs) => kindsOf(e).some((k) => { const v = viewOf(vs, e.cam, k); return v ? !!feed.get(v.key)?.has(k) : true; });
@@ -554,9 +619,10 @@ function mount(host, config) {
     const v = c.box?.view || viewOf(S.views, c.cam, ordered(c.tags)[0] || 'motion');
     const camName = S.pick.size !== 1 ? `<span class="cn"><span class="cd" style="background:${camDot(c.cam)}"></span>${esc(v ? vname(v) : cam[c.cam].short)}</span>` : '';
     const sub = [at(c.at, !c.split && len(c) >= 300 && c.end), ago(c.at)].filter(Boolean).join(' · ');
-    return `<button class="row" data-play="${c.key}" data-t="${c.at}" aria-label="${esc(label(c))} ${esc(cam[c.cam].name)} ${at(c.at)}">
+    return `<div class="rw"><button class="row" data-play="${c.key}" data-t="${c.at}" aria-label="${esc(label(c))} ${esc(cam[c.cam].name)} ${at(c.at)}">
       ${stillHTML(c, short(len(c)))}
-      <span class="tx"><span class="t1">${icons(c)}<span class="sd">${esc(label(c))}</span></span><span class="t2">${camName ? camName + ' · ' : ''}${sub}</span></span></button>`;
+      <span class="tx"><span class="t1">${icons(c)}<span class="sd">${esc(label(c))}</span></span><span class="t2">${camName ? camName + ' · ' : ''}${sub}</span></span></button>`
+      + `<button class="ri" data-why="${c.key}" aria-label="Why this was or wasn’t alerted">${svg('info')}</button></div>`;
   }
   function burstHTML(r) {
     const first = r[0], lastC = r[r.length - 1], key = first.key;
@@ -712,9 +778,26 @@ function mount(host, config) {
       kids.hidden ? S.open.delete(k) : S.open.add(k);
       markPlaying(); return;
     }
+    const w = e.target.closest('[data-why]');
+    if (w) return showWhy(S.byId.get(w.dataset.why));
     const p = e.target.closest('[data-play]');
     if (p) playClip(S.byId.get(p.dataset.play));
   });
+  // ---- why a moment was or wasn't alerted and described (#24)
+  const winfo = $('#winfo');
+  $('#wix').innerHTML = svg('x');
+  $('#wix').addEventListener('click', () => { winfo.hidden = true; });
+  winfo.addEventListener('click', (e) => { if (e.target === winfo) winfo.hidden = true; });
+  function showWhy(c) {
+    if (!c) return;
+    $('#wit').textContent = `${kind(c.tags, c.sched, c.events)} · ${cam[c.cam].short} · ${at(c.at)}`;
+    const groups = whyLines(c.notes || [], c.events, S.views);
+    $('#wdl').innerHTML = !c.split
+      ? '<dd>Home Assistant kept no person, car, animal or doorbell detection for this recording, so no alert was considered. The camera recorded it for motion or on its schedule.</dd>'
+      : groups.length ? groups.map((g) => `<dt>${esc(g.view)}</dt>${g.lines.map((l) => `<dd>${esc(l)}</dd>`).join('')}`).join('')
+        : '<dd>Nothing was saved about this moment: reasons are kept from December 4, 2026 on.</dd>';
+    winfo.hidden = false;
+  }
 
   // ---- player
   const grid = $('#grid'), single = $('#single'), vid = $('#vid'), liveImg = $('#liveimg'), liveBox = $('#live'), seekEl = $('#seek');
