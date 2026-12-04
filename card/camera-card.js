@@ -336,7 +336,7 @@ const KN = { doorbell: 'Rang the bell', person: 'Person', vehicle: 'Vehicle', an
 const ordered = (tags) => ['doorbell', 'person', 'vehicle', 'animal'].filter((t) => tags.includes(t));
 const kind = (tags, sched, evs = []) => [...evs.map((x) => EVN.get(x) || x), sched && 'Scheduled', ...ordered(tags).map((t) => KN[t])].filter(Boolean).join(' · ') || 'Motion';
 // What an alert said about it, when one did; else what a box saw and what the NVR tagged it.
-const label = (c) => c.said.join(' ') || kind(c.tags, c.sched, c.events);
+const label = (c) => c.box ? c.box.events.map((x) => EVN.get(x) || x).join(' · ') : c.said.join(' ') || kind(c.tags, c.sched, c.events);
 const icons = (c) => (c.events.length ? svg('part') : '') + (c.sched ? svg('clock') : '') + (c.tags.length ? ordered(c.tags).map((t) => svg(t)).join('') : c.sched || c.events.length ? '' : svg('motion'));
 const esc = (s) => String(s).replace(/[&<>"]/g, (ch) => `&#${ch.charCodeAt(0)};`);
 
@@ -378,6 +378,11 @@ function feedOf(gs) {
   for (const g of gs) for (const v of g.views) m.set(v, new Set([...m.get(v) || [], ...g.feed]));
   return m;
 }
+// The box events a clip is in this feed for, and their view: the clip is named and worded as those (#47)
+const boxOf = (e, feed, vs) => {
+  const evs = e.events.filter((k) => feed.get(k.split('.')[0])?.has(k));
+  return evs.length ? { view: viewOf(vs, e.cam, evs[0]), events: evs } : null;
+};
 // A camera no view knows yet still shows, rather than be lost
 const shown = (e, feed, vs) => kindsOf(e).some((k) => { const v = viewOf(vs, e.cam, k); return v ? !!feed.get(v.key)?.has(k) : true; });
 
@@ -422,6 +427,7 @@ function mount(host, config) {
     S.byId = new Map(events.map((e) => [e.key, e]));
     // A kind chip asks for those clips, so it overrides the settings; otherwise the settings hide what they hide.
     const fd = feedOf(S.groups);
+    for (const e of events) e.box = boxOf(e, fd, S.views);
     S.hidden = !S.tags.size && !S.showHidden ? events.filter((e) => !shown(e, fd, S.views)) : [];
     S.all = events.filter((e) => S.tags.size ? e.tags.some((t) => S.tags.has(t)) : S.showHidden || shown(e, fd, S.views));
   }
@@ -515,7 +521,7 @@ function mount(host, config) {
   // A camera's name, or on a camera seen as several views, the view's (the street, rather than the doorbell)
   const vname = (v) => S.views.filter((x) => x.ch === v.ch).length > 1 ? v.name : cam[v.ch].short;
   function rowHTML(c) {
-    const v = viewOf(S.views, c.cam, ordered(c.tags)[0] || 'motion');
+    const v = c.box?.view || viewOf(S.views, c.cam, ordered(c.tags)[0] || 'motion');
     const camName = S.pick.size !== 1 ? `<span class="cn"><span class="cd" style="background:${camDot(c.cam)}"></span>${esc(v ? vname(v) : cam[c.cam].short)}</span>` : '';
     const sub = [at(c.start, len(c) >= 300 && c.end), ago(c.start)].filter(Boolean).join(' · ');
     return `<button class="row" data-play="${c.key}" data-t="${c.start}" aria-label="${esc(label(c))} ${esc(cam[c.cam].name)} ${at(c.start)}">

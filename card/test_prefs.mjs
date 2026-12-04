@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 
 const src = readFileSync(new URL('camera-card.js', import.meta.url), 'utf8');
 const helpers = src.slice(src.indexOf('// ---- feed settings'), src.indexOf('class CameraCard'));
-const { groupsFor, feedOf, shown, kindsOf, viewsFor, viewOf, offers, EVN } = new Function(`${helpers}; return { groupsFor, feedOf, shown, kindsOf, viewsFor, viewOf, offers, EVN };`)();
+const { groupsFor, feedOf, shown, kindsOf, viewsFor, viewOf, offers, EVN, boxOf } = new Function(`${helpers}; return { groupsFor, feedOf, shown, kindsOf, viewsFor, viewOf, offers, EVN, boxOf };`)();
 
 const clip = (cam, tags, sched = false) => ({ cam, tags, sched });
 // The integration's views: the doorbell (5) seen as its step and the street; the yard (1) as one view
@@ -66,5 +66,11 @@ fd = feedOf(groupsFor({ groups: [{ name: 'Mail', views: ['mailbox'], feed: ['mai
 assert.ok(!shown({ ...clip(5, ['person']), events: [] }, fd, box), 'a passer-by: hidden');
 assert.ok(shown({ ...clip(5, ['person']), events: ['mailbox.opened'] }, fd, box), 'the mailbox opened: shown under Mail');
 assert.ok(!shown({ ...clip(5, ['person']), events: ['mailbox.near'] }, fd, box), "someone near it: not picked, so hidden");
+// Shown for a box's event: named and worded as it, not as the camera's own view's sidewalk clip
+const both = { ...clip(5, ['person']), events: ['mailbox.near', 'mailbox.opened'], said: ['1 person: walking by.'] };
+const bx = boxOf(both, fd, box);
+assert.equal(bx.view.key, 'mailbox');
+assert.deepEqual(bx.events, ['mailbox.opened'], 'only the events this feed picks');
+assert.equal(boxOf({ ...both, events: ['mailbox.near'] }, fd, box), null, "otherwise the camera's own view's");
 
 console.log('feed settings: ok');
