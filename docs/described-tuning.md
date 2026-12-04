@@ -37,7 +37,8 @@ Start with what stands out:
 ## 2. Get the pictures (free)
 
 `review` also made a folder per moment worth checking: every flagged clip, and an even sample of
-each channel's week (`--sample`). Fill them with the recording's keyframes around that moment:
+each channel's week (`--sample`). A flagged recording gets a folder per sentence written during it,
+since a long recording can hold several alerts and the flag only marks where the viewer paused. Fill them with the recording's keyframes around that moment:
 
 ```sh
 HA_URL=https://... HA_TOKEN=... HA_SSH=user@host uv run alerts/experiments/tune_described.py fetch review/

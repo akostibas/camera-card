@@ -54,10 +54,10 @@ def kind(text):
 
 
 def review(args):
-    rows = [json.loads(line) for line in args.descriptions.read_text().splitlines() if line.strip()]
-    newest = max(r["t"] for r in rows)
+    everything = [json.loads(line) for line in args.descriptions.read_text().splitlines() if line.strip()]
+    newest = max(r["t"] for r in everything)
     since = newest - args.days * 86400
-    rows = sorted((r for r in rows if r["t"] >= since), key=lambda r: r["t"])
+    rows = sorted((r for r in everything if r["t"] >= since), key=lambda r: r["t"])
     flags = []
     if args.reports and args.reports.exists():
         sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "custom_components/reolink"))
@@ -85,7 +85,16 @@ def review(args):
             said = " / ".join(f.get("said") or []) or "(nothing)"
             lines.append(f"| {datetime.fromtimestamp(f['t'], TZ):%m-%d %H:%M} | {f.get('camera', f['ch'])} | {said} "
                          f"| {f.get('shown', '')} | {'; '.join(f['notes']) or '(no note)'} |")
-            moment(out, {"ch": f["ch"], "t": f["t"], "text": said, "before": 10, "after": 15}, f["notes"] or ["(flagged, no note)"])
+            notes = f["notes"] or ["(flagged, no note)"]
+            # A recording can run minutes and the flag sits wherever the viewer paused, so look where each
+            # sentence was written instead; only a clip with none is looked at around the flag.
+            lo = datetime.fromisoformat(f["start"]).timestamp() - 5
+            hi = datetime.fromisoformat(f["end"]).timestamp() + 5 if f.get("end") else f["t"] + 60
+            written = [r for r in everything if r["ch"] == f["ch"] and lo <= r["t"] <= hi]
+            for r in written:
+                moment(out, r, notes)
+            if not written:
+                moment(out, {"ch": f["ch"], "t": f["t"], "text": said, "before": 10, "after": 15}, notes)
         lines.append("")
     (out / "report.md").write_text("\n".join(lines))
     print(out / "report.md")
