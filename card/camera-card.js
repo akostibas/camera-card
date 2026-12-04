@@ -139,6 +139,14 @@ svg.f{fill:currentColor;stroke:none}
 .panel footer button{flex:1;height:44px;border-radius:22px;font-weight:600;background:var(--cell2)}
 #tgo,#psave,#asave{background:var(--acc)!important;color:#fff}
 #aedit{flex:1;min-height:0;margin:8px 16px;padding:10px;resize:none;border-radius:10px;border:.5px solid var(--sep);background:var(--cell);color:inherit;font:12.5px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;tab-size:2;white-space:pre;overflow:auto}
+#dbody{flex:1;min-height:0;overflow:auto;padding:4px 16px}
+.drow{padding:12px 0;border-bottom:.5px solid var(--sep);font-size:15px}
+.drow label{display:flex;align-items:center;gap:8px}
+.drow label span{flex:1}
+.drow input[type=checkbox]{width:20px;height:20px;accent-color:var(--acc)}
+.drow select,.drow input[type=number]{font:inherit;color:inherit;background:var(--cell2);border:.5px solid var(--sep);border-radius:8px;padding:4px 6px;width:auto}
+.drow input[type=number]{width:80px;text-align:right}
+.drow p{margin:4px 0 0;font-size:13px;color:var(--mut)}
 #aerr{margin:6px 16px 0;padding:8px 12px;border-radius:10px;background:#d5518122;font-size:13px}
 #aerr ul{margin:4px 0 0;padding-left:18px}
 .tabs{flex:none;display:flex;gap:4px;padding:8px 16px 0;border-bottom:.5px solid var(--sep)}
@@ -260,7 +268,7 @@ const HTML = `
   <main id="feed"><div id="more"></div></main>
   <section id="settings" class="panel" hidden>
     <header><h2>Settings</h2><button id="sclose" aria-label="Close"></button></header>
-    <nav class="tabs" role="tablist"><button role="tab" data-tab="prefs" aria-selected="true">My feed</button><button role="tab" data-tab="tune" aria-selected="false" hidden>Auto-tune</button><button role="tab" data-tab="admin" aria-selected="false" hidden>Views setup</button></nav>
+    <nav class="tabs" role="tablist"><button role="tab" data-tab="prefs" aria-selected="true">My feed</button><button role="tab" data-tab="tune" aria-selected="false" hidden>Auto-tune</button><button role="tab" data-tab="desc" aria-selected="false" hidden>Describing</button><button role="tab" data-tab="admin" aria-selected="false" hidden>Views setup</button></nav>
     <div class="pane" id="prefs">
       <div class="pscroll" id="pscroll">
       <div class="how">Just for you.<ol><li>Drag views into a group. A view is a camera, or part of one: tap it to see what it watches.</li><li>For each group, tick what shows in your feed and what pushes to your phone.</li></ol>Hidden clips aren't deleted: the filter buttons still find them.</div>
@@ -278,6 +286,11 @@ const HTML = `
       <div class="how">Pick what each camera should tune. Tuning starts at full sensitivity and turns it down while false alarms come more than about once a week. It takes at least two days, so it sees nights too. False alarms stay silent while a camera tunes; its real alerts say [TUNING].</div>
       <div id="tlist"></div>
       <footer><button id="tstop">Cancel tuning</button><button id="tgo">Auto-Tune</button></footer>
+    </div>
+    <div class="pane" id="desc" hidden>
+      <div class="how">How alerts are described for the whole house, and what it costs.</div>
+      <div id="dbody"></div>
+      <footer><button id="dsave">Save</button></footer>
     </div>
     <div class="pane" id="admin" hidden>
       <div class="how">Everyone's views, and how alerts are worded and tuned. Save checks these first: if something's wrong it says what, and nothing changes. A good save takes effect in a few seconds. The last version is kept as camera_alerts.yaml.prev.</div>
@@ -1208,6 +1221,51 @@ function mount(host, config) {
     } catch (e) { toast(`Couldn't ${action} tuning (${errText(e)})`); } finally { T.busy = false; drawTune(); }
   }
   const tuning = (pred) => Object.fromEntries(T.cams.map((c) => [c.ch, Object.keys(c.modes).filter((k) => pred(c, k))]).filter(([, ms]) => ms.length));
+  // Describing (#46): the house's switch, caps and price, as lines in the same settings file
+  const dbody = $('#dbody'), D = { v: null };
+  const EVERY = [[0, 'Any time'], [30, '30 seconds'], [60, '1 minute'], [120, '2 minutes'], [300, '5 minutes'], [600, '10 minutes']];
+  const money = (x) => `$${x < 10 ? x.toFixed(2) : Math.round(x)}`;
+  function costLine(v) {
+    const u = v.usage;
+    if (!u.days) return 'Nothing paid for yet.';
+    const pace = u.days === 1 ? "today's pace" : `the last ${u.days} days' pace`;
+    return `About ${money(u.month)} a month at ${pace}: ${u.calls.toLocaleString()} looks, ${(u.tokens / 1e6).toFixed(1)}M tokens.`;
+  }
+  function drawDesc() {
+    const v = D.v, every = EVERY.some(([s]) => s === v.cooldown) ? EVERY : [...EVERY, [v.cooldown, `${v.cooldown} seconds`]];
+    dbody.innerHTML = `<div class="drow"><label><span>Describe alerts and auto-tune</span><input type="checkbox" data-k="describing"${v.describing ? ' checked' : ''}></label>`
+      + `<p>${v.describing ? esc(costLine(v)) : 'Off: alerts say only what the camera detected, views of part of a picture stay quiet, and auto-tune waits.'}</p></div>`
+      + `<div class="drow"><label><span>Most descriptions a day</span><input type="number" min="0" step="1" data-k="daily_limit" value="${v.daily_limit}"></label>`
+      + `<p>${v.today} today. After that, alerts are worded plainly until tomorrow.</p></div>`
+      + `<div class="drow"><label><span>Alert from each view at most every</span><select data-k="cooldown">${every.map(([s, t]) => `<option value="${s}"${s === v.cooldown ? ' selected' : ''}>${t}</option>`).join('')}</select></label>`
+      + '<p>Detections in between are skipped. A view can set its own in Views setup.</p></div>'
+      + `<div class="drow"><label><span>Price per million tokens</span>$<input type="number" min="0" step="0.01" data-k="price_per_million" value="${v.price_per_million}"></label>`
+      + "<p>Gemini's price, for the estimate above.</p></div>";
+  }
+  async function loadDesc() {
+    dbody.innerHTML = '<div class="end">Loading…</div>';
+    try { D.v = await api('reolink/describing'); drawDesc(); } catch (e) { dbody.innerHTML = `<div class="end">Couldn't load (${esc(errText(e))}).</div>`; }
+  }
+  dbody.addEventListener('change', (e) => {
+    const t = e.target, k = t.dataset.k; if (!k || !D.v) return;
+    D.v[k] = t.type === 'checkbox' ? t.checked : Number(t.value);
+    if (k === 'describing') drawDesc();
+  });
+  $('#dsave').addEventListener('click', async () => {
+    if (!D.v) return;
+    const b = $('#dsave'); b.disabled = true;
+    try {
+      const { describing, daily_limit, cooldown, price_per_million } = D.v;
+      const r = await host.hass.fetchWithAuth('/api/reolink/describing', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ describing, daily_limit, cooldown, price_per_million }) });
+      const body = await r.json().catch(() => ({}));
+      if (r.status === 400 && body.errors) { toast(`Not saved: ${body.errors[0]}`); return; }
+      if (!r.ok) throw new Error(`${r.status}`);
+      A.saved = null; // Views setup reloads the file it changed
+      toast('Saved: alerts pick it up in a few seconds');
+      await loadDesc();
+    } catch (e) { toast(`Couldn't save (${errText(e)})`); } finally { b.disabled = false; }
+  });
+
   // Views setup (#42): the alert settings file as text, checked by the integration before it's saved
   const aedit = $('#aedit'), aerr = $('#aerr'), A = { saved: null };
   const aErrors = (list) => {
@@ -1239,7 +1297,9 @@ function mount(host, config) {
   if (host.hass.user?.is_admin) {
     tabsEl.querySelector('[data-tab=tune]').hidden = false;
     tabsEl.querySelector('[data-tab=admin]').hidden = false;
+    tabsEl.querySelector('[data-tab=desc]').hidden = false;
     onTab.admin = (on) => { if (on) loadAdmin(); };
+    onTab.desc = (on) => { if (on) loadDesc(); };
     onTab.tune = (on) => {
       if (!on) { clearInterval(T.timer); T.timer = null; return; }
       tlist.innerHTML = '<div class="end">Loading…</div>';

@@ -30,6 +30,8 @@ TRIES = 7  # 10s apart: a recording that just began wasn't listed until ~75s aft
 SETTLE = 3  # seconds a box stays still after it changed before it's asked about: the hand is gone  # pictures from a watch, all in one call
 LOOKS = ("describe", "plain")
 DEFAULTS = {"priority": 0, "cooldown": 60}  # each person paces their own phone (#34): this caps describing
+# What the card's Describing tab (#46) changes: top-level lines, so the rest of the file stays as written
+HOUSE = {"describing": True, "daily_limit": 500, "cooldown": 60, "price_per_million": 0.10}
 DESCRIBE_TIMEOUT = 60
 PICTURES = "alert-pictures"  # under www/, so served at /local/alert-pictures/
 FRAMES = "camera-alert-frames"  # under the config folder: a view's pictures from its latest watch
@@ -129,7 +131,7 @@ def views(settings: dict, names: dict | None = None, able: dict | None = None) -
             if watch is None:
                 errors.append(f"{key}: a box needs watch: what it alerts on")
                 continue
-        e = {**DEFAULTS, **{k: cfg[k] for k in DEFAULTS if k in cfg}}
+        e = {**DEFAULTS, "cooldown": settings.get("cooldown", DEFAULTS["cooldown"]), **{k: cfg[k] for k in DEFAULTS if k in cfg}}
         e |= {"key": key, "channel": ch, "look": look, "watch": {}, "captions": captions if look == "describe" else {},
               "title": cfg.get("name") or cfg.get("title") or key.replace("_", " ").capitalize()}
         if box is not None:
@@ -376,8 +378,11 @@ def async_setup_pushes(hass, config_entry) -> None:
     async def _alert(settings: dict, e: dict, trigger: str, at, camera: str | None, who: dict) -> None:
         kind = KIND_OF[trigger]
         # motion is never described, for now: the owner's call (2026-12-02), as it is mostly noise
-        plain = trigger == "Motion" or e["look"] == "plain"
+        plain = trigger == "Motion" or e["look"] == "plain" or settings.get("describing") is False
         boxed = "box" in e
+        if boxed and settings.get("describing") is False:  # only a paid look can tell what's in the box
+            log.info("Alert %s (%s): not checked, describing is off", e["key"], trigger)
+            return
         if boxed:
             if not (got := await _recorded(e, kind, at)):
                 return
