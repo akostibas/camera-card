@@ -248,7 +248,8 @@ def async_setup_pushes(hass, config_entry) -> None:
     log = logging.getLogger(__name__)
     path = hass.config.path(SETTINGS_FILE)
     pace = prefs.Pace()
-    busy: set[str] = set()  # one alert per view at a time, through its cooldown; triggers meanwhile are dropped
+    busy: set[str] = set()  # one alert per view at a time; triggers meanwhile are the same moment, dropped
+    cooling: dict[str, float] = {}  # view -> until when its alerts go out undescribed (#46)
     hosts: dict = {}  # the NVR, once set up
 
     def _read() -> dict:
@@ -375,13 +376,13 @@ def async_setup_pushes(hass, config_entry) -> None:
                 await asyncio.sleep(10)
         return got
 
-    async def _alert(settings: dict, e: dict, trigger: str, at, camera: str | None, who: dict) -> None:
+    async def _alert(settings: dict, e: dict, trigger: str, at, camera: str | None, who: dict, cool: bool = False) -> None:
         kind = KIND_OF[trigger]
         # motion is never described, for now: the owner's call (2026-12-02), as it is mostly noise
-        plain = trigger == "Motion" or e["look"] == "plain" or settings.get("describing") is False
+        plain = trigger == "Motion" or e["look"] == "plain" or settings.get("describing") is False or cool
         boxed = "box" in e
-        if boxed and settings.get("describing") is False:  # only a paid look can tell what's in the box
-            log.info("Alert %s (%s): not checked, describing is off", e["key"], trigger)
+        if boxed and plain:  # only a paid look can tell what's in the box
+            log.info("Alert %s (%s): not checked, %s", e["key"], trigger, "cooling down" if cool else "describing is off")
             return
         if boxed:
             if not (got := await _recorded(e, kind, at)):
@@ -429,8 +430,8 @@ def async_setup_pushes(hass, config_entry) -> None:
         # After the push, so it never delays it: the card shows the same words on this recording.
         if not boxed:  # the camera's own view words its recording
             await _service(DOMAIN, "keep_description", {"channel": e["channel"], "time": at.isoformat(), "text": text})
-        if targets:  # a silent false alarm, or one nobody got, doesn't hold back the next alert
-            await asyncio.sleep(e["cooldown"])
+        if targets and files:  # cooldown caps paid looks; a silent false alarm doesn't hold back the next
+            cooling[e["key"]] = time.time() + e["cooldown"]
 
     async def _run(settings: dict, e: dict, trigger: str, at, camera: str | None) -> None:
         """Alert if anyone pushes this; otherwise unpushed.py, asking the same question, describes it for the card."""
@@ -446,7 +447,7 @@ def async_setup_pushes(hass, config_entry) -> None:
             return
         busy.add(e["key"])
         try:
-            await _alert(settings, e, trigger, at, camera, who)
+            await _alert(settings, e, trigger, at, camera, who, time.time() < cooling.get(e["key"], 0))
         finally:
             busy.discard(e["key"])
 

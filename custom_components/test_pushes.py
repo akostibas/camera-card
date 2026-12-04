@@ -179,10 +179,11 @@ async def main() -> None:
         got = await fire("binary_sensor.yard_person", 15)
         assert [n for n, _ in got] == ["verdict", "app", "keep"], got
         assert got[1][1]["data"]["url"] == "/cams/0?live=camera.yard_fluent"
-        assert await fire("binary_sensor.yard_person", 0.3) == [], "inside the cooldown: dropped"
-        assert await fire("binary_sensor.yard_motion", 0.3) == [], "the cooldown is the view's, whatever it saw"
+        # inside the cooldown (#46): still pushed, but undescribed, so nothing to judge
+        assert [n for n, _ in await fire("binary_sensor.yard_person", 15)] == ["app", "keep"], "inside the cooldown: plain"
+        assert [n for n, _ in await fire("binary_sensor.yard_motion", 15)] == ["app", "keep"]
         await asyncio.sleep(1.2)  # the cooldown is over
-        assert await fire("binary_sensor.yard_person", 15), "after the cooldown: alerts again"
+        assert [n for n, _ in await fire("binary_sensor.yard_person", 15)] == ["verdict", "app", "keep"], "described again"
         await asyncio.sleep(1.2)
 
         got = await fire("binary_sensor.yard_motion", 15)

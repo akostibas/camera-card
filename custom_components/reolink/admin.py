@@ -40,16 +40,20 @@ def set_house(text: str, values: dict) -> str:
 
 
 def usage(days: dict, today: str, price: float) -> dict:
-    """The last MONTH days of paid calls and what a month at that pace costs. days: date -> {calls, tokens}."""
+    """Yesterday's and today's paid calls and their cost, a call's average cost, and a month at the pace of whole
+    days: not today, nor the first day counted, which began whenever counting did. days: date -> {calls, tokens}."""
     from datetime import date, timedelta
 
-    start = (date.fromisoformat(today) - timedelta(days=MONTH - 1)).isoformat()
-    seen = sorted(d for d in days if start <= d <= today)
-    n = (date.fromisoformat(today) - date.fromisoformat(seen[0])).days + 1 if seen else 0
-    calls = sum(days[d]["calls"] for d in seen)
-    tokens = sum(days[d]["tokens"] for d in seen)
-    return {"days": n, "calls": calls, "tokens": tokens,
-            "month": round(tokens / n * MONTH * price / 1e6, 2) if n else None}
+    def day(d):
+        x = days.get(d)
+        return {**x, "cost": x["tokens"] * price / 1e6} if x else None
+
+    calls = sum(x["calls"] for x in days.values())
+    whole = sorted(d for d in days if d < today)[1:][-MONTH:]
+    month = sum(days[d]["tokens"] for d in whole) / len(whole) * MONTH * price / 1e6 if whole else None
+    return {"days": len(whole), "month": month,
+            "yesterday": day((date.fromisoformat(today) - timedelta(days=1)).isoformat()), "today": day(today),
+            "each": sum(x["tokens"] for x in days.values()) / calls * price / 1e6 if calls else None}
 
 
 def check(text: str, names: dict | None = None, able: dict | None = None) -> list[str]:
@@ -224,9 +228,12 @@ if __name__ == "__main__":  # python3 admin.py
     assert set_house(out, {"describing": True}).count("describing: true") == 1
     assert check(set_house(example, {"describing": False, "cooldown": 30}), names) == []
 
-    # a month's cost at the pace of the days seen; older days don't count
+    # what yesterday and today cost, and one call on average
     days = {"2026-10-01": {"calls": 9, "tokens": 9_000_000}, "2026-12-03": {"calls": 10, "tokens": 300_000},
             "2026-12-04": {"calls": 2, "tokens": 100_000}}
-    assert usage(days, "2026-12-04", 0.10) == {"days": 2, "calls": 12, "tokens": 400_000, "month": 0.6}
-    assert usage({}, "2026-12-04", 0.10)["month"] is None
+    u = usage(days, "2026-12-04", 0.10)
+    assert u["yesterday"] == {"calls": 10, "tokens": 300_000, "cost": 0.03} and u["today"]["cost"] == 0.01, u
+    assert abs(u["each"] - 9_400_000 / 21 * 0.10 / 1e6) < 1e-12, u
+    assert u["days"] == 1 and abs(u["month"] - 0.9) < 1e-9, u  # only Dec 3: Oct 1 was the first day counted
+    assert usage({}, "2026-12-04", 0.10) == {"days": 0, "month": None, "yesterday": None, "today": None, "each": None}
     print("ok")
