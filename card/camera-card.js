@@ -27,6 +27,8 @@ const I = {
   cam: '<rect x="2.5" y="6.5" width="14" height="11" rx="2"/><path d="M16.5 10.5l5-3v9l-5-3"/>',
   grip: '<circle cx="9" cy="6" r="1.3"/><circle cx="15" cy="6" r="1.3"/><circle cx="9" cy="12" r="1.3"/><circle cx="15" cy="12" r="1.3"/><circle cx="9" cy="18" r="1.3"/><circle cx="15" cy="18" r="1.3"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.6v.01"/>',
+  part: '<rect x="2.5" y="5" width="19" height="14" rx="2"/><rect x="11" y="10.5" width="7" height="5.5" stroke-dasharray="2 1.6"/>',
   down: '<path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.7a2 2 0 0 0-2 1.7l-1.4 9a2 2 0 0 0 2 2.3zM17 2h3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-3"/>',
 };
 const FILLED = new Set(['play', 'pause', 'prev', 'next', 'grip']);
@@ -121,6 +123,7 @@ svg.f{fill:currentColor;stroke:none}
 .panel>header h2{flex:1;margin:0;font-size:17px}
 .panel>header button{width:36px;height:36px;display:grid;place-items:center;border-radius:18px}
 .panel .how{font-size:13px;color:var(--mut);padding:10px 16px 4px}
+.panel .how ol{margin:4px 0;padding-left:20px}
 #tlist,#plist{flex:1;overflow-y:auto;padding:0 16px}
 .tc{padding:10px 0;border-bottom:.5px solid var(--sep)}
 .tc h3{margin:0 0 6px;font-size:15px;display:flex;align-items:center;gap:6px}
@@ -142,6 +145,8 @@ svg.f{fill:currentColor;stroke:none}
 .tabs button{padding:8px 12px;font-size:14px;font-weight:600;color:var(--mut);border-bottom:2px solid transparent}
 .tabs button[aria-selected=true]{color:var(--txt);border-color:var(--acc)}
 .pane{flex:1;min-height:0;display:flex;flex-direction:column}
+.pscroll{flex:1;min-height:0;overflow-y:auto}
+.pscroll #plist{overflow:visible}
 #plist{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(360px,100%),1fr));gap:14px;align-content:start;padding:14px 16px}
 .pg{padding:12px;border:.5px solid var(--sep);border-radius:14px;min-width:0}
 .pg header{display:flex;align-items:center;gap:6px;margin-bottom:8px}
@@ -151,6 +156,9 @@ svg.f{fill:currentColor;stroke:none}
 #ppal .pcam{height:36px;font-size:13px}
 .pcam .rm{width:22px;height:22px;margin-left:2px;display:grid;place-items:center;border-radius:11px;color:var(--mut)}
 .pcam .rm svg{width:14px;height:14px}
+.pcam .inf{width:24px;height:24px;margin:0 -6px 0 2px;display:grid;place-items:center;border-radius:12px;color:var(--acc)}
+.pcam .inf svg{width:17px;height:17px}
+.pcam:has(.rm) .inf{margin-right:-2px}
 .pcams{display:flex;flex-wrap:wrap;gap:8px;min-height:60px;padding:8px;border-radius:12px;background:var(--cell2);border:1.5px dashed transparent}
 .pcams.over,.pnew.over{border-color:var(--acc)}
 .pcams .none{font-size:13px;color:var(--mut);align-self:center;padding:0 6px}
@@ -158,6 +166,24 @@ svg.f{fill:currentColor;stroke:none}
 .pcam svg{width:18px;height:18px}
 .pcam .gr{color:var(--mut);width:14px}
 .pcam.lift{opacity:.3}
+.pn{display:flex;flex-direction:column;line-height:1.15}
+.pn small{font-size:11px;font-weight:400;color:var(--mut)}
+.vcam i{width:8px;height:8px;border-radius:4px;display:inline-block}
+#vinfo{position:absolute;inset:0;z-index:9;background:#0009;display:grid;place-items:center;padding:16px}
+#vinfo[hidden]{display:none}
+#vinfo .vi{background:var(--pg);border-radius:14px;width:100%;max-width:560px;max-height:100%;overflow:auto;padding:14px;box-shadow:0 8px 30px #0008}
+#vinfo header{display:flex;align-items:center;gap:8px;margin-bottom:10px}
+#vinfo h3{flex:1;margin:0;font-size:17px}
+#vix{width:32px;height:32px;display:grid;place-items:center;border-radius:16px;color:var(--mut)}
+.vpic{position:relative;border-radius:10px;overflow:hidden;background:#000;aspect-ratio:4/3}
+.vpic img{display:block;width:100%;height:100%;object-fit:cover}
+#vbox{position:absolute;border:2px solid #fff;border-radius:3px;box-shadow:0 0 0 999px #0008}
+.vpic .vnone{position:absolute;inset:0;display:grid;place-items:center;color:#fff9;font-size:13px}
+.vpic .vnone[hidden]{display:none}
+.vcam{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--mut);margin:10px 0 2px}
+#vinfo dl{margin:8px 0 0;font-size:14px}
+#vinfo dt{font-size:12px;color:var(--mut);margin-top:10px}
+#vinfo dd{margin:2px 0 0}
 #pghost{position:fixed;z-index:10;pointer-events:none;transform:translate(-50%,-50%) scale(1.06);box-shadow:0 6px 18px #0006}
 .pnew{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:60px;border-radius:14px;border:1.5px dashed var(--sep);color:var(--acc);font-size:14px;font-weight:600}
 .pnew small{font-weight:400;color:var(--mut)}
@@ -170,6 +196,12 @@ svg.f{fill:currentColor;stroke:none}
 .ck{width:24px;height:24px;border-radius:6px;border:2px solid var(--mut);display:inline-grid;place-items:center;vertical-align:middle}
 .ck[aria-pressed=true]{background:var(--acc);border-color:var(--acc)}
 .ck[aria-pressed=true]::after{content:"";width:10px;height:5px;border:2px solid #fff;border-top:0;border-right:0;transform:translateY(-1px) rotate(-45deg)}
+@media (max-width:600px){
+.pcams{gap:6px;padding:6px}
+.pcams .pcam{height:38px;padding:0 4px 0 2px;gap:4px;font-size:13px}
+.pcams .pcam .gr{display:none}
+.pcams .pcam .rm{margin-left:0}
+}
 @media (min-width:900px){
 #app{max-width:none;display:grid;grid-template-columns:minmax(0,1fr) clamp(360px,32vw,460px);grid-template-rows:auto auto minmax(0,1fr)}
 #player{grid-column:1;grid-row:1/4;height:auto;border-right:.5px solid var(--sep)}
@@ -225,9 +257,16 @@ const HTML = `
     <header><h2>Settings</h2><button id="sclose" aria-label="Close"></button></header>
     <nav class="tabs" role="tablist"><button role="tab" data-tab="prefs" aria-selected="true">My feed</button><button role="tab" data-tab="tune" aria-selected="false" hidden>Auto-tune</button><button role="tab" data-tab="admin" aria-selected="false" hidden>Views setup</button></nav>
     <div class="pane" id="prefs">
-      <div class="how">Just for you. Views are what the cameras can tell you about: one camera can have several, like the doorbell's step and the street behind it. Drag views from here into your groups (a view can go in more than one), then pick what each group shows and what it pushes to the Home Assistant app on your phone. Hidden clips aren't deleted: each day lists how many, and the filter buttons above the clips still find them.</div>
+      <div class="pscroll" id="pscroll">
+      <div class="how">Just for you.<ol><li>Drag views into a group. A view is a camera, or part of one: tap it to see what it watches.</li><li>For each group, tick what shows in your feed and what pushes to your phone.</li></ol>Hidden clips aren't deleted: the filter buttons still find them.</div>
       <div id="ppal" aria-label="Views"></div>
       <div id="plist"></div>
+      </div>
+      <div id="vinfo" role="dialog" aria-modal="true" aria-labelledby="vit" hidden><div class="vi">
+        <header><h3 id="vit"></h3><button id="vix" aria-label="Close"></button></header>
+        <div class="vpic"><img id="vimg" alt=""><div id="vbox" hidden></div><div class="vnone" id="vnone" hidden>No picture right now</div></div>
+        <div class="vcam" id="vcamline"></div><dl id="vdl"></dl>
+      </div></div>
       <footer><button id="psave">Save</button></footer>
     </div>
     <div class="pane" id="tune" hidden>
@@ -449,11 +488,10 @@ function mount(host, config) {
   function rowHTML(c) {
     const v = viewOf(S.views, c.cam, ordered(c.tags)[0] || 'motion');
     const camName = S.pick.size !== 1 ? `<span class="cn"><span class="cd" style="background:${camDot(c.cam)}"></span>${esc(v ? vname(v) : cam[c.cam].short)}</span>` : '';
-    const said = c.said.length; // a sentence gets the whole line: the camera's name moves to the line below
     const sub = [at(c.start, len(c) >= 300 && c.end), ago(c.start)].filter(Boolean).join(' · ');
     return `<button class="row" data-play="${c.key}" data-t="${c.start}" aria-label="${esc(label(c))} ${esc(cam[c.cam].name)} ${at(c.start)}">
       ${stillHTML(c, short(len(c)))}
-      <span class="tx"><span class="t1">${icons(c)}<span class="sd">${esc(label(c))}</span>${said ? '' : camName}</span><span class="t2">${said && camName ? camName + ' · ' : ''}${sub}</span></span></button>`;
+      <span class="tx"><span class="t1">${icons(c)}<span class="sd">${esc(label(c))}</span></span><span class="t2">${camName ? camName + ' · ' : ''}${sub}</span></span></button>`;
   }
   function burstHTML(r) {
     const first = r[0], lastC = r[r.length - 1], key = first.key;
@@ -462,8 +500,8 @@ function mount(host, config) {
     return `<div class="burst${open ? ' open' : ''}" data-key="${esc(key)}">
       <button class="row grp" data-burst="${esc(key)}" data-t="${lastC.start}" aria-label="Burst of ${r.length} clips">
         ${stillHTML(lastC, r.length, 'stack')}
-        <span class="tx"><span class="t1">${tags.length ? ordered(tags).map((t) => svg(t)).join('') : svg('motion')}${r.length} clips${S.pick.size !== 1 ? `<span class="cn">${esc(cam[first.cam].short)}</span>` : ''}</span>
-        <span class="t2">${at(first.start, lastC.end)} · ${kind(tags, r.every((c) => c.sched))}</span></span>
+        <span class="tx"><span class="t1">${tags.length ? ordered(tags).map((t) => svg(t)).join('') : svg('motion')}${r.length} clips</span>
+        <span class="t2">${S.pick.size !== 1 ? `<span class="cn"><span class="cd" style="background:${camDot(first.cam)}"></span>${esc(cam[first.cam].short)}</span> · ` : ''}${at(first.start, lastC.end)} · ${kind(tags, r.every((c) => c.sched))}</span></span>
         ${svg('chev', 'chev')}</button>
       <div class="kids" ${open ? '' : 'hidden'}>${r.slice().reverse().map((c) => rowHTML(c)).join('')}</div></div>`;
   }
@@ -773,7 +811,7 @@ function mount(host, config) {
     const isClip = v.mode === 'clip', c = v.clip, ch = isClip ? c.cam : v.cam;
     vid.hidden = !isClip;
     liveImg.hidden = isClip;
-    if (!isClip && liveImg.dataset.cam !== String(ch)) { liveImg.dataset.cam = ch; liveImg.removeAttribute('src'); delete liveImg.dataset.busy; loadPic(liveImg, picture(ch)); }
+    if (!isClip && liveImg.dataset.cam !== String(ch)) { liveImg.dataset.cam = ch; liveImg.removeAttribute('src'); delete liveImg.dataset.busy; delete liveImg.dataset.shown; loadCam(liveImg, ch); }
     if (!isClip) drawStream(ch);
     setText($('#cap'), isClip ? (v.status || '') : picture(ch) ? '' : 'No live view for this camera');
     setText($('#vcam'), isClip ? `${cam[ch].name} · ${label(c)}` : cam[ch].name);
@@ -819,7 +857,7 @@ function mount(host, config) {
     const tiles = [...grid.children].filter((t) => !(t.hidden = S.pick.size > 0 && !S.pick.has(+t.dataset.cam)));
     const cols = tiles.length > 2 ? 2 : 1; // two 16:9 pictures fit the player best stacked
     grid.style.gridTemplate = `repeat(${Math.ceil(tiles.length / cols)}, 1fr) / repeat(${cols}, 1fr)`;
-    for (const t of tiles) { const img = t.querySelector('img'); if (!img.getAttribute('src')) loadPic(img, picture(+t.dataset.cam)); }
+    for (const t of tiles) { const img = t.querySelector('img'); if (!img.getAttribute('src')) loadCam(img, +t.dataset.cam); }
   }
   // Camera pictures: entity_picture is a fresh snapshot each fetch; its token rotates every 5 min.
   function loadPic(img, p) {
@@ -827,11 +865,32 @@ function mount(host, config) {
     img.dataset.busy = Date.now();
     img.src = p + (p.includes('?') ? '&' : '?') + 't=' + Date.now();
   }
+  // The grid's pictures come from what the server holds in memory: at once, where the camera takes 2-4s.
+  // A camera it doesn't hold (404) uses the camera's own picture for a minute before asking again.
+  const noLatest = new Map();
+  async function loadCam(img, ch) {
+    if (Date.now() - (img.dataset.busy || 0) < 10000 || Date.now() - (img.dataset.shown || 0) < 3000) return;
+    if (Date.now() - (noLatest.get(ch) || 0) > 60000) {
+      img.dataset.busy = Date.now();
+      try {
+        const r = await host.hass.fetchWithAuth(`/api/reolink/latest/${ch}?small=1`);
+        if (r.ok) {
+          const old = img.getAttribute('src') || '';
+          img.src = URL.createObjectURL(await r.blob());
+          if (old.startsWith('blob:')) URL.revokeObjectURL(old);
+          img.dataset.shown = Date.now();
+          return;
+        }
+      } catch { /* the camera's own picture */ }
+      noLatest.set(ch, Date.now()); delete img.dataset.busy;
+    }
+    loadPic(img, picture(ch));
+  }
   const done = (e) => { if (e.target.tagName === 'IMG') delete e.target.dataset.busy; };
   for (const ev of ['load', 'error']) { grid.addEventListener(ev, done, true); liveImg.addEventListener(ev, done); }
   function tickPictures() {
-    if (S.view.mode === 'grid') for (const t of grid.children) if (!t.hidden) loadPic(t.querySelector('img'), picture(+t.dataset.cam));
-    if (S.view.mode === 'live' && !liveBox.firstElementChild) loadPic(liveImg, picture(S.view.cam));
+    if (S.view.mode === 'grid') for (const t of grid.children) if (!t.hidden) loadCam(t.querySelector('img'), +t.dataset.cam);
+    if (S.view.mode === 'live' && !liveBox.firstElementChild) loadCam(liveImg, S.view.cam);
     applySound(); // a live stream that just connected starts muted
   }
 
@@ -922,15 +981,18 @@ function mount(host, config) {
     draft = S.groups.map((g) => ({ ...g, views: [...g.views], feed: [...g.feed], push: [...g.push] }));
     drawPrefs(); setEl.hidden = false; showTab('prefs');
   });
-  $('#sclose').addEventListener('click', () => { setEl.hidden = true; showTab('prefs'); });
+  $('#sclose').addEventListener('click', () => { closeInfo(); setEl.hidden = true; showTab('prefs'); });
 
   // My feed: each person's groups of views and the kinds of clip each shows, saved per Home Assistant user
   const plist = $('#plist');
   let draft = [];
   const ppal = $('#ppal');
   // From the palette a tile is copied into a group; in a group it moves, or its x takes it out.
-  const tile = (key, inGroup) => { const v = S.views.find((x) => x.key === key); return `<div class="pcam" role="button" data-v="${esc(key)}" style="box-shadow:inset 3px 0 ${camDot(v.ch)},0 1px 3px #0003">`
-    + `${svg('grip', 'gr')}${svg('cam')}${esc(vname(v))}`
+  const tile = (key, inGroup) => { const v = S.views.find((x) => x.key === key); return `<div class="pcam" role="button" data-v="${esc(key)}" style="box-shadow:inset 3px 0 ${camDot(v.ch)},0 1px 3px #0003"`
+    + ` title="${v.box ? `Part of ${esc(cam[v.ch].name)}'s picture. ` : ''}Tap for details, drag into a group">`
+    + `${svg('grip', 'gr')}${svg(v.box ? 'part' : 'cam')}<span class="pn">${esc(cam[v.ch].short)}`
+    + `${S.views.filter((x) => x.ch === v.ch).length > 1 ? `<small>${esc(v.name)}</small>` : ''}</span>`
+    + `<button class="inf" data-info="${esc(key)}" aria-label="What ${esc(vname(v))} watches">${svg('info')}</button>`
     + (inGroup ? `<button class="rm" data-rm="${esc(key)}" aria-label="Take ${esc(vname(v))} out of this group">${svg('x')}</button>` : '') + '</div>'; };
   // Only the kinds its views listen for get a row; scheduled recordings are any camera's
   const rows = (g) => { const has = new Set(S.views.filter((v) => g.views.includes(v.key)).flatMap((v) => v.kinds)); return Object.keys(KINDS).filter((k) => k === 'sched' ? g.views.length : has.has(k)); };
@@ -971,19 +1033,67 @@ function mount(host, config) {
       draft.splice(+d.dataset.del, 1); // its views stay in the palette
       drawPrefs();
     } else if (e.target.closest('.pnew')) {
-      keepNames(); newGroup(); drawPrefs(); plist.scrollTop = plist.scrollHeight;
+      keepNames(); newGroup(); drawPrefs(); pscroll.scrollTop = pscroll.scrollHeight;
     }
   });
-  // Pointer events rather than HTML drag-and-drop, which phones don't do.
-  let drag = null;
+  // ---- view info (#43): what a view watches, from a tap on its tile
+  const vinfo = $('#vinfo'), vimg = $('#vimg'), vbox = $('#vbox');
+  const KEMOJI = { person: '🚶', vehicle: '🚗', animal: '🐕', doorbell: '🔔' };
+  $('#vix').innerHTML = svg('x');
+  let vinfoSeq = 0;
+  const closeInfo = () => { vinfo.hidden = true; vinfoSeq++; if (vimg.src.startsWith('blob:')) URL.revokeObjectURL(vimg.src); vimg.removeAttribute('src'); };
+  $('#vix').addEventListener('click', closeInfo);
+  vinfo.addEventListener('click', (e) => { if (e.target === vinfo) closeInfo(); });
+  async function showInfo(key) {
+    const v = S.views.find((x) => x.key === key); if (!v) return;
+    const c = cam[v.ch], my = ++vinfoSeq;
+    $('#vit').textContent = vname(v);
+    $('#vcamline').innerHTML = `<i style="background:${camDot(v.ch)}"></i>${esc(c.name)} camera · ${v.box ? 'part of its picture, outlined' : 'its whole picture'}`;
+    const alerts = !v.push ? 'Not set up to send alerts yet.'
+      : v.box ? `Only when someone is seen and the answer to “${esc(v.ask)}” is yes.`
+      : v.look === 'plain' ? 'In plain words, like “Person detected”.' : 'Described by AI: who or what, doing what.';
+    $('#vdl').innerHTML = `<dt>Listens for</dt><dd>${v.kinds.map((k) => `${KEMOJI[k] ? `${KEMOJI[k]} ` : ''}${KINDS[k]}`).join(', ')}</dd>`
+      + `<dt>Alerts</dt><dd>${alerts}</dd>`;
+    const b = v.box;
+    vbox.hidden = !b;
+    if (b) Object.assign(vbox.style, { left: `${b[0] * 100}%`, top: `${b[1] * 100}%`, width: `${(b[2] - b[0]) * 100}%`, height: `${(b[3] - b[1]) * 100}%` });
+    $('#vnone').hidden = true; vimg.removeAttribute('src');
+    vinfo.hidden = false;
+    // the camera's newest frame, held in memory on the server: at once; else the camera's own picture
+    let src = null;
+    try { const r = await host.hass.fetchWithAuth(`/api/reolink/latest/${v.ch}`); if (r.ok) src = URL.createObjectURL(await r.blob()); } catch { /* fall back */ }
+    if (my !== vinfoSeq) { if (src) URL.revokeObjectURL(src); return; }
+    src ||= picture(v.ch);
+    if (src) vimg.src = src; else $('#vnone').hidden = false;
+  }
+  vimg.addEventListener('load', () => { vimg.parentElement.style.aspectRatio = `${vimg.naturalWidth} / ${vimg.naturalHeight}`; });
+  vimg.addEventListener('error', () => { if (!vinfo.hidden && vimg.getAttribute('src')) $('#vnone').hidden = false; });
+
+  // Pointer events rather than HTML drag-and-drop, which phones don't do. A tile lifts once the finger
+  // moves; let go before that and it was a tap, which opens the view's info.
+  let drag = null, press = null, edge = 0, edgeRaf = 0, lastPt = null;
+  const pscroll = $('#pscroll');
+  function edgeScroll() {
+    if (!drag || !edge) { edgeRaf = 0; return; }
+    pscroll.scrollTop += edge;
+    moveDrag(lastPt);
+    edgeRaf = requestAnimationFrame(edgeScroll);
+  }
   function moveDrag(e) {
+    if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 6) { const p = press; press = null; lift(p.c, e); }
     if (!drag) return;
+    lastPt = { clientX: e.clientX, clientY: e.clientY };
+    const b = pscroll.getBoundingClientRect(), zone = 64;
+    edge = e.clientY > b.bottom - zone ? Math.ceil((e.clientY - b.bottom + zone) / 4)
+      : e.clientY < b.top + zone ? -Math.ceil((b.top + zone - e.clientY) / 4) : 0;
+    if (edge && !edgeRaf) edgeRaf = requestAnimationFrame(edgeScroll);
     drag.ghost.style.left = `${e.clientX}px`; drag.ghost.style.top = `${e.clientY}px`;
     const at = root.elementFromPoint(e.clientX, e.clientY);
     const over = at?.closest('.pnew') || at?.closest('.pg')?.querySelector('.pcams') || null;
     if (over !== drag.over) { drag.over?.classList.remove('over'); over?.classList.add('over'); drag.over = over; }
   }
-  function endDrag() {
+  function endDrag(e) {
+    if (press) { const { c } = press; press = null; if (e.type === 'pointerup') showInfo(c.dataset.v); return; }
     if (!drag) return;
     const { key, ghost, over, c, from } = drag; drag = null;
     ghost.remove(); c.classList.remove('lift'); over?.classList.remove('over');
@@ -997,11 +1107,14 @@ function mount(host, config) {
   function startDrag(e) {
     const c = e.target.closest('.pcam'); if (!c || e.target.closest('[data-rm]')) return;
     e.preventDefault();
+    press = { c, x: e.clientX, y: e.clientY };
+    c.setPointerCapture(e.pointerId);
+  }
+  function lift(c, e) {
     const ghost = c.cloneNode(true); ghost.id = 'pghost'; setEl.append(ghost);
     const g = c.closest('.pg');
     drag = { c, key: c.dataset.v, ghost, over: null, from: g ? +g.dataset.g : null };
-    c.classList.add('lift'); c.setPointerCapture(e.pointerId);
-    moveDrag(e);
+    c.classList.add('lift');
   }
   for (const el of [ppal, plist]) {
     el.addEventListener('pointerdown', startDrag);

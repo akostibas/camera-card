@@ -46,4 +46,7 @@ with tempfile.TemporaryDirectory() as d:
     calm = alert_frames.held_box(s, m, now + 0.5, now + 11.5, [0.6, 0.1, 0.95, 0.5], Path(d, "pics"))
     assert calm["files"] == [], "elsewhere: nothing to ask about"
     assert alert_frames.held_box(rolling.Feed("empty", lambda: ""), None, now, now + 5, box, Path(d, "pics")) is None
+    at, jpg = m.latest(width=640)
+    assert now + 11 < at <= now + 12 and jpg[:2] == b"\xff\xd8", "the newest frame, as a JPEG (#43)"
+    assert rolling.Feed("empty", lambda: "").latest() is None
     print("rolling: ok")

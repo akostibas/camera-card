@@ -4,6 +4,7 @@ A boxed view looks here first: the seconds around a detection are ready at once,
 fresh recording only ~75s later. Packets are kept compressed (~0.3 Mbit/s small, ~3 full); they are
 decoded only when someone asks. Each feed reconnects by itself; a feed down a minute is logged.
 """
+import io
 import logging
 import threading
 import time
@@ -93,6 +94,7 @@ class Feed:
         if extra:
             dec.extradata = extra
         k_wall, _, k_pts, _ = packets[starts[-1]]
+        w = k_wall
         for w, data, pts, _ in packets[starts[-1]:]:
             if w > t1 + 2:  # decoders hold a frame or two back
                 break
@@ -103,6 +105,28 @@ class Feed:
                 at = k_wall + float((f.pts - k_pts) * tb) if f.pts is not None else w
                 if t0 <= at <= t1:
                     yield at, f
+        else:  # ran out of packets: the frames the decoder held back
+            for f in dec.decode(None):
+                at = k_wall + float((f.pts - k_pts) * tb) if f.pts is not None else w
+                if t0 <= at <= t1:
+                    yield at, f
+
+    def latest(self, width: int = 1280) -> tuple[float, bytes] | None:
+        """(wall seconds, JPEG) of the newest frame held, or None before any. Blocking: decodes from a keyframe."""
+        with self._lock:
+            end = self._packets[-1][0] if self._packets else None
+        if end is None:
+            return None
+        last = None
+        for last in self.frames(end - 1, end + 1):
+            pass
+        if last is None:
+            return None
+        at, f = last
+        w = min(width, f.width)
+        out = io.BytesIO()
+        f.reformat(width=w, height=round(w * f.height / f.width / 2) * 2).to_image().save(out, "JPEG", quality=80)
+        return at, out.getvalue()
 
 
 def grey_box(frame, box: list[float], side: int) -> np.ndarray:

@@ -46,8 +46,8 @@ def wants_push(prefs: dict, view: dict, kind: str) -> bool:
 
 def card_views(found: list[dict]) -> list[dict]:
     """The views (pushes.views) for the card, in its kinds: each can push what it covers."""
-    return [{"key": e["key"], "ch": e["channel"], "name": e["title"], "kinds": [VIEW_KIND[k] for k in e["kinds"]]}
-            | ({"box": True} if "box" in e else {}) for e in found]
+    return [{"key": e["key"], "ch": e["channel"], "name": e["title"], "kinds": [VIEW_KIND[k] for k in e["kinds"]],
+             "look": e.get("look", "describe")} | ({"box": e["box"], "ask": e["ask"]} if "box" in e else {}) for e in found]
 
 
 def _store(hass):
@@ -161,6 +161,9 @@ if __name__ == "__main__":  # python3 prefs.py
     assert not wants_push(p, {"key": "attic", "channel": 7}, "doorbell"), "a view in no group pushes nothing"
     assert not wants_push({}, street, "person") and not wants_push({"groups": []}, street, "person")
     assert card_views([{"key": "doorbell", "channel": 5, "title": "Front door", "kinds": ["visitor", "motion"]}]) == \
-        [{"key": "doorbell", "ch": 5, "name": "Front door", "kinds": ["doorbell", "motion"]}]
+        [{"key": "doorbell", "ch": 5, "name": "Front door", "kinds": ["doorbell", "motion"], "look": "describe"}]
+    mail = {"key": "mail", "channel": 5, "title": "Mail", "kinds": ["person"], "look": "describe", "box": [0, 0, 0.5, 0.5], "ask": "Mail?"}
+    assert card_views([mail])[0] == {"key": "mail", "ch": 5, "name": "Mail", "kinds": ["person"], "look": "describe",
+                                          "box": [0, 0, 0.5, 0.5], "ask": "Mail?"}, "the card shows a box and its question (#43)"
     assert set(CARD_KIND.values()) == set(VIEW_KIND.values()) == set(PUSH_KINDS)
     print("ok")
