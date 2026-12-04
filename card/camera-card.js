@@ -1232,7 +1232,7 @@ function mount(host, config) {
     const u = v.usage;
     if (!u.days) return 'No activity yet.';
     const since = u.days === 1 ? 'today' : `the last ${u.days} days`;
-    return `About ${money(u.month)} a month, based on ${since} (${u.calls.toLocaleString()} checks, ${(u.tokens / 1e6).toFixed(1)}M tokens).`;
+    return `About ${money(u.month)} a month, based on ${since} (${u.calls.toLocaleString()} checks, ${u.tokens < 1e6 ? `${Math.round(u.tokens / 1e3)}K` : `${(u.tokens / 1e6).toFixed(1)}M`} tokens).`;
   }
   function drawDesc() {
     const v = D.v, every = EVERY.some(([s]) => s === v.cooldown) ? EVERY : [...EVERY, [v.cooldown, `${v.cooldown} seconds`]];
