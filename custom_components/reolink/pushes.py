@@ -29,7 +29,7 @@ LAG = 22  # seconds the NVR's recording runs behind live (~20, measured 2026-12-
 TRIES = 7  # 10s apart: a recording that just began wasn't listed until ~75s after the detection (2026-12-03)
 SETTLE = 3  # seconds a box stays still after it changed before it's asked about: the hand is gone  # pictures from a watch, all in one call
 LOOKS = ("describe", "plain")
-DEFAULTS = {"priority": 0, "cooldown": 600}
+DEFAULTS = {"priority": 0, "cooldown": 60}  # each person paces their own phone (#34): this caps describing
 DESCRIBE_TIMEOUT = 60
 PICTURES = "alert-pictures"  # under www/, so served at /local/alert-pictures/
 FRAMES = "camera-alert-frames"  # under the config folder: a view's pictures from its latest watch
@@ -524,7 +524,7 @@ if __name__ == "__main__":  # python3 pushes.py
                         "captions": {}, "look": "describe", "title": "Front door", "priority": 1, "cooldown": 0}
     assert found[1]["watch"] == {"person": 5, "vehicle": 10} and found[1]["captions"] == {"person": 130}, "default seconds"
     assert found[2]["kinds"] == list(KINDS) and found[2]["look"] == "plain", "a view without watch takes the rest"
-    assert found[2]["title"] == "Side yard" and found[2]["cooldown"] == 600
+    assert found[2]["title"] == "Side yard" and found[2]["cooldown"] == 60
     assert errors == ["side_yard: push does nothing now: each person picks what reaches their phone in the card's Settings",
                       "attic: no camera called Attic (the NVR has doorbell, side yard)"], errors
     assert route(found, 5, "vehicle")["key"] == "street" and route(found, 5, "visitor")["key"] == "front_door"

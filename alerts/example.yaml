@@ -83,7 +83,7 @@ state_checks:
 #   captions       detections it describes in the card's feed when they don't alert anyone, and how many
 #                  seconds of their recording to describe, e.g. {person: 130}. Each one costs a model call
 #   priority       below 0: the alert arrives quietly, without breaking through Focus (default 0)
-#   cooldown       seconds to ignore this view's detections after an alert (default 600)
+#   cooldown       seconds to ignore this view's detections after an alert (default 60)
 #
 # How to describe it:
 #   scene          one-line description of the view, sent with the pictures
