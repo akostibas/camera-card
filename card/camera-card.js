@@ -1227,7 +1227,7 @@ function mount(host, config) {
   const money = (x) => `$${x < 10 ? x.toFixed(2) : Math.round(x)}`;
   function costLine(v) {
     const u = v.usage;
-    if (!u.days) return 'Nothing paid for yet.';
+    if (!u.days) return 'No looks counted yet.';
     const pace = u.days === 1 ? "today's pace" : `the last ${u.days} days' pace`;
     return `About ${money(u.month)} a month at ${pace}: ${u.calls.toLocaleString()} looks, ${(u.tokens / 1e6).toFixed(1)}M tokens.`;
   }
