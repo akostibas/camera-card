@@ -1241,7 +1241,7 @@ function mount(host, config) {
       + `<div class="drow${off}"><label><span>Daily description limit</span><input type="number" min="0" step="1" data-k="daily_limit" value="${v.daily_limit}"${dis}></label>`
       + `<p>${v.today} used today. After that, basic alerts until tomorrow.${capLine(v)}</p></div>`
       + `<div class="drow${off}"><label><span>At most, describe images from each camera every</span><select data-k="cooldown"${dis}>${every.map(([s, t]) => `<option value="${s}"${s === v.cooldown ? ' selected' : ''}>${t}</option>`).join('')}</select></label>`
-      + '<p>Alerts in between still arrive, as basic alerts. A view can set its own in Views setup.</p></div>'
+      + '<p>Alerts in between still arrive, as basic alerts.</p></div>'
       + `<div class="drow${off}"><label><span>Price per million tokens</span>$<input type="number" min="0" step="0.01" data-k="price_per_million" value="${v.price_per_million}"${dis}></label>`
       + `<p>For the estimate above (<a href="${PRICING}" target="_blank" rel="noopener">check Gemini pricing</a>).</p></div>`;
   }
