@@ -137,7 +137,7 @@ svg.f{fill:currentColor;stroke:none}
 .tm .st.on{color:var(--acc)}
 .panel footer{flex:none;display:flex;gap:8px;padding:10px 16px calc(12px + env(safe-area-inset-bottom,0px));border-top:.5px solid var(--sep)}
 .panel footer button{flex:1;height:44px;border-radius:22px;font-weight:600;background:var(--cell2)}
-#tgo,#psave,#asave{background:var(--acc)!important;color:#fff}
+#tgo,#psave,#asave,#dsave{background:var(--acc)!important;color:#fff}
 #aedit{flex:1;min-height:0;margin:8px 16px;padding:10px;resize:none;border-radius:10px;border:.5px solid var(--sep);background:var(--cell);color:inherit;font:12.5px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;tab-size:2;white-space:pre;overflow:auto}
 #dbody{flex:1;min-height:0;overflow:auto;padding:4px 16px}
 .drow{padding:12px 0;border-bottom:.5px solid var(--sep);font-size:15px}
@@ -147,6 +147,8 @@ svg.f{fill:currentColor;stroke:none}
 .drow select,.drow input[type=number]{font:inherit;color:inherit;background:var(--cell2);border:.5px solid var(--sep);border-radius:8px;padding:4px 6px;width:auto}
 .drow input[type=number]{width:80px;text-align:right}
 .drow p{margin:4px 0 0;font-size:13px;color:var(--mut)}
+.drow p a{color:var(--acc)}
+.drow.off{opacity:.4}
 #aerr{margin:6px 16px 0;padding:8px 12px;border-radius:10px;background:#d5518122;font-size:13px}
 #aerr ul{margin:4px 0 0;padding-left:18px}
 .tabs{flex:none;display:flex;gap:4px;padding:8px 16px 0;border-bottom:.5px solid var(--sep)}
@@ -268,7 +270,7 @@ const HTML = `
   <main id="feed"><div id="more"></div></main>
   <section id="settings" class="panel" hidden>
     <header><h2>Settings</h2><button id="sclose" aria-label="Close"></button></header>
-    <nav class="tabs" role="tablist"><button role="tab" data-tab="prefs" aria-selected="true">My feed</button><button role="tab" data-tab="tune" aria-selected="false" hidden>Auto-tune</button><button role="tab" data-tab="desc" aria-selected="false" hidden>Describing</button><button role="tab" data-tab="admin" aria-selected="false" hidden>Views setup</button></nav>
+    <nav class="tabs" role="tablist"><button role="tab" data-tab="prefs" aria-selected="true">My feed</button><button role="tab" data-tab="tune" aria-selected="false" hidden>Auto-tune</button><button role="tab" data-tab="desc" aria-selected="false" hidden>Descriptions</button><button role="tab" data-tab="admin" aria-selected="false" hidden>Views setup</button></nav>
     <div class="pane" id="prefs">
       <div class="pscroll" id="pscroll">
       <div class="how">Just for you.<ol><li>Drag views into a group. A view is a camera, or part of one: tap it to see what it watches.</li><li>For each group, tick what shows in your feed and what pushes to your phone.</li></ol>Hidden clips aren't deleted: the filter buttons still find them.</div>
@@ -288,7 +290,7 @@ const HTML = `
       <footer><button id="tstop">Cancel tuning</button><button id="tgo">Auto-Tune</button></footer>
     </div>
     <div class="pane" id="desc" hidden>
-      <div class="how">How alerts are described for the whole house, and what it costs.</div>
+      <div class="how">AI alert descriptions and their cost, for the whole house.</div>
       <div id="dbody"></div>
       <footer><button id="dsave">Save</button></footer>
     </div>
@@ -1224,23 +1226,25 @@ function mount(host, config) {
   // Describing (#46): the house's switch, caps and price, as lines in the same settings file
   const dbody = $('#dbody'), D = { v: null };
   const EVERY = [[0, 'Any time'], [30, '30 seconds'], [60, '1 minute'], [120, '2 minutes'], [300, '5 minutes'], [600, '10 minutes']];
+  const PRICING = 'https://ai.google.dev/gemini-api/docs/pricing#gemini-decision';
   const money = (x) => `$${x < 10 ? x.toFixed(2) : Math.round(x)}`;
   function costLine(v) {
     const u = v.usage;
-    if (!u.days) return 'No looks counted yet.';
-    const pace = u.days === 1 ? "today's pace" : `the last ${u.days} days' pace`;
-    return `About ${money(u.month)} a month at ${pace}: ${u.calls.toLocaleString()} looks, ${(u.tokens / 1e6).toFixed(1)}M tokens.`;
+    if (!u.days) return 'No activity yet.';
+    const since = u.days === 1 ? 'today' : `the last ${u.days} days`;
+    return `About ${money(u.month)} a month, based on ${since} (${u.calls.toLocaleString()} checks, ${(u.tokens / 1e6).toFixed(1)}M tokens).`;
   }
   function drawDesc() {
     const v = D.v, every = EVERY.some(([s]) => s === v.cooldown) ? EVERY : [...EVERY, [v.cooldown, `${v.cooldown} seconds`]];
-    dbody.innerHTML = `<div class="drow"><label><span>Describe alerts and auto-tune</span><input type="checkbox" data-k="describing"${v.describing ? ' checked' : ''}></label>`
-      + `<p>${v.describing ? esc(costLine(v)) : 'Off: alerts say only what the camera detected, views of part of a picture stay quiet, and auto-tune waits.'}</p></div>`
-      + `<div class="drow"><label><span>Most descriptions a day</span><input type="number" min="0" step="1" data-k="daily_limit" value="${v.daily_limit}"></label>`
-      + `<p>${v.today} today. After that, alerts are worded plainly until tomorrow.</p></div>`
-      + `<div class="drow"><label><span>Alert from each view at most every</span><select data-k="cooldown">${every.map(([s, t]) => `<option value="${s}"${s === v.cooldown ? ' selected' : ''}>${t}</option>`).join('')}</select></label>`
-      + '<p>Detections in between are skipped. A view can set its own in Views setup.</p></div>'
-      + `<div class="drow"><label><span>Price per million tokens</span>$<input type="number" min="0" step="0.01" data-k="price_per_million" value="${v.price_per_million}"></label>`
-      + "<p>Gemini's price, for the estimate above.</p></div>";
+    const off = v.describing ? '' : ' off', dis = v.describing ? '' : ' disabled';
+    dbody.innerHTML = `<div class="drow"><label><span>Enable descriptions and auto-tune</span><input type="checkbox" data-k="describing"${v.describing ? ' checked' : ''}></label>`
+      + `<p>${v.describing ? esc(costLine(v)) : 'Basic alerts only. Alerts that watch part of a picture, and auto-tune, are paused.'}</p></div>`
+      + `<div class="drow${off}"><label><span>Daily description limit</span><input type="number" min="0" step="1" data-k="daily_limit" value="${v.daily_limit}"${dis}></label>`
+      + `<p>${v.today} used today. After that, basic alerts until tomorrow.</p></div>`
+      + `<div class="drow${off}"><label><span>At most, describe images from each camera every</span><select data-k="cooldown"${dis}>${every.map(([s, t]) => `<option value="${s}"${s === v.cooldown ? ' selected' : ''}>${t}</option>`).join('')}</select></label>`
+      + '<p>Alerts in between still arrive, as basic alerts. A view can set its own in Views setup.</p></div>'
+      + `<div class="drow${off}"><label><span>Price per million tokens</span>$<input type="number" min="0" step="0.01" data-k="price_per_million" value="${v.price_per_million}"${dis}></label>`
+      + `<p>For the estimate above (<a href="${PRICING}" target="_blank" rel="noopener">check Gemini pricing</a>).</p></div>`;
   }
   async function loadDesc() {
     dbody.innerHTML = '<div class="end">Loading…</div>';
