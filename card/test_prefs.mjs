@@ -78,12 +78,16 @@ const S0 = 1_000_000;
 const rec = { cam: 1, start: S0, end: S0 + 300e3, tags: ['animal', 'person'], key: '1:x', notes: [
   { t: S0 + 20e3, event: 'yard.feeder' }, { t: S0 + 21e3, text: 'A bird at the feeder.' }, { t: S0 + 200e3, event: 'yard.bath' }] };
 const det = (ch, kind, a, b) => ({ ch, kind, start: S0 + a * 1e3, end: S0 + b * 1e3 });
-const dets = [det(1, 'animal', 20, 25), det(1, 'animal', 50, 60), det(1, 'person', 55, 58), det(5, 'person', 100, 110),
+const dets = [det(1, 'animal', 20, 25), det(1, 'animal', 50, 60), det(5, 'person', 100, 110),
   det(1, 'animal', 200, 230), det(1, 'animal', -400, -300)];
 const ms = moments(rec, dets);
 assert.deepEqual(ms.map((m) => (m.at - S0) / 1e3), [20, 200], 'within 45s of the last: the same moment; other cameras and recordings: not');
-assert.deepEqual(ms[0].tags, ['animal', 'person']);
+assert.deepEqual(ms[0].tags, ['animal']);
 assert.deepEqual([ms[0].events, ms[0].said, ms[1].events], [['yard.feeder'], ['A bird at the feeder.'], ['yard.bath']]);
+// A street: cars every few seconds chain into one moment, and a person at the mailbox is still their own
+const st = moments({ ...rec, notes: [{ t: S0 + 160e3, event: 'mailbox.near' }] },
+  [det(1, 'vehicle', 5, 15), det(1, 'vehicle', 40, 50), det(1, 'vehicle', 80, 90), det(1, 'person', 160, 170), det(1, 'vehicle', 120, 200)]);
+assert.deepEqual(st.map((m) => [(m.at - S0) / 1e3, m.tags[0], m.events]), [[5, 'vehicle', []], [160, 'person', ['mailbox.near']]]);
 assert.ok(ms.every((m) => m.split && m.start === S0 && m.end === rec.end), 'each plays the whole recording');
 assert.notEqual(ms[0].key, ms[1].key);
 const plain = moments(rec, []);

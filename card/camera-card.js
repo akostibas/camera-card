@@ -383,20 +383,23 @@ const boxOf = (e, feed, vs) => {
   const evs = e.events.filter((k) => feed.get(k.split('.')[0])?.has(k));
   return evs.length ? { view: viewOf(vs, e.cam, evs[0]), events: evs } : null;
 };
-// One row per thing that happened in a recording (#48): its camera's detections, any within GAP of the last
-// together. Notes (what alerts said, boxes saw) go to the moment they came in. No detection: one row, as before.
+// One row per thing that happened in a recording (#48): its camera's detections of a kind, any within GAP of
+// the last together (a street's cars would chain a person in). A note goes to the latest moment begun by its
+// time: alerts keep theirs at the detection. No detection: one row, as before.
 const GAP = 45000, NOTE_LEAD = 3000;
 function moments(e, dets) {
-  const ms = [];
+  const ms = [], last = {};
   for (const d of dets.filter((x) => x.ch === e.cam && x.start < e.end && x.end > e.start)) {
-    const m = ms[ms.length - 1];
-    if (m && d.start <= m.until + GAP) { m.until = Math.max(m.until, d.end); m.kinds.add(d.kind); }
-    else ms.push({ at: Math.max(d.start, e.start), until: d.end, kinds: new Set([d.kind]) });
+    const m = last[d.kind];
+    if (m && d.start <= m.until + GAP) m.until = Math.max(m.until, d.end);
+    else ms.push(last[d.kind] = { at: Math.max(d.start, e.start), until: d.end, kind: d.kind, notes: [] });
   }
   if (!ms.length) return [{ ...e, at: e.start, until: e.end }];
-  return ms.map((m, i) => {
-    const notes = e.notes.filter((n) => (!i || n.t >= m.at - NOTE_LEAD) && (i === ms.length - 1 || n.t < ms[i + 1].at - NOTE_LEAD));
-    return { ...e, key: `${e.cam}:${m.at}`, at: m.at, until: Math.min(m.until, e.end), split: true, tags: [...m.kinds].sort(), notes,
+  ms.sort((a, b) => a.at - b.at);
+  for (const n of e.notes) (ms.findLast((m) => m.at - NOTE_LEAD <= n.t) || ms[0]).notes.push(n);
+  return ms.map((m) => {
+    const { notes } = m;
+    return { ...e, key: `${e.cam}:${m.at}:${m.kind}`, at: m.at, until: Math.min(m.until, e.end), split: true, tags: [m.kind], notes,
       said: [...new Set(notes.filter((n) => n.text).map((n) => n.text))], events: [...new Set(notes.filter((n) => n.event).map((n) => n.event))] };
   });
 }
