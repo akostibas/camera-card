@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 
 const src = readFileSync(new URL('camera-card.js', import.meta.url), 'utf8');
 const helpers = src.slice(src.indexOf('// ---- feed settings'), src.indexOf('class CameraCard'));
-const { groupsFor, feedOf, shown, kindsOf, viewsFor, viewOf, offers, EVN, boxOf } = new Function(`${helpers}; return { groupsFor, feedOf, shown, kindsOf, viewsFor, viewOf, offers, EVN, boxOf };`)();
+const { groupsFor, feedOf, shown, kindsOf, viewsFor, viewOf, offers, EVN, boxOf, moments } = new Function(`${helpers}; return { groupsFor, feedOf, shown, kindsOf, viewsFor, viewOf, offers, EVN, boxOf, moments };`)();
 
 const clip = (cam, tags, sched = false) => ({ cam, tags, sched });
 // The integration's views: the doorbell (5) seen as its step and the street; the yard (1) as one view
@@ -72,5 +72,22 @@ const bx = boxOf(both, fd, box);
 assert.equal(bx.view.key, 'mailbox');
 assert.deepEqual(bx.events, ['mailbox.opened'], 'only the events this feed picks');
 assert.equal(boxOf({ ...both, events: ['mailbox.near'] }, fd, box), null, "otherwise the camera's own view's");
+
+// A row per moment (#48): a 5-minute backyard recording with a bird at the feeder, then one at the bath
+const S0 = 1_000_000;
+const rec = { cam: 1, start: S0, end: S0 + 300e3, tags: ['animal', 'person'], key: '1:x', notes: [
+  { t: S0 + 20e3, event: 'yard.feeder' }, { t: S0 + 21e3, text: 'A bird at the feeder.' }, { t: S0 + 200e3, event: 'yard.bath' }] };
+const det = (ch, kind, a, b) => ({ ch, kind, start: S0 + a * 1e3, end: S0 + b * 1e3 });
+const dets = [det(1, 'animal', 20, 25), det(1, 'animal', 50, 60), det(1, 'person', 55, 58), det(5, 'person', 100, 110),
+  det(1, 'animal', 200, 230), det(1, 'animal', -400, -300)];
+const ms = moments(rec, dets);
+assert.deepEqual(ms.map((m) => (m.at - S0) / 1e3), [20, 200], 'within 45s of the last: the same moment; other cameras and recordings: not');
+assert.deepEqual(ms[0].tags, ['animal', 'person']);
+assert.deepEqual([ms[0].events, ms[0].said, ms[1].events], [['yard.feeder'], ['A bird at the feeder.'], ['yard.bath']]);
+assert.ok(ms.every((m) => m.split && m.start === S0 && m.end === rec.end), 'each plays the whole recording');
+assert.notEqual(ms[0].key, ms[1].key);
+const plain = moments(rec, []);
+assert.deepEqual([plain.length, plain[0].at, plain[0].key, plain[0].split], [1, S0, '1:x', undefined], 'no detections kept: one row, as before');
+assert.equal(moments(rec, [det(1, 'person', -5, 30)])[0].at, S0, 'already going when the recording began: from its start');
 
 console.log('feed settings: ok');
