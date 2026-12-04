@@ -1228,19 +1228,18 @@ function mount(host, config) {
   const EVERY = [[0, 'Any time'], [30, '30 seconds'], [60, '1 minute'], [120, '2 minutes'], [300, '5 minutes'], [600, '10 minutes']];
   const PRICING = 'https://ai.google.dev/gemini-api/docs/pricing#gemini-decision';
   const money = (x) => `$${x < 10 ? x.toFixed(2) : Math.round(x)}`;
-  function costLine(v) {
-    const u = v.usage;
-    if (!u.days) return 'No activity yet.';
-    const since = u.days === 1 ? 'today' : `the last ${u.days} days`;
-    return `About ${money(u.month)} a month, based on ${since} (${u.calls.toLocaleString()} checks, ${u.tokens < 1e6 ? `${Math.round(u.tokens / 1e3)}K` : `${(u.tokens / 1e6).toFixed(1)}M`} tokens).`;
-  }
+  const dayCost = (d) => (d ? `${money(d.cost)} (${d.calls.toLocaleString()} checks)` : 'not counted');
+  const costLine = (u) => `Yesterday: ${dayCost(u.yesterday)}<br>Today so far: ${dayCost(u.today)}<br>`
+    + (u.month == null ? 'Monthly estimate: after a full day of counting' : `Monthly estimate: about ${money(u.month)}, from the last ${u.days === 1 ? 'full day' : `${u.days} full days`}`);
+  // what one description costs on average, and so the most a month at the daily limit could
+  const capLine = (v) => (v.usage.each == null ? '' : ` Each costs about $${v.usage.each.toPrecision(2)}, so the limit caps a month at about ${money(v.usage.each * v.daily_limit * 30)} (an estimate: costs vary with the pictures).`);
   function drawDesc() {
     const v = D.v, every = EVERY.some(([s]) => s === v.cooldown) ? EVERY : [...EVERY, [v.cooldown, `${v.cooldown} seconds`]];
     const off = v.describing ? '' : ' off', dis = v.describing ? '' : ' disabled';
     dbody.innerHTML = `<div class="drow"><label><span>Enable descriptions and auto-tune</span><input type="checkbox" data-k="describing"${v.describing ? ' checked' : ''}></label>`
-      + `<p>${v.describing ? esc(costLine(v)) : 'Basic alerts only. Alerts that watch part of a picture, and auto-tune, are paused.'}</p></div>`
+      + `<p>${v.describing ? costLine(v.usage) : 'Basic alerts only. Alerts that watch part of a picture, and auto-tune, are paused.'}</p></div>`
       + `<div class="drow${off}"><label><span>Daily description limit</span><input type="number" min="0" step="1" data-k="daily_limit" value="${v.daily_limit}"${dis}></label>`
-      + `<p>${v.today} used today. After that, basic alerts until tomorrow.</p></div>`
+      + `<p>${v.today} used today. After that, basic alerts until tomorrow.${capLine(v)}</p></div>`
       + `<div class="drow${off}"><label><span>At most, describe images from each camera every</span><select data-k="cooldown"${dis}>${every.map(([s, t]) => `<option value="${s}"${s === v.cooldown ? ' selected' : ''}>${t}</option>`).join('')}</select></label>`
       + '<p>Alerts in between still arrive, as basic alerts. A view can set its own in Views setup.</p></div>'
       + `<div class="drow${off}"><label><span>Price per million tokens</span>$<input type="number" min="0" step="0.01" data-k="price_per_million" value="${v.price_per_million}"${dis}></label>`
@@ -1253,7 +1252,7 @@ function mount(host, config) {
   dbody.addEventListener('change', (e) => {
     const t = e.target, k = t.dataset.k; if (!k || !D.v) return;
     D.v[k] = t.type === 'checkbox' ? t.checked : Number(t.value);
-    if (k === 'describing') drawDesc();
+    if (k === 'describing' || k === 'daily_limit') drawDesc();
   });
   $('#dsave').addEventListener('click', async () => {
     if (!D.v) return;
