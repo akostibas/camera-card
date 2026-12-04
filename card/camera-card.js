@@ -167,7 +167,6 @@ svg.f{fill:currentColor;stroke:none}
 .pn{display:flex;flex-direction:column;line-height:1.15}
 .pn small{font-size:11px;font-weight:400;color:var(--mut)}
 .vcam i{width:8px;height:8px;border-radius:4px;display:inline-block}
-#ppal .phint{flex-basis:100%;font-size:12px;color:var(--mut)}
 #vinfo{position:absolute;inset:0;z-index:9;background:#0009;display:grid;place-items:center;padding:16px}
 #vinfo[hidden]{display:none}
 #vinfo .vi{background:var(--pg);border-radius:14px;width:100%;max-width:560px;max-height:100%;overflow:auto;padding:14px;box-shadow:0 8px 30px #0008}
@@ -967,7 +966,7 @@ function mount(host, config) {
   // Only the kinds its views listen for get a row; scheduled recordings are any camera's
   const rows = (g) => { const has = new Set(S.views.filter((v) => g.views.includes(v.key)).flatMap((v) => v.kinds)); return Object.keys(KINDS).filter((k) => k === 'sched' ? g.views.length : has.has(k)); };
   function drawPrefs() {
-    ppal.innerHTML = S.views.map((v) => tile(v.key, false)).join('') + '<div class="phint">Tap a view to see what it watches.</div>';
+    ppal.innerHTML = S.views.map((v) => tile(v.key, false)).join('');
     plist.innerHTML = draft.map((g, i) => `<div class="pg" data-g="${i}"><header>`
       + `<input value="${esc(g.name)}" aria-label="Group name" maxlength="40">`
       + (draft.length > 1 ? `<button class="pdel" data-del="${i}" aria-label="Remove group">${svg('x')}</button>` : '') + '</header>'
