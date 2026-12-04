@@ -1053,8 +1053,7 @@ function mount(host, config) {
       : v.box ? `Only when someone is seen and the answer to “${esc(v.ask)}” is yes.`
       : v.look === 'plain' ? 'In plain words, like “Person detected”.' : 'Described by AI: who or what, doing what.';
     $('#vdl').innerHTML = `<dt>Listens for</dt><dd>${v.kinds.map((k) => `${KEMOJI[k] ? `${KEMOJI[k]} ` : ''}${KINDS[k]}`).join(', ')}</dd>`
-      + `<dt>Alerts</dt><dd>${alerts}</dd>`
-      + `<dt>In the feed</dt><dd>Under ${esc(c.name)}.</dd>`;
+      + `<dt>Alerts</dt><dd>${alerts}</dd>`;
     const b = v.box;
     vbox.hidden = !b;
     if (b) Object.assign(vbox.style, { left: `${b[0] * 100}%`, top: `${b[1] * 100}%`, width: `${(b[2] - b[0]) * 100}%`, height: `${(b[3] - b[1]) * 100}%` });
