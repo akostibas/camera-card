@@ -962,9 +962,10 @@ function mount(host, config) {
   const rows = (g) => { const has = new Set(S.views.filter((v) => g.views.includes(v.key)).flatMap((v) => v.kinds)); return Object.keys(KINDS).filter((k) => k === 'sched' ? g.views.length : has.has(k)); };
   function drawPrefs() {
     // By camera (#43): a view is a camera's, and its clips show under that camera in the feed
-    ppal.innerHTML = S.cams.filter((c) => S.views.some((v) => v.ch === c.ch)).map((c) => `<div class="pcg">`
-      + `<span class="pch"><i style="background:${camDot(c.ch)}"></i>${esc(cam[c.ch].short)}</span>`
-      + S.views.filter((v) => v.ch === c.ch).map((v) => tile(v.key, false)).join('') + '</div>').join('')
+    // (a camera with one view is its own heading)
+    ppal.innerHTML = S.cams.map((c) => [c, S.views.filter((v) => v.ch === c.ch)]).filter(([, vs]) => vs.length).map(([c, vs]) => `<div class="pcg">`
+      + (vs.length > 1 ? `<span class="pch"><i style="background:${camDot(c.ch)}"></i>${esc(cam[c.ch].short)}</span>` : '')
+      + vs.map((v) => tile(v.key, false)).join('') + '</div>').join('')
       + '<div class="phint">Tap a view to see what it watches.</div>';
     plist.innerHTML = draft.map((g, i) => `<div class="pg" data-g="${i}"><header>`
       + `<input value="${esc(g.name)}" aria-label="Group name" maxlength="40">`
