@@ -3,10 +3,12 @@
 Not part of upstream HA: added by camera-card. One JSON line
 per description in /config/reolink_descriptions.jsonl; card_api attaches them to recordings. A box's event
 (#47), like "mail.opened", is kept the same way, with or without words, and so is why (#24): for a detection,
-who it alerted or why nobody, and whether it was described or why not.
+who it alerted or why nobody, and whether it was described or why not. Once a day, notes older than the
+NVR's oldest recording on their camera are dropped: nothing is left for them to explain.
 """
 import bisect
 import json
+import os
 import threading
 from pathlib import Path
 
@@ -57,7 +59,34 @@ def notes(path: Path, ch: int, start: float, end: float) -> list[dict]:
             for t, text, ev, why in _during(path, ch, start, end)]
 
 
+def prune(path: Path, oldest: dict[int, float]) -> int:
+    """Drop notes on a channel from before oldest[ch] (epoch seconds); channels not in it keep all. How many went."""
+    global _by_ch
+    with _lock:
+        if not path.exists():
+            return 0
+        kept, gone = [], 0
+        for line in path.read_text().splitlines():
+            try:
+                d = json.loads(line)
+                old = float(d["t"]) < oldest.get(int(d["ch"]), float("-inf")) - LEAD
+            except (ValueError, KeyError, TypeError):
+                old = True  # a torn line
+            gone += old
+            if not old:
+                kept.append(line)
+        if gone:
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text("".join(f"{line}\n" for line in kept))
+            os.replace(tmp, path)
+            _by_ch = None  # reread on next use
+        return gone
+
+
 def async_setup_descriptions(hass) -> None:
+    import datetime as dt
+    import logging
+
     import probatio
 
     from homeassistant.helpers import config_validation as cv
@@ -69,6 +98,19 @@ def async_setup_descriptions(hass) -> None:
         t = dt_util.as_utc(call.data["time"]).timestamp()
         await hass.async_add_executor_job(keep, Path(hass.config.path(FILE)), call.data["channel"], t, call.data["text"],
                                           call.data.get("event", ""), call.data.get("why"))
+
+    async def _async_prune(_now=None) -> None:
+        from .media_source import OLDEST_DAY  # filled as the NVR's day lists are read
+
+        tz = dt_util.get_default_time_zone()
+        oldest = {ch: dt.datetime.combine(day, dt.time(), tz).timestamp() for (_, ch), day in OLDEST_DAY.items()}
+        if oldest and (gone := await hass.async_add_executor_job(prune, Path(hass.config.path(FILE)), oldest)):
+            logging.getLogger(__name__).info("Dropped %s notes older than the NVR's recordings", gone)
+
+    from homeassistant.helpers.event import async_call_later, async_track_time_interval
+
+    async_call_later(hass, 3600, _async_prune)  # once the day lists are read
+    async_track_time_interval(hass, _async_prune, dt.timedelta(days=1))
 
     hass.services.async_register(
         DOMAIN,
@@ -112,4 +154,8 @@ if __name__ == "__main__":  # python3 descriptions.py
         keep(e, 5, 2000.0, "", why=why)
         _by_ch = None
         assert notes(e, 5, 1999.0, 2001.0)[0] == {"t": 2000.0, "why": why}, "a why sorts beside the rest, and survives a restart"
+        assert prune(p, {3: 1200.0, 7: 9e9}) == 2, "the gate's 1000 and the torn line; ch 0 has no oldest day"
+        assert notes(p, 3, 0.0, 9e9) == [{"t": 1300.0, "text": "Someone was spotted."}]
+        assert notes(p, 0, 0.0, 9e9) == [{"t": 1000.0, "text": "The Leaf is pulling into the garage."}]
+        assert prune(p, {3: 1200.0}) == 0 and not p.with_suffix(".tmp").exists()
     print("ok")
