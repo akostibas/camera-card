@@ -466,7 +466,10 @@ function whyLines(notes, events, vs) {
       if (w.to?.length) add(`Alerted ${w.to.join(', ')}`);
     } else {
       add(ALERTED[w.alert]?.(w, vn));
-      add(LOOKED[w.look]);
+      // one describing line a view: a described detection beats the moment's others
+      const look = LOOKED[w.look], had = lines.findIndex((l) => Object.values(LOOKED).includes(l));
+      if (had < 0) add(look);
+      else if (look?.startsWith('Described') && !lines[had].startsWith('Described')) lines[had] = look;
     }
   }
   return [...by].map(([view, lines]) => ({ view, lines }));

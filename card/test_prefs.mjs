@@ -114,5 +114,8 @@ assert.equal(why[0].lines[0], 'Alerted Alexi');
 assert.match(why[0].lines[1], /cooldown/);
 assert.ok(why[1].lines.some((l) => l.startsWith('Saw: ')), why[1].lines);
 assert.deepEqual(whyLines([{ t: 1, text: 'no why' }], [], gate), []);
+why = whyLines([{ why: { ...quiet, look: 'no_footage' } }, { why: { ...quiet, look: 'caption' } }, { why: quiet }], [], gate);
+assert.equal(why[0].lines.filter((l) => /described/i.test(l)).length, 1, 'one describing line');
+assert.match(why[0].lines[1], /^Described by AI for the feed/);
 
 console.log('feed settings: ok');
