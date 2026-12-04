@@ -151,6 +151,11 @@ svg.f{fill:currentColor;stroke:none}
 .pg{padding:12px;border:.5px solid var(--sep);border-radius:14px;min-width:0}
 .pg header{display:flex;align-items:center;gap:6px;margin-bottom:8px}
 .pg input{flex:1;min-width:0;font:inherit;font-size:16px;font-weight:600;color:inherit;background:none;border:0;border-bottom:1px dashed var(--sep);padding:2px 0}
+.pwhen{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin-top:10px;font-size:14px}
+.pwhen label{display:flex;align-items:center;gap:6px}
+.pwhen select,.pwhen input{flex:none;font:inherit;font-weight:400;color:inherit;background:var(--cell2);border:.5px solid var(--sep);border-radius:8px;padding:4px 6px}
+.pwhen .pnote{flex-basis:100%;margin:0}
+.pwhen .pnote:empty{display:none}
 .pg .pdel{width:32px;height:32px;display:grid;place-items:center;border-radius:16px;color:var(--mut)}
 #ppal{display:flex;flex-wrap:wrap;gap:6px;padding:10px 16px;border-bottom:.5px solid var(--sep);background:var(--cell2)}
 #ppal .pcam{height:36px;font-size:13px}
@@ -342,7 +347,7 @@ function groupsFor(prefs, vs) {
     const views = (g.views || []).filter((k) => keys.includes(k));
     // COMPAT: remove after 2027-01-03 (groups of cameras, saved before views): each takes its cameras' views
     for (const v of vs) if ((g.cams || []).includes(v.ch) && !views.includes(v.key)) views.push(v.key);
-    return { name: g.name, feed: [...g.feed], push: [...g.push || []], views };
+    return { name: g.name, feed: [...g.feed], push: [...g.push || []], views, pace: g.pace || 'all', ...g.hours ? { hours: [...g.hours] } : {} };
   });
 }
 // Each view's feed kinds: all its groups' together
@@ -978,7 +983,7 @@ function mount(host, config) {
   tabsEl.addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) showTab(b.dataset.tab); });
   $('#bset').innerHTML = svg('tune'); $('#sclose').innerHTML = svg('x');
   $('#bset').addEventListener('click', () => {
-    draft = S.groups.map((g) => ({ ...g, views: [...g.views], feed: [...g.feed], push: [...g.push] }));
+    draft = S.groups.map((g) => ({ ...g, views: [...g.views], feed: [...g.feed], push: [...g.push], ...g.hours ? { hours: [...g.hours] } : {} }));
     drawPrefs(); setEl.hidden = false; showTab('prefs');
   });
   $('#sclose').addEventListener('click', () => { closeInfo(); setEl.hidden = true; showTab('prefs'); });
@@ -1008,13 +1013,34 @@ function mount(host, config) {
           + `<td><button class="ck" data-col="push" data-kind="${k}" aria-pressed="${g.push.includes(k)}" aria-label="Push ${KINDS[k]} to my phone"`
           + `${canPush(g).has(k) ? '' : ' disabled'}></button></td></tr>`).join('')
         + '</tbody></table>' : '')
+      + (canPush(g).size ? when(g) : '')
       + (rows(g).some((k) => k !== 'sched' && !canPush(g).has(k)) ? '<div class="pnote">Greyed out: a view here isn\'t set up to send alerts yet.</div>' : '')
       + '</div>').join('')
       + `<button class="pnew" data-g="new">${svg('plus')}New group <small>tap, or drop a view here</small></button>`;
   }
+  // When and how often a group pushes (#34), in the house's time; the integration keeps to the same numbers
+  const PACE = { all: ['Every alert', ''], fewer: ['Fewer when busy', 'Up to 5 alerts, then quiet until 10 minutes go by with nothing.'],
+    first: ['Just the first few', 'Up to 2 alerts, then quiet until 20 minutes go by with nothing.'] };
+  const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  const when = (g) => '<div class="pwhen">'
+    + `<label>Push hours<select data-hrs><option value="">All day</option><option value="set"${g.hours ? ' selected' : ''}>Only between…</option></select></label>`
+    + (g.hours ? `<label class="phr"><input type="time" data-h="0" value="${hhmm(g.hours[0])}" aria-label="From"> to <input type="time" data-h="1" value="${hhmm(g.hours[1])}" aria-label="To"></label>` : '')
+    + `<label>How often<select data-pace>${Object.entries(PACE).map(([k, [t]]) => `<option value="${k}"${g.pace === k ? ' selected' : ''}>${t}</option>`).join('')}</select></label>`
+    + `<div class="pnote" data-pnote>${PACE[g.pace || 'all'][1]}</div></div>`;
+  plist.addEventListener('change', (e) => {
+    const t = e.target, pg = t.closest('.pg'); if (!pg) return;
+    const g = draft[+pg.dataset.g];
+    if (t.matches('[data-hrs]')) { keepNames(); if (t.value) g.hours = [7 * 60, 22 * 60]; else delete g.hours; drawPrefs(); }
+    else if (t.matches('[data-pace]')) { g.pace = t.value; pg.querySelector('[data-pnote]').textContent = PACE[t.value][1]; }
+    else if (t.matches('[data-h]') && t.value) {
+      const [h, m] = t.value.split(':').map(Number), next = [...g.hours];
+      next[+t.dataset.h] = h * 60 + m;
+      if (next[0] !== next[1]) g.hours = next; else t.value = hhmm(g.hours[+t.dataset.h]); // the same time twice is no hours at all
+    }
+  });
   // Names are typed into inputs that aren't redrawn: read them back before anything redraws.
-  const keepNames = () => plist.querySelectorAll('.pg input').forEach((x, i) => { draft[i].name = x.value; });
-  const newGroup = (views = []) => { draft.push({ name: `Group ${draft.length + 1}`, views, feed: [...FEED_DEFAULT], push: [] }); };
+  const keepNames = () => plist.querySelectorAll('.pg header input').forEach((x, i) => { draft[i].name = x.value; });
+  const newGroup = (views = []) => { draft.push({ name: `Group ${draft.length + 1}`, views, feed: [...FEED_DEFAULT], push: [], pace: 'all' }); };
   // A view alerts on what it covers, once the household's alert settings word it (the integration's views).
   const canPush = (g) => new Set(S.views.filter((v) => v.push && g.views.includes(v.key)).flatMap((v) => v.kinds));
   plist.addEventListener('click', (e) => {

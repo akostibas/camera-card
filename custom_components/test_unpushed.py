@@ -67,7 +67,7 @@ async def main() -> None:
         hass.services.async_register("reolink", "save_keyframes", service("frames", lambda c: {"files": [f"{d}/{c.data['channel']}.jpg"]}), supports_response=sr.ONLY)
         hass.services.async_register("reolink", "keep_description", service("keep"))
         hass.services.async_register("notify", "phone", service("notify"))
-        async def targets(hass, view, kind):  # someone pushes the door's bell and the shed's people
+        async def targets(hass, view, kind, at=None):  # someone pushes the door's bell and the shed's people
             return ["mobile_app_pocket"] if (view["key"], kind) in {("door", "doorbell"), ("shed", "person")} else []
         prefs.async_push_targets = targets
         unpushed.async_setup_unpushed(hass)

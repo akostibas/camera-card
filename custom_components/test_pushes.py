@@ -92,12 +92,16 @@ async def main() -> None:
             return []
         alert_frames.start_feeds = start_feeds
 
-        async def targets(hass, view, kind):  # someone ticked the bell, people, motion and street cars; not yard cars
+        mine = {"pace": "all"}
+
+        async def targets(hass, view, kind, at):  # someone ticked the bell, people, motion and street cars; not yard cars
             asked.append((view["key"], kind))
+            me = {"me": [(0, mine["pace"])]}
             if view["key"] == "spot":
-                return ["mobile_app_pocket"] if spot["picked"] else []
-            return [] if (view["key"], kind) == ("yard", "vehicle") else ["mobile_app_pocket"]
-        prefs.async_push_targets = targets
+                return me if spot["picked"] else {}
+            return {} if (view["key"], kind) == ("yard", "vehicle") else me
+        prefs.async_pushers = targets
+        prefs.phones = lambda hass, who: ["mobile_app_pocket"] if who else []
         pushes.async_setup_pushes(hass, entry)
         for _ in range(100):  # setup is a background task, which async_block_till_done doesn't wait for
             if hass.bus.async_listeners().get("state_changed"):
@@ -123,9 +127,15 @@ async def main() -> None:
         assert asked[-1] == ("door", "doorbell") and app["title"] == "Door" and app["message"] == "A man is Visitor here.", app
         assert app["data"]["image"].startswith("/local/alert-pictures/door-") and "url" not in app["data"], app  # no live page here
 
-        prefs.async_push_targets = None  # broken lookup: no alert (unpushed.py describes it, if anything)
+        prefs.async_pushers = None  # broken lookup: no alert (unpushed.py describes it, if anything)
         assert await fire("binary_sensor.door_visitor", 0.5) == [] and snaps == []
-        prefs.async_push_targets = targets
+        prefs.async_pushers = targets
+
+        # Just the first few (#34): two alerts, then the burst goes on described but silent
+        mine["pace"] = "first"
+        sent = [[n for n, _ in await fire("binary_sensor.door_visitor", 15)] for _ in range(3)]
+        assert sent == [["verdict", "app", "keep"]] * 2 + [["verdict", "keep"]], sent
+        mine["pace"] = "all"
 
         assert await fire("binary_sensor.yard_vehicle", 0.5) == [], "nobody ticked it: left to unpushed.py"
         assert asked[-1] == ("yard", "vehicle")
