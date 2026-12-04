@@ -811,7 +811,7 @@ function mount(host, config) {
     const isClip = v.mode === 'clip', c = v.clip, ch = isClip ? c.cam : v.cam;
     vid.hidden = !isClip;
     liveImg.hidden = isClip;
-    if (!isClip && liveImg.dataset.cam !== String(ch)) { liveImg.dataset.cam = ch; liveImg.removeAttribute('src'); delete liveImg.dataset.busy; loadPic(liveImg, picture(ch)); }
+    if (!isClip && liveImg.dataset.cam !== String(ch)) { liveImg.dataset.cam = ch; liveImg.removeAttribute('src'); delete liveImg.dataset.busy; delete liveImg.dataset.shown; loadCam(liveImg, ch); }
     if (!isClip) drawStream(ch);
     setText($('#cap'), isClip ? (v.status || '') : picture(ch) ? '' : 'No live view for this camera');
     setText($('#vcam'), isClip ? `${cam[ch].name} · ${label(c)}` : cam[ch].name);
@@ -857,7 +857,7 @@ function mount(host, config) {
     const tiles = [...grid.children].filter((t) => !(t.hidden = S.pick.size > 0 && !S.pick.has(+t.dataset.cam)));
     const cols = tiles.length > 2 ? 2 : 1; // two 16:9 pictures fit the player best stacked
     grid.style.gridTemplate = `repeat(${Math.ceil(tiles.length / cols)}, 1fr) / repeat(${cols}, 1fr)`;
-    for (const t of tiles) { const img = t.querySelector('img'); if (!img.getAttribute('src')) loadPic(img, picture(+t.dataset.cam)); }
+    for (const t of tiles) { const img = t.querySelector('img'); if (!img.getAttribute('src')) loadCam(img, +t.dataset.cam); }
   }
   // Camera pictures: entity_picture is a fresh snapshot each fetch; its token rotates every 5 min.
   function loadPic(img, p) {
@@ -865,11 +865,32 @@ function mount(host, config) {
     img.dataset.busy = Date.now();
     img.src = p + (p.includes('?') ? '&' : '?') + 't=' + Date.now();
   }
+  // The grid's pictures come from what the server holds in memory: at once, where the camera takes 2-4s.
+  // A camera it doesn't hold (404) uses the camera's own picture for a minute before asking again.
+  const noLatest = new Map();
+  async function loadCam(img, ch) {
+    if (Date.now() - (img.dataset.busy || 0) < 10000 || Date.now() - (img.dataset.shown || 0) < 3000) return;
+    if (Date.now() - (noLatest.get(ch) || 0) > 60000) {
+      img.dataset.busy = Date.now();
+      try {
+        const r = await host.hass.fetchWithAuth(`/api/reolink/latest/${ch}?small=1`);
+        if (r.ok) {
+          const old = img.getAttribute('src') || '';
+          img.src = URL.createObjectURL(await r.blob());
+          if (old.startsWith('blob:')) URL.revokeObjectURL(old);
+          img.dataset.shown = Date.now();
+          return;
+        }
+      } catch { /* the camera's own picture */ }
+      noLatest.set(ch, Date.now()); delete img.dataset.busy;
+    }
+    loadPic(img, picture(ch));
+  }
   const done = (e) => { if (e.target.tagName === 'IMG') delete e.target.dataset.busy; };
   for (const ev of ['load', 'error']) { grid.addEventListener(ev, done, true); liveImg.addEventListener(ev, done); }
   function tickPictures() {
-    if (S.view.mode === 'grid') for (const t of grid.children) if (!t.hidden) loadPic(t.querySelector('img'), picture(+t.dataset.cam));
-    if (S.view.mode === 'live' && !liveBox.firstElementChild) loadPic(liveImg, picture(S.view.cam));
+    if (S.view.mode === 'grid') for (const t of grid.children) if (!t.hidden) loadCam(t.querySelector('img'), +t.dataset.cam);
+    if (S.view.mode === 'live' && !liveBox.firstElementChild) loadCam(liveImg, S.view.cam);
     applySound(); // a live stream that just connected starts muted
   }
 
