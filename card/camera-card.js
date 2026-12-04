@@ -1019,8 +1019,8 @@ function mount(host, config) {
       + `<button class="pnew" data-g="new">${svg('plus')}New group <small>tap, or drop a view here</small></button>`;
   }
   // When and how often a group pushes (#34), in the house's time; the integration keeps to the same numbers
-  const PACE = { all: ['Every alert', ''], fewer: ['Fewer when busy', 'Up to 5 alerts, then quiet until 10 minutes go by with nothing.'],
-    first: ['Just the first few', 'Up to 2 alerts, then quiet until 20 minutes go by with nothing.'] };
+  const PACE = { all: ['Every alert', ''], fewer: ['Quieter when busy', 'Up to 5 alerts, then quiet until 10 minutes go by with nothing.'],
+    first: ['Quietest when busy', 'Up to 2 alerts, then quiet until 20 minutes go by with nothing.'] };
   const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
   const when = (g) => '<div class="pwhen">'
     + `<label>Push hours<select data-hrs><option value="">All day</option><option value="set"${g.hours ? ' selected' : ''}>Only between…</option></select></label>`
