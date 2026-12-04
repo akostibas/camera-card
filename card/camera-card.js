@@ -180,6 +180,8 @@ svg.f{fill:currentColor;stroke:none}
 .pcam{display:flex;align-items:center;gap:6px;height:44px;padding:0 14px 0 6px;border-radius:10px;font-size:14px;font-weight:500;background:var(--pg);border:.5px solid var(--sep);box-shadow:0 1px 3px #0003;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab}
 .pcam svg{width:18px;height:18px}
 .pcam .gr{color:var(--mut);width:14px}
+.pcam{position:relative}
+.pcam .un{position:absolute;top:-6px;right:-6px;width:17px;height:17px;border-radius:9px;background:#f0a020;color:#fff;font-size:11px;font-weight:700;display:grid;place-items:center;box-shadow:0 0 0 2px var(--pg)}
 .pcam.lift{opacity:.3}
 .pn{display:flex;flex-direction:column;line-height:1.15}
 .pn small{font-size:11px;font-weight:400;color:var(--mut)}
@@ -359,7 +361,7 @@ const viewOf = (vs, ch, k) => (k.includes('.') ? vs.find((v) => v.key === k.spli
 // What a view offers to pick: a boxed view its events, any other the camera's kinds
 const offers = (v) => (v.box ? (v.events || []).map((x) => x.id) : v.kinds);
 // Saved groups, minus views that are gone. A view can be in several groups (#37); nothing saved yet is one
-// group with every view, and a view in no group shows everything and pushes nothing.
+// group with every view, and a view in no group shows and pushes nothing (the palette marks it).
 function groupsFor(prefs, vs) {
   const keys = vs.map((v) => v.key), saved = prefs?.groups || [];
   if (!saved.length) return [{ name: 'All cameras', feed: [...FEED_DEFAULT], push: [], views: [...keys] }];
@@ -376,7 +378,8 @@ function feedOf(gs) {
   for (const g of gs) for (const v of g.views) m.set(v, new Set([...m.get(v) || [], ...g.feed]));
   return m;
 }
-const shown = (e, feed, vs) => kindsOf(e).some((k) => feed.get(viewOf(vs, e.cam, k)?.key)?.has(k) ?? true);
+// A camera no view knows yet still shows, rather than be lost
+const shown = (e, feed, vs) => kindsOf(e).some((k) => { const v = viewOf(vs, e.cam, k); return v ? !!feed.get(v.key)?.has(k) : true; });
 
 class CameraCard extends HTMLElement {
   setConfig(config) { this._config = config || {}; }
@@ -1021,6 +1024,7 @@ function mount(host, config) {
     + `${svg('grip', 'gr')}${svg(v.box ? 'part' : 'cam')}<span class="pn">${esc(cam[v.ch].short)}`
     + `${S.views.filter((x) => x.ch === v.ch).length > 1 ? `<small>${esc(v.name)}</small>` : ''}</span>`
     + `<button class="inf" data-info="${esc(key)}" aria-label="What ${esc(vname(v))} watches">${svg('info')}</button>`
+    + (!inGroup && !draft.some((g) => g.views.includes(key)) ? '<span class="un" title="In no group: its clips don\'t show in your feed" aria-label="In no group">!</span>' : '')
     + (inGroup ? `<button class="rm" data-rm="${esc(key)}" aria-label="Take ${esc(vname(v))} out of this group">${svg('x')}</button>` : '') + '</div>'; };
   // Only what its views offer gets a row: kinds first, then boxes' events; scheduled recordings are any
   // camera's own view's, never a box's

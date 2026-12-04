@@ -38,7 +38,7 @@ assert.ok(!shown(clip(5, ['vehicle']), fd, vs));
 assert.ok(shown(clip(5, ['person', 'vehicle']), fd, vs));
 assert.ok(shown(clip(5, ['doorbell']), fd, vs));
 assert.ok(!shown(clip(5, []), fd, vs)); // motion: the door view's, which doesn't want it
-assert.ok(shown(clip(0, []), fd, vs)); // a view in no group: everything shows
+assert.ok(!shown(clip(0, []), fd, vs)); // a view in no group: nothing shows
 assert.ok(shown(clip(7, ['vehicle']), fd, vs)); // a camera no view knows yet: shown rather than lost
 assert.deepEqual(kindsOf(clip(1, [], true)), ['sched']);
 assert.deepEqual(prefs.groups[0].views, ['yard', 'gone']); // the saved settings aren't changed by reading them
