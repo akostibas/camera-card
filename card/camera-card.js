@@ -145,6 +145,8 @@ svg.f{fill:currentColor;stroke:none}
 .tabs button{padding:8px 12px;font-size:14px;font-weight:600;color:var(--mut);border-bottom:2px solid transparent}
 .tabs button[aria-selected=true]{color:var(--txt);border-color:var(--acc)}
 .pane{flex:1;min-height:0;display:flex;flex-direction:column}
+.pscroll{flex:1;min-height:0;overflow-y:auto}
+.pscroll #plist{overflow:visible}
 #plist{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(360px,100%),1fr));gap:14px;align-content:start;padding:14px 16px}
 .pg{padding:12px;border:.5px solid var(--sep);border-radius:14px;min-width:0}
 .pg header{display:flex;align-items:center;gap:6px;margin-bottom:8px}
@@ -194,6 +196,12 @@ svg.f{fill:currentColor;stroke:none}
 .ck{width:24px;height:24px;border-radius:6px;border:2px solid var(--mut);display:inline-grid;place-items:center;vertical-align:middle}
 .ck[aria-pressed=true]{background:var(--acc);border-color:var(--acc)}
 .ck[aria-pressed=true]::after{content:"";width:10px;height:5px;border:2px solid #fff;border-top:0;border-right:0;transform:translateY(-1px) rotate(-45deg)}
+@media (max-width:600px){
+.pcams{gap:6px;padding:6px}
+.pcams .pcam{height:38px;padding:0 4px 0 2px;gap:4px;font-size:13px}
+.pcams .pcam .gr{display:none}
+.pcams .pcam .rm{margin-left:0}
+}
 @media (min-width:900px){
 #app{max-width:none;display:grid;grid-template-columns:minmax(0,1fr) clamp(360px,32vw,460px);grid-template-rows:auto auto minmax(0,1fr)}
 #player{grid-column:1;grid-row:1/4;height:auto;border-right:.5px solid var(--sep)}
@@ -249,14 +257,16 @@ const HTML = `
     <header><h2>Settings</h2><button id="sclose" aria-label="Close"></button></header>
     <nav class="tabs" role="tablist"><button role="tab" data-tab="prefs" aria-selected="true">My feed</button><button role="tab" data-tab="tune" aria-selected="false" hidden>Auto-tune</button><button role="tab" data-tab="admin" aria-selected="false" hidden>Views setup</button></nav>
     <div class="pane" id="prefs">
+      <div class="pscroll" id="pscroll">
       <div class="how">Just for you.<ol><li>Drag views into a group. A view is a camera, or part of one: tap it to see what it watches.</li><li>For each group, tick what shows in your feed and what pushes to your phone.</li></ol>Hidden clips aren't deleted: the filter buttons still find them.</div>
       <div id="ppal" aria-label="Views"></div>
+      <div id="plist"></div>
+      </div>
       <div id="vinfo" role="dialog" aria-modal="true" aria-labelledby="vit" hidden><div class="vi">
         <header><h3 id="vit"></h3><button id="vix" aria-label="Close"></button></header>
         <div class="vpic"><img id="vimg" alt=""><div id="vbox" hidden></div><div class="vnone" id="vnone" hidden>No picture right now</div></div>
         <div class="vcam" id="vcamline"></div><dl id="vdl"></dl>
       </div></div>
-      <div id="plist"></div>
       <footer><button id="psave">Save</button></footer>
     </div>
     <div class="pane" id="tune" hidden>
@@ -1002,7 +1012,7 @@ function mount(host, config) {
       draft.splice(+d.dataset.del, 1); // its views stay in the palette
       drawPrefs();
     } else if (e.target.closest('.pnew')) {
-      keepNames(); newGroup(); drawPrefs(); plist.scrollTop = plist.scrollHeight;
+      keepNames(); newGroup(); drawPrefs(); pscroll.scrollTop = pscroll.scrollHeight;
     }
   });
   // ---- view info (#43): what a view watches, from a tap on its tile
@@ -1041,10 +1051,22 @@ function mount(host, config) {
 
   // Pointer events rather than HTML drag-and-drop, which phones don't do. A tile lifts once the finger
   // moves; let go before that and it was a tap, which opens the view's info.
-  let drag = null, press = null;
+  let drag = null, press = null, edge = 0, edgeRaf = 0, lastPt = null;
+  const pscroll = $('#pscroll');
+  function edgeScroll() {
+    if (!drag || !edge) { edgeRaf = 0; return; }
+    pscroll.scrollTop += edge;
+    moveDrag(lastPt);
+    edgeRaf = requestAnimationFrame(edgeScroll);
+  }
   function moveDrag(e) {
     if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 6) { const p = press; press = null; lift(p.c, e); }
     if (!drag) return;
+    lastPt = { clientX: e.clientX, clientY: e.clientY };
+    const b = pscroll.getBoundingClientRect(), zone = 64;
+    edge = e.clientY > b.bottom - zone ? Math.ceil((e.clientY - b.bottom + zone) / 4)
+      : e.clientY < b.top + zone ? -Math.ceil((b.top + zone - e.clientY) / 4) : 0;
+    if (edge && !edgeRaf) edgeRaf = requestAnimationFrame(edgeScroll);
     drag.ghost.style.left = `${e.clientX}px`; drag.ghost.style.top = `${e.clientY}px`;
     const at = root.elementFromPoint(e.clientX, e.clientY);
     const over = at?.closest('.pnew') || at?.closest('.pg')?.querySelector('.pcams') || null;
