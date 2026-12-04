@@ -49,14 +49,10 @@ def _during(path: Path, ch: int, start: float, end: float) -> list[tuple[float, 
         return rows[i:j]
 
 
-def said(path: Path, ch: int, start: float, end: float) -> list[str]:
-    """What was said about channel ch between start and end (epoch seconds), oldest first."""
-    return [text for _, text, _ in _during(path, ch, start, end) if text]
-
-
-def events(path: Path, ch: int, start: float, end: float) -> list[str]:
-    """The box events (#47) on channel ch between start and end, each once."""
-    return list(dict.fromkeys(ev for _, _, ev in _during(path, ch, start, end) if ev))
+def notes(path: Path, ch: int, start: float, end: float) -> list[dict]:
+    """What was said, and box events (#47), on channel ch between start and end (epoch seconds), oldest first."""
+    return [{"t": t} | ({"text": text} if text else {}) | ({"event": ev} if ev else {})
+            for t, text, ev in _during(path, ch, start, end)]
 
 
 def async_setup_descriptions(hass) -> None:
@@ -96,17 +92,17 @@ if __name__ == "__main__":  # python3 descriptions.py
         with p.open("a") as f:
             f.write('{"ch": 3, "t"')  # torn line
         _by_ch = None  # as after a restart
-        assert said(p, 3, 990.0, 1290.0) == ["A man is leaving through the gate."]
-        assert said(p, 3, 1004.0, 1290.0) == ["A man is leaving through the gate."], "within LEAD of the start"
-        assert said(p, 3, 1006.0, 1300.0) == [], "end is exclusive: the next recording owns it"
-        assert said(p, 3, 900.0, 2000.0) == ["A man is leaving through the gate.", "Someone was spotted."]
-        assert said(p, 5, 0.0, 9e9) == []
+        gate = {"t": 1000.0, "text": "A man is leaving through the gate."}
+        assert notes(p, 3, 990.0, 1290.0) == [gate]
+        assert notes(p, 3, 1004.0, 1290.0) == [gate], "within LEAD of the start"
+        assert notes(p, 3, 1006.0, 1300.0) == [], "end is exclusive: the next recording owns it"
+        assert notes(p, 3, 900.0, 2000.0) == [gate, {"t": 1300.0, "text": "Someone was spotted."}]
+        assert notes(p, 5, 0.0, 9e9) == []
         e = Path(d) / "events.jsonl"
         keep(e, 5, 2000.0, "", "mail.opened")
         keep(e, 5, 2001.0, "", "mail.near")
-        keep(e, 5, 2002.0, "", "mail.opened")
-        assert events(e, 5, 1990.0, 2100.0) == ["mail.opened", "mail.near"] and said(e, 5, 1990.0, 2100.0) == []
+        box = [{"t": 2000.0, "event": "mail.opened"}, {"t": 2001.0, "event": "mail.near"}]
+        assert notes(e, 5, 1990.0, 2100.0) == box
         _by_ch = None
-        assert events(e, 5, 1990.0, 2100.0) == ["mail.opened", "mail.near"], "after a restart too"
-        assert events(e, 3, 0.0, 9e9) == []
+        assert notes(e, 5, 1990.0, 2100.0) == box, "after a restart too"
     print("ok")

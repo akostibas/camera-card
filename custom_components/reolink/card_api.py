@@ -21,7 +21,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
-from .descriptions import FILE as SAID_FILE, events, said
+from .descriptions import FILE as SAID_FILE, notes
 from .util import get_host
 
 _LOGGER = logging.getLogger(__name__)
@@ -59,8 +59,7 @@ def _recording(entry_id: str, ch: int, stream: str, f, said_path: Path) -> dict:
         "start": _local(f.start_time),
         "end": _local(f.end_time),
         "tags": tags,
-        "said": said(said_path, ch, start, end),  # what alerts said during it (descriptions.py)
-        "events": events(said_path, ch, start, end),  # box events during it (#47)
+        "notes": notes(said_path, ch, start, end),  # what alerts said and boxes saw, and when (descriptions.py)
         "untagged": untagged,  # the NVR's tag search had nothing for it; not the same as plain motion
         "id": f"media-source://{DOMAIN}/FILE|{entry_id}|{ch}|{stream}|{f.file_name}|{f.start_time_id}|{f.end_time_id}",
     }
@@ -112,7 +111,51 @@ class RecordingsView(HomeAssistantView):
         cams = [{"ch": ch, "name": host.api.camera_name(ch),
                  "oldest": str(d) if (d := OLDEST_DAY.get((entry.entry_id, ch))) else None}
                 for ch in host.api.channels]
-        return self.json({"cameras": cams, "recordings": out})
+        tz = dt_util.get_default_time_zone()
+        span = (dt.datetime.combine(first, dt.time(), tz), dt.datetime.combine(last + dt.timedelta(days=1), dt.time(), tz))
+        found = await _detections(self.hass, host, chans, *span)
+        return self.json({"cameras": cams, "recordings": out, "detections": found})
+
+
+SEEN = {"person": "person", "vehicle": "vehicle", "pet": "animal", "visitor": "doorbell"}  # sensor key -> card kind; not motion, which flickers
+
+
+async def _detections(hass: HomeAssistant, host, chans: list[int], start: dt.datetime, end: dt.datetime) -> list[dict]:
+    """Every person, vehicle, animal and doorbell detection in Home Assistant's history (#48), as
+    {ch, kind, start, end} in epoch seconds. Empty past what the recorder keeps."""
+    from homeassistant.components.recorder import get_instance, history
+    from homeassistant.helpers import entity_registry as er
+
+    from .pushes import unique_ids
+
+    reg = er.async_get(hass)
+    ids = {}
+    for ch in chans:
+        for key, kind in SEEN.items():
+            if eid := next(filter(None, (reg.async_get_entity_id("binary_sensor", DOMAIN, u) for u in unique_ids(host, ch, key))), None):
+                ids[eid] = (ch, kind)
+    if not ids:
+        return []
+    try:
+        got = await get_instance(hass).async_add_executor_job(
+            lambda: history.get_significant_states(hass, start, end, list(ids), significant_changes_only=False, no_attributes=True))
+    except Exception as err:  # noqa: BLE001 - the feed still works without them, a row per recording
+        _LOGGER.warning("No detections from history: %s", err)
+        return []
+    out = []
+    for eid, states in got.items():
+        ch, kind = ids[eid]
+        on = None
+        for s in states:
+            t = s.last_changed.timestamp()
+            if s.state == "on" and on is None:
+                on = max(t, start.timestamp())  # the state at `start` comes first, stamped then
+            elif s.state != "on" and on is not None:
+                out.append({"ch": ch, "kind": kind, "start": on, "end": t})
+                on = None
+        if on is not None:
+            out.append({"ch": ch, "kind": kind, "start": on, "end": min(time.time(), end.timestamp())})
+    return sorted(out, key=lambda d: d["start"])
 
 
 _prune_lock = threading.Lock()  # writers never delete, so under the lock no file vanishes mid-scan

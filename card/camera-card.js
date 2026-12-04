@@ -383,6 +383,26 @@ const boxOf = (e, feed, vs) => {
   const evs = e.events.filter((k) => feed.get(k.split('.')[0])?.has(k));
   return evs.length ? { view: viewOf(vs, e.cam, evs[0]), events: evs } : null;
 };
+// One row per thing that happened in a recording (#48): its camera's detections of a kind, any within GAP of
+// the last together (a street's cars would chain a person in). A note goes to the latest moment begun by its
+// time: alerts keep theirs at the detection. No detection: one row, as before.
+const GAP = 45000, NOTE_LEAD = 3000;
+function moments(e, dets) {
+  const ms = [], last = {};
+  for (const d of dets.filter((x) => x.ch === e.cam && x.start < e.end && x.end > e.start)) {
+    const m = last[d.kind];
+    if (m && d.start <= m.until + GAP) m.until = Math.max(m.until, d.end);
+    else ms.push(last[d.kind] = { at: Math.max(d.start, e.start), until: d.end, kind: d.kind, notes: [] });
+  }
+  if (!ms.length) return [{ ...e, at: e.start, until: e.end }];
+  ms.sort((a, b) => a.at - b.at);
+  for (const n of e.notes) (ms.findLast((m) => m.at - NOTE_LEAD <= n.t) || ms[0]).notes.push(n);
+  return ms.map((m) => {
+    const { notes } = m;
+    return { ...e, key: `${e.cam}:${m.at}:${m.kind}`, at: m.at, until: Math.min(m.until, e.end), split: true, tags: [m.kind], notes,
+      said: [...new Set(notes.filter((n) => n.text).map((n) => n.text))], events: [...new Set(notes.filter((n) => n.event).map((n) => n.event))] };
+  });
+}
 // A camera no view knows yet still shows, rather than be lost
 const shown = (e, feed, vs) => kindsOf(e).some((k) => { const v = viewOf(vs, e.cam, k); return v ? !!feed.get(v.key)?.has(k) : true; });
 
@@ -404,12 +424,18 @@ function mount(host, config) {
   root.innerHTML = `<style>${STYLE}</style>${HTML}`;
   const $ = (s) => root.querySelector(s);
   const api = (path) => Promise.race([host.hass.callApi('GET', path), new Promise((_, no) => setTimeout(() => no(new Error('timed out')), 15000))]);
-  const S = { cams: [], recs: new Map(), byId: new Map(), hidden: [], loaded: -1, oldest: 0, showHidden: false, groups: [], views: [], pick: new Set(), tags: new Set(), view: { mode: 'grid' }, speed: 1, all: [], next: 0, quiet: null, open: new Set(), seeking: false, playSeq: 0, gen: 0, muted: true };
+  const S = { cams: [], recs: new Map(), dets: new Map(), byId: new Map(), hidden: [], loaded: -1, oldest: 0, showHidden: false, groups: [], views: [], pick: new Set(), tags: new Set(), view: { mode: 'grid' }, speed: 1, all: [], next: 0, quiet: null, open: new Set(), seeking: false, playSeq: 0, gen: 0, muted: true };
   const cam = {};
   const camDot = (ch) => PALETTE[S.cams.findIndex((c) => c.ch === ch) % PALETTE.length];
 
   // ---- data
-  const toRec = (r) => ({ id: r.id, cam: r.ch, start: Date.parse(r.start), end: Date.parse(r.end), tags: [...r.tags].sort(), untagged: r.untagged, said: r.said || [], events: r.events || [] });
+  const toRec = (r) => {
+    const notes = (r.notes || []).map((n) => ({ ...n, t: n.t * 1000 }));
+    return { id: r.id, cam: r.ch, start: Date.parse(r.start), end: Date.parse(r.end), tags: [...r.tags].sort(), untagged: r.untagged, notes,
+      said: [...new Set(notes.filter((n) => n.text).map((n) => n.text))], events: [...new Set(notes.filter((n) => n.event).map((n) => n.event))] };
+  };
+  // Home Assistant's history of each camera's detections (#48), kept as far back as its recorder keeps them
+  const takeDets = (j) => { for (const d of j.detections || []) S.dets.set(`${d.ch}|${d.kind}|${d.start}`, { ...d, start: d.start * 1000, end: d.end * 1000 }); };
   async function fetchDays(newest, oldest) { // day indexes, inclusive
     const j = await api(`reolink/recordings?from=${iso(dayStart(oldest))}&to=${iso(dayStart(newest))}`);
     return j;
@@ -418,12 +444,15 @@ function mount(host, config) {
     const from = S.loaded + 1, to = Math.min(S.loaded + CHUNK, S.days);
     const j = await fetchDays(from, to);
     for (const r of j.recordings) S.recs.set(r.id, toRec(r));
+    takeDets(j);
     S.loaded = to;
     filter();
   }
   function filter() {
     const ids = S.pick.size ? S.pick : new Set(S.cams.map((c) => c.ch));
-    const events = merge([...S.recs.values()].filter((c) => ids.has(c.cam)).sort((a, b) => a.start - b.start));
+    const dets = [...S.dets.values()].sort((a, b) => a.start - b.start);
+    const events = merge([...S.recs.values()].filter((c) => ids.has(c.cam)).sort((a, b) => a.start - b.start))
+      .flatMap((e) => moments(e, dets)).sort((a, b) => a.at - b.at);
     S.byId = new Map(events.map((e) => [e.key, e]));
     // A kind chip asks for those clips, so it overrides the settings; otherwise the settings hide what they hide.
     const fd = feedOf(S.groups);
@@ -459,6 +488,7 @@ function mount(host, config) {
         if (!sched) e.tags = [...new Set([...e.tags, ...c.tags])].sort();
         e.said = [...new Set([...e.said, ...c.said])];
         e.events = [...new Set([...e.events, ...c.events])];
+        e.notes = [...e.notes, ...c.notes];
       } else {
         if (e && e.fk !== fk && e.end - e.start < 10000 && c.start <= e.end + 2000) e.drop = true; // ... or just before it
         out.push(last[c.cam] = { ...c, fk, sched, key: `${c.cam}:${c.start}` });
@@ -469,15 +499,15 @@ function mount(host, config) {
   // Short clips on one camera less than a minute apart collapse into one burst row.
   function dayUnits(i) {
     const a = dayStart(i), b = dayStart(i - 1);
-    const inDay = S.all.filter((c) => c.start >= a && c.start < b);
+    const inDay = S.all.filter((c) => c.at >= a && c.at < b);
     const runs = [], last = {};
     for (const c of inDay) {
       const r = last[c.cam], p = r && r[r.length - 1];
-      if (p && len(p) < 120 && len(c) < 120 && c.start - p.end < MIN) r.push(c);
+      if (p && len(p) < 120 && len(c) < 120 && c.at - p.until < MIN) r.push(c);
       else runs.push(last[c.cam] = [c]);
     }
     const units = runs.flatMap((r) => r.length >= 3 ? [r] : r.map((c) => [c]));
-    units.sort((x, y) => y[y.length - 1].start - x[x.length - 1].start);
+    units.sort((x, y) => y[y.length - 1].at - x[x.length - 1].at);
     return { a, inDay, units };
   }
 
@@ -513,7 +543,7 @@ function mount(host, config) {
       })();
     }
   }
-  const stillKey = (c) => `${c.cam}/${Math.floor(c.start / 1000) + Math.min(3, Math.floor(len(c) / 2))}`;
+  const stillKey = (c) => `${c.cam}/${c.split ? Math.floor(c.at / 1000) + 1 : Math.floor(c.start / 1000) + Math.min(3, Math.floor(len(c) / 2))}`;
 
   // ---- feed rendering
   const feed = $('#feed'), more = $('#more');
@@ -523,8 +553,8 @@ function mount(host, config) {
   function rowHTML(c) {
     const v = c.box?.view || viewOf(S.views, c.cam, ordered(c.tags)[0] || 'motion');
     const camName = S.pick.size !== 1 ? `<span class="cn"><span class="cd" style="background:${camDot(c.cam)}"></span>${esc(v ? vname(v) : cam[c.cam].short)}</span>` : '';
-    const sub = [at(c.start, len(c) >= 300 && c.end), ago(c.start)].filter(Boolean).join(' · ');
-    return `<button class="row" data-play="${c.key}" data-t="${c.start}" aria-label="${esc(label(c))} ${esc(cam[c.cam].name)} ${at(c.start)}">
+    const sub = [at(c.at, !c.split && len(c) >= 300 && c.end), ago(c.at)].filter(Boolean).join(' · ');
+    return `<button class="row" data-play="${c.key}" data-t="${c.at}" aria-label="${esc(label(c))} ${esc(cam[c.cam].name)} ${at(c.at)}">
       ${stillHTML(c, short(len(c)))}
       <span class="tx"><span class="t1">${icons(c)}<span class="sd">${esc(label(c))}</span></span><span class="t2">${camName ? camName + ' · ' : ''}${sub}</span></span></button>`;
   }
@@ -533,10 +563,10 @@ function mount(host, config) {
     const tags = [...new Set(r.flatMap((c) => c.tags))], evs = [...new Set(r.flatMap((c) => c.events))];
     const open = S.open.has(key);
     return `<div class="burst${open ? ' open' : ''}" data-key="${esc(key)}">
-      <button class="row grp" data-burst="${esc(key)}" data-t="${lastC.start}" aria-label="Burst of ${r.length} clips">
+      <button class="row grp" data-burst="${esc(key)}" data-t="${lastC.at}" aria-label="Burst of ${r.length} clips">
         ${stillHTML(lastC, r.length, 'stack')}
         <span class="tx"><span class="t1">${tags.length ? ordered(tags).map((t) => svg(t)).join('') : svg('motion')}${r.length} clips</span>
-        <span class="t2">${S.pick.size !== 1 ? `<span class="cn"><span class="cd" style="background:${camDot(first.cam)}"></span>${esc(cam[first.cam].short)}</span> · ` : ''}${at(first.start, lastC.end)} · ${kind(tags, r.every((c) => c.sched), evs)}</span></span>
+        <span class="t2">${S.pick.size !== 1 ? `<span class="cn"><span class="cd" style="background:${camDot(first.cam)}"></span>${esc(cam[first.cam].short)}</span> · ` : ''}${at(first.at, lastC.until)} · ${kind(tags, r.every((c) => c.sched), evs)}</span></span>
         ${svg('chev', 'chev')}</button>
       <div class="kids" ${open ? '' : 'hidden'}>${r.slice().reverse().map((c) => rowHTML(c)).join('')}</div></div>`;
   }
@@ -548,7 +578,7 @@ function mount(host, config) {
     const fut = i === 0 ? `<span class="fut" style="left:${(Date.now() - d.a) / DAYMS * 100}%"></span>` : '';
     return `<div class="rib" data-a="${d.a}" aria-label="Day timeline">${bars}${fut}</div><div class="hl"><span>12a</span><span>6a</span><span>12p</span><span>6p</span><span>12a</span></div>`;
   }
-  const hiddenOn = (i) => { const a = dayStart(i), b = dayStart(i - 1); return S.hidden.filter((c) => c.start >= a && c.start < b).length; };
+  const hiddenOn = (i) => { const a = dayStart(i), b = dayStart(i - 1); return S.hidden.filter((c) => c.at >= a && c.at < b).length; };
   function daySection(i, d = dayUnits(i)) {
     const el = document.createElement('section');
     el.dataset.day = i;
@@ -619,12 +649,13 @@ function mount(host, config) {
   }
   async function refreshToday() {
     const j = await api(`reolink/recordings?from=${iso(dayStart(0))}`);
-    const sig = j.recordings.map((r) => r.id).join() + '|' + Math.floor(Date.now() / (5 * MIN));
+    const sig = j.recordings.map((r) => r.id).join() + '|' + (j.detections || []).length + '|' + Math.floor(Date.now() / (5 * MIN));
     if (sig === S.todaySig) return;
     S.todaySig = sig;
     const t0 = dayStart(0);
     for (const [k, c] of S.recs) if (c.start >= t0) S.recs.delete(k);
     for (const r of j.recordings) S.recs.set(r.id, toRec(r));
+    takeDets(j);
     filter();
     const old = feed.querySelector('section[data-day="0"]');
     if (!old) return;
@@ -708,19 +739,24 @@ function mount(host, config) {
     if (!c) return;
     const my = ++S.playSeq;
     parked = false; clearTimeout(kick);
-    S.view = { mode: 'clip', clip: c, t: 0, status: 'Loading…' };
+    const off = Math.max(0, (c.at - c.start) / 1000 - 2); // from just before the moment (#48)
+    S.view = { mode: 'clip', clip: c, t: off, status: 'Loading…' };
     unload();
     draw(); markPlaying(true);
     try {
       const { url } = await api('reolink/play?id=' + encodeURIComponent(c.id));
       if (my !== S.playSeq) return;
       // iPhone opens a still-downloading clip near its newest part, ignoring the playlist's start.
-      vid.addEventListener('playing', () => { if (my === S.playSeq && vid.currentTime > 1) vid.currentTime = vid.seekable.length ? vid.seekable.start(0) : 0; }, { once: true });
+      vid.addEventListener('playing', () => {
+        if (my !== S.playSeq) return;
+        const s0 = vid.seekable.length ? vid.seekable.start(0) : 0, max = vid.seekable.length ? vid.seekable.end(vid.seekable.length - 1) : 0;
+        if (Math.abs(vid.currentTime - s0 - off) > 1) vid.currentTime = Math.min(s0 + off, max);
+      }, { once: true });
       if (nativeHls) vid.src = url;
       else {
         const Hls = await loadHls();
         if (my !== S.playSeq) return;
-        hls = new Hls();
+        hls = new Hls({ startPosition: off });
         hls.on(Hls.Events.ERROR, (_, d) => { if (d.fatal && my === S.playSeq) { S.view.status = "Couldn't play this recording"; draw(); } });
         hls.loadSource(url); hls.attachMedia(vid);
       }
@@ -741,8 +777,8 @@ function mount(host, config) {
   function step(dir) {
     const v = S.view;
     if (v.mode === 'live') { const mine = S.all.filter((c) => c.cam === v.cam); return playClip(mine[mine.length - 1]); }
-    const st = v.clip.start;
-    const c = dir > 0 ? S.all.find((x) => x.start > st) : S.all.findLast((x) => x.start < st);
+    const st = v.clip.at;
+    const c = dir > 0 ? S.all.find((x) => x.at > st) : S.all.findLast((x) => x.at < st);
     if (c) playClip(c);
   }
   const skipBy = () => len(S.view.clip) > 600 ? 300 : 10;
@@ -1372,6 +1408,7 @@ function mount(host, config) {
     const oldest = Math.min(...j.cameras.map((c) => c.oldest ? fromIso(c.oldest) : Date.now()));
     S.oldest = oldest; S.days = dayIndex(oldest); S.t0 = dayStart(0);
     for (const r of j.recordings) S.recs.set(r.id, toRec(r));
+    takeDets(j);
     S.loaded = 0;
     camsEl.innerHTML = `<button class="chip" data-cam="all" aria-pressed="true">All</button>`
       + S.cams.map((c) => `<button class="chip" data-cam="${c.ch}" aria-label="${esc(cam[c.ch].name)}" style="box-shadow:inset 0 -3px ${camDot(c.ch)}">${esc(cam[c.ch].short)}</button>`).join('');
