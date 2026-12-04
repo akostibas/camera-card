@@ -1023,7 +1023,7 @@ function mount(host, config) {
       : v.look === 'plain' ? 'In plain words, like “Person detected”.' : 'Described by AI: who or what, doing what.';
     $('#vdl').innerHTML = `<dt>Listens for</dt><dd>${v.kinds.map((k) => `${KEMOJI[k] ? `${KEMOJI[k]} ` : ''}${KINDS[k]}`).join(', ')}</dd>`
       + `<dt>Alerts</dt><dd>${alerts}</dd>`
-      + `<dt>In the feed</dt><dd>${v.box ? `It has no clips of its own: what it saw is in ${esc(c.name)}'s clips.` : `Its clips show under ${esc(c.name)}.`}</dd>`;
+      + `<dt>In the feed</dt><dd>Under ${esc(c.name)}.</dd>`;
     const b = v.box;
     vbox.hidden = !b;
     if (b) Object.assign(vbox.style, { left: `${b[0] * 100}%`, top: `${b[1] * 100}%`, width: `${(b[2] - b[0]) * 100}%`, height: `${(b[3] - b[1]) * 100}%` });
