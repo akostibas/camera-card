@@ -1022,10 +1022,11 @@ function mount(host, config) {
     + `${S.views.filter((x) => x.ch === v.ch).length > 1 ? `<small>${esc(v.name)}</small>` : ''}</span>`
     + `<button class="inf" data-info="${esc(key)}" aria-label="What ${esc(vname(v))} watches">${svg('info')}</button>`
     + (inGroup ? `<button class="rm" data-rm="${esc(key)}" aria-label="Take ${esc(vname(v))} out of this group">${svg('x')}</button>` : '') + '</div>'; };
-  // Only what its views offer gets a row: kinds first, then boxes' events; scheduled recordings are any camera's
+  // Only what its views offer gets a row: kinds first, then boxes' events; scheduled recordings are any
+  // camera's own view's, never a box's
   const rows = (g) => {
-    const has = [...new Set(S.views.filter((v) => g.views.includes(v.key)).flatMap(offers))];
-    return [...Object.keys(KINDS).filter((k) => k === 'sched' ? g.views.length : has.includes(k)), ...has.filter((k) => EVN.has(k))];
+    const vs = S.views.filter((v) => g.views.includes(v.key)), has = [...new Set(vs.flatMap(offers))];
+    return [...Object.keys(KINDS).filter((k) => k === 'sched' ? vs.some((v) => !v.box) : has.includes(k)), ...has.filter((k) => EVN.has(k))];
   };
   const kname = (k) => KINDS[k] || EVN.get(k) || k;
   function drawPrefs() {
