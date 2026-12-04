@@ -245,6 +245,7 @@ def async_setup_pushes(hass, config_entry) -> None:
 
     log = logging.getLogger(__name__)
     path = hass.config.path(SETTINGS_FILE)
+    pace = prefs.Pace()
     busy: set[str] = set()  # one alert per view at a time, through its cooldown; triggers meanwhile are dropped
     hosts: dict = {}  # the NVR, once set up
 
@@ -372,7 +373,7 @@ def async_setup_pushes(hass, config_entry) -> None:
                 await asyncio.sleep(10)
         return got
 
-    async def _alert(settings: dict, e: dict, trigger: str, at, camera: str | None, targets: list[str]) -> None:
+    async def _alert(settings: dict, e: dict, trigger: str, at, camera: str | None, who: dict) -> None:
         kind = KIND_OF[trigger]
         # motion is never described, for now: the owner's call (2026-12-02), as it is mostly noise
         plain = trigger == "Motion" or e["look"] == "plain"
@@ -400,7 +401,10 @@ def async_setup_pushes(hass, config_entry) -> None:
         # A boxed view never tunes: its camera's own view judges the same detection.
         tune = None if plain or boxed or (trigger == "Vehicle" and len(files) < 2) else await _service(DOMAIN, "tuning_verdict", verdict_data(e["channel"], trigger, out), response=True)
         push = tune.get("push", True) if tune else True
-        if push:
+        targets = prefs.phones(hass, pace.take(who)) if push else []
+        if push and not targets:
+            log.info("Alert %s (%s): not pushed, everyone's quiet in this burst: %s", e["key"], trigger, text)
+        if targets:
             log.info("Alert %s (%s): %s", e["key"], trigger, text)
             dash = settings.get("dashboard")
             page = f"/{dash.strip('/')}?live={camera}" if dash and camera else None
@@ -415,26 +419,29 @@ def async_setup_pushes(hass, config_entry) -> None:
             for svc in targets:
                 sent = await _service("notify", svc, app_notification(e, text, tune, image, page))
                 log.info("Alert %s (%s) %s notify.%s", e["key"], trigger, "sent through" if sent else "NOT sent through", svc)
-        else:
+        elif not push:
             log.info("Alert %s (%s): not pushed, Auto-Tune calls it a false alarm: %s", e["key"], trigger, text)
         # After the push, so it never delays it: the card shows the same words on this recording.
         if not boxed:  # the camera's own view words its recording
             await _service(DOMAIN, "keep_description", {"channel": e["channel"], "time": at.isoformat(), "text": text})
-        if push:  # a silent false alarm doesn't hold back the next alert
+        if targets:  # a silent false alarm, or one nobody got, doesn't hold back the next alert
             await asyncio.sleep(e["cooldown"])
 
     async def _run(settings: dict, e: dict, trigger: str, at, camera: str | None) -> None:
         """Alert if anyone pushes this; otherwise unpushed.py, asking the same question, describes it for the card."""
         try:
-            targets = await prefs.async_push_targets(hass, e, prefs.CARD_KIND[trigger])
+            who = await prefs.async_pushers(hass, e, prefs.CARD_KIND[trigger], at)
         except Exception as err:  # noqa: BLE001
             log.warning("Alert %s: couldn't tell whose phones want it: %s", e["key"], err)
             return
-        if not targets or e["key"] in busy:
+        if not who:
+            return
+        pace.heard(who, time.time())  # while busy too: a burst goes on as long as the detections do
+        if e["key"] in busy:
             return
         busy.add(e["key"])
         try:
-            await _alert(settings, e, trigger, at, camera, targets)
+            await _alert(settings, e, trigger, at, camera, who)
         finally:
             busy.discard(e["key"])
 
@@ -470,7 +477,7 @@ def async_setup_pushes(hass, config_entry) -> None:
             @callback
             def _on(event, e=e, sensors=sensors, camera=camera) -> None:
                 old, new = event.data["old_state"], event.data["new_state"]
-                if new is None or new.state != "on" or old is None or old.state == "on" or e["key"] in busy:
+                if new is None or new.state != "on" or old is None or old.state == "on":
                     return
                 config_entry.async_create_background_task(
                     hass, _run(settings, e, sensors[new.entity_id], new.last_changed, camera), f"reolink alert {e['key']}")

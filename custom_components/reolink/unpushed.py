@@ -106,7 +106,7 @@ def async_setup_unpushed(hass) -> None:
         api = get_host(hass, hass.config_entries.async_loaded_entries(DOMAIN)[0].entry_id).api
         view = route(views(settings, camera_names(api), detects(api))[0], ch, trigger.lower())
         try:  # the same question pushes.py asks, so exactly one of them describes it
-            alerted = bool(view and await prefs.async_push_targets(hass, view, prefs.CARD_KIND[trigger]))
+            alerted = bool(view and await prefs.async_push_targets(hass, view, prefs.CARD_KIND[trigger], at=at))
         except Exception as err:  # noqa: BLE001 - then pushes.py doesn't alert either
             log.warning("Unpushed ch %s %s: couldn't tell who pushes it: %s", ch, trigger, err)
             alerted = False
