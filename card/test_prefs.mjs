@@ -94,6 +94,12 @@ const plain = moments(rec, []);
 assert.deepEqual([plain.length, plain[0].at, plain[0].key, plain[0].split], [1, S0, '1:x', undefined], 'no detections kept: one row, as before');
 assert.equal(moments(rec, [det(1, 'person', -5, 30)])[0].at, S0, 'already going when the recording began: from its start');
 
+// A why goes to its own kind's moment, even when another kind's began later (#24)
+const mixed = moments({ ...rec, notes: [{ t: S0 + 162e3, why: { view: 'street', kind: 'vehicle', alert: 'nobody', look: 'none' } },
+  { t: S0 + 161e3, text: 'A man.', why: { view: 'street', kind: 'person', alert: 'nobody', look: 'caption' } }] },
+[det(1, 'vehicle', 120, 200), det(1, 'person', 160, 170)]);
+assert.deepEqual(mixed.map((m) => [m.tags[0], m.notes.map((n) => n.why.kind)]), [['vehicle', ['vehicle']], ['person', ['person']]]);
+
 // Why (#24): per view, plain lines, each said once however many detections the moment holds
 const gate = [{ key: 'gate', ch: 3, name: 'Gate & Shed', kinds: ['person'] }, ...box];
 const quiet = { view: 'gate', kind: 'person', alert: 'hours', look: 'none' };

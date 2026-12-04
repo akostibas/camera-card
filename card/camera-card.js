@@ -409,7 +409,10 @@ function moments(e, dets) {
   }
   if (!ms.length) return [{ ...e, at: e.start, until: e.end }];
   ms.sort((a, b) => a.at - b.at);
-  for (const n of e.notes) (ms.findLast((m) => m.at - NOTE_LEAD <= n.t) || ms[0]).notes.push(n);
+  for (const n of e.notes) { // a why (#24) knows its kind: a car's reasons go to the cars' moment
+    const mine = ms.filter((m) => m.kind === n.why?.kind), pool = mine.length ? mine : ms;
+    (pool.findLast((m) => m.at - NOTE_LEAD <= n.t) || pool[0]).notes.push(n);
+  }
   return ms.map((m) => {
     const { notes } = m;
     return { ...e, key: `${e.cam}:${m.at}:${m.kind}`, at: m.at, until: Math.min(m.until, e.end), split: true, tags: [m.kind], notes,
