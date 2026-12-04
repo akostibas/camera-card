@@ -147,11 +147,12 @@ def views(settings):
 
 
 def _describe(settings, camera, trigger, files, ask, spend):
-    """(the text, a warning that the day's limit was just reached or '', the model's answers or None)."""
+    """(the text, a warning that the day's limit was just reached or '', the model's answers or None, how it went:
+    described, no_pictures, limit or failed)."""
     cfg, t = views(settings)[camera], settings["thresholds"]
     # at most 16 pictures, evenly spaced: keyframes come every 1-2s, so a minute of footage has up to 75
     files = files[::(len(files) + 15) // 16 or 1]
-    warning = ""
+    warning, how = "", "no_pictures"
     try:
         if files and spend:
             try:
@@ -159,14 +160,15 @@ def _describe(settings, camera, trigger, files, ask, spend):
             except OSError as err:  # a broken count must not cost the household its descriptions
                 print(f"describe: not counted: {err!r}", file=sys.stderr)
                 ok = True
-            files = files if ok else []
+            files, how = (files, how) if ok else ([], "limit")
         answers = ask(cfg, files) if files else None
+        how = ("described" if answers else "failed") if files else how
         for name, answer, confidence in named(cfg, answers or {}):
             print(f"  {name}: {answer} {confidence:.0%}", file=sys.stderr)
-        return message(cfg, t, answers, trigger, len(files)), warning, answers
+        return message(cfg, t, answers, trigger, len(files)), warning, answers, how
     except Exception as err:  # whatever went wrong, the alert still goes out
         print(f"describe: {err!r}", file=sys.stderr)
-        return message(cfg, t, None, trigger), warning, None
+        return message(cfg, t, None, trigger), warning, None, "failed"
 
 
 KINDS = ("person", "vehicle", "animal", "visitor", "motion")
@@ -183,24 +185,27 @@ def covers(describe, trigger):
 
 
 def describe(settings, camera, trigger, files, ask=ask, spend=None):
-    """(the text of a pushed alert, what the model saw)."""
-    text, warning, answers = _describe(settings, camera, trigger, files, ask, spend)
-    return " ".join(filter(None, (text, warning))), seen(answers, settings["thresholds"])
+    """(the text of a pushed alert, what the model saw, how describing went)."""
+    text, warning, answers, how = _describe(settings, camera, trigger, files, ask, spend)
+    return " ".join(filter(None, (text, warning))), seen(answers, settings["thresholds"]), how
 
 
 def describe_unpushed(settings, camera, trigger, files, ask=ask, spend=None, anyway=False):
-    """(text, exit status, what the model saw) for an event nobody is alerted about: text '' when there is nothing to keep."""
+    """(text, exit status, what the model saw, how it went) for an event nobody is alerted about: text '' when there
+    is nothing to keep."""
     cfg = views(settings)[camera]
-    if not (covers(cfg.get("captions", cfg.get("describe")), trigger) or anyway) or not files:
-        return "", 0, seen(None, settings["thresholds"])
+    if not (covers(cfg.get("captions", cfg.get("describe")), trigger) or anyway):
+        return "", 0, seen(None, settings["thresholds"]), "none"
+    if not files:
+        return "", 0, seen(None, settings["thresholds"]), "off" if settings.get("describing") is False else "no_pictures"
     # the fallback is worded for the push ("Someone is at the door"); here the plain wording is never shown
     quiet = {**settings, "views": {camera: {k: v for k, v in cfg.items() if k != "fallback"}}}
-    text, warning, answers = _describe(quiet, camera, trigger, files, ask, spend)
+    text, warning, answers, how = _describe(quiet, camera, trigger, files, ask, spend)
     saw = seen(answers, settings["thresholds"])
     if warning:
-        return warning, 3, saw
+        return warning, 3, saw, how
     plain = message(quiet["views"][camera], settings["thresholds"], None, trigger)
-    return ("" if text == plain else text), 0, saw
+    return ("" if text == plain else text), 0, saw, how
 
 
 if __name__ == "__main__":
@@ -217,8 +222,8 @@ if __name__ == "__main__":
     if settings.get("describing") is False:
         args = args[:3]
     if unpushed:
-        text, status, saw = describe_unpushed(settings, args[1], args[2], args[3:], spend=spend, anyway=anyway)
+        text, status, saw, how = describe_unpushed(settings, args[1], args[2], args[3:], spend=spend, anyway=anyway)
     else:
-        (text, saw), status = describe(settings, args[1], args[2], args[3:], spend=spend), 0
-    print(json.dumps({"text": text, "seen": saw}) if as_json else text)
+        (text, saw, how), status = describe(settings, args[1], args[2], args[3:], spend=spend), 0
+    print(json.dumps({"text": text, "seen": saw, "how": how}) if as_json else text)
     sys.exit(status)

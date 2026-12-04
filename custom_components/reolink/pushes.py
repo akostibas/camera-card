@@ -385,7 +385,6 @@ def async_setup_pushes(hass, config_entry) -> None:
             return None
         if not got["files"]:
             log.info("Alert %s: nothing changed in its box (at most %.0f%%)", e["key"], 100 * max(got["scores"], default=0))
-            return None
         return got
 
     async def _from_nvr(e: dict, kind: str, at) -> dict | None:
@@ -423,34 +422,47 @@ def async_setup_pushes(hass, config_entry) -> None:
                          wanted: set[str], cool: bool) -> None:
         """A boxed view's events (#47): free ones happen when its box changed; the rest are asked, in one paid call.
         Kept on the moment for the feed; each person is pushed the first event they pick, asked ones first."""
+        why = {"view": e["key"], "kind": prefs.CARD_KIND[trigger]}
+
+        async def _why(**more) -> None:  # what the box saw, or didn't, and who it alerted (#24)
+            await _service(DOMAIN, "keep_description", {"channel": e["channel"], "time": at.isoformat(), "text": "", "why": why | more})
+
         if not (got := await _recorded(e, KIND_OF[trigger], at)):
-            return
+            return await _why(box="no_footage")
+        if not got["files"]:
+            return await _why(box="unchanged")
         happened = [v for v in e["events"] if v["ask"] is None and v["id"] in wanted]
         asks = [v for v in e["events"] if v["ask"] and v["id"] in wanted]
-        paid = False
+        paid, asked = False, None
         if asks and (settings.get("describing") is False or cool):  # only a paid look can answer them
             log.info("Alert %s (%s): not asked, %s", e["key"], trigger, "cooling down" if cool else "describing is off")
+            asked = "cooldown" if cool else "off"
         elif asks:
             describer = settings.get("describer") or hass.config.path("camera-alerts", "describe.py")
             out = await _script(e, str(Path(describer).with_name("box.py")), path, e["key"], *got["files"])
             paid = out is not None
+            asked = "asked" if paid else "failed"
             yes = (out or {}).get("yes") or {}
             log.info("Alert %s (%s): asked, %s", e["key"], trigger, (out or {}).get("p"))
             happened = [v for v in asks if yes.get(v["key"]) is True] + happened
+        box = {"box": "changed", "asked": asked, "checked": [v["id"] for v in asks]}
         if not happened:
             log.info("Alert %s (%s): none of its events", e["key"], trigger)
-            return
+            return await _why(**box)
         sent = False
         taken: set[str] = set()
+        alerted: set[str] = set()
         for v in happened:
             who = {u: g for u, g in who_by.get(v["id"], {}).items() if u not in taken}
             taken |= set(who)
-            if who and (targets := prefs.phones(hass, pace.take(who))):
+            if who and (targets := prefs.phones(hass, got_it := pace.take(who))):
+                alerted |= got_it
                 log.info("Alert %s (%s): %s", e["key"], trigger, v["name"])
                 await _send(settings, e, trigger, at, camera, targets, v["name"], None, got["best"])
                 sent = True
         for v in happened:
             await _service(DOMAIN, "keep_description", {"channel": e["channel"], "time": at.isoformat(), "text": "", "event": v["id"]})
+        await _why(**box, to=await prefs.async_names(hass, alerted))
         if paid and sent:
             cooling[e["key"]] = time.time() + e["cooldown"]
 
@@ -491,7 +503,8 @@ def async_setup_pushes(hass, config_entry) -> None:
         # ask that): a verdict on either would count a real one as a false alarm (seen 2026-12-03).
         tune = None if plain or (trigger == "Vehicle" and len(files) < 2) else await _service(DOMAIN, "tuning_verdict", verdict_data(e["channel"], trigger, out), response=True)
         push = tune.get("push", True) if tune else True
-        targets = prefs.phones(hass, pace.take(who)) if push else []
+        to = pace.take(who) if push else set()
+        targets = prefs.phones(hass, to)
         if push and not targets:
             log.info("Alert %s (%s): not pushed, everyone's quiet in this burst: %s", e["key"], trigger, text)
         if targets:
@@ -499,8 +512,12 @@ def async_setup_pushes(hass, config_entry) -> None:
             await _send(settings, e, trigger, at, camera, targets, text, tune, snapshot)
         elif not push:
             log.info("Alert %s (%s): not pushed, Auto-Tune calls it a false alarm: %s", e["key"], trigger, text)
-        # After the push, so it never delays it: the card shows the same words on this recording.
-        await _service(DOMAIN, "keep_description", {"channel": e["channel"], "time": at.isoformat(), "text": text})
+        # After the push, so it never delays it: the card shows the same words on this recording, and why (#24).
+        look = ("motion" if trigger == "Motion" else "plain" if e["look"] == "plain" else "off" if settings.get("describing") is False
+                else "cooldown" if cool else (out or {}).get("how", "described" if out else "failed"))
+        why = {"view": e["key"], "kind": prefs.CARD_KIND[trigger], "look": look, "to": await prefs.async_names(hass, to),
+               "alert": "sent" if targets else "burst" if push else "false_alarm"}
+        await _service(DOMAIN, "keep_description", {"channel": e["channel"], "time": at.isoformat(), "text": text, "why": why})
         if targets and files:  # cooldown caps paid looks; a silent false alarm doesn't hold back the next
             cooling[e["key"]] = time.time() + e["cooldown"]
 

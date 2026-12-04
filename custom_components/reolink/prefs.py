@@ -130,6 +130,17 @@ async def async_pushers(hass, view: dict, kind: str, at=None) -> dict[str, list[
     return {uid: g for uid, p in users.items() if (g := pushing(p, view, kind, minute))}
 
 
+async def async_quiet(hass, view: dict, kind: str) -> str:
+    """Why a detection nobody is pushed (#24): "hours" when someone pushes it at other times, else "nobody"."""
+    users = await _store(hass).async_load() or {}
+    return "hours" if any(pushing(p, view, kind) for p in users.values()) else "nobody"
+
+
+async def async_names(hass, uids) -> list[str]:
+    """People's names, as Home Assistant has them."""
+    return sorted([u.name for uid in uids if (u := await hass.auth.async_get_user(uid)) and u.name])
+
+
 async def async_shown(hass, view: dict) -> set[str]:
     """Every kind anyone shows in their feed from this view."""
     users = await _store(hass).async_load() or {}

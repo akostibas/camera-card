@@ -2,7 +2,8 @@
 
 Not part of upstream HA: added by camera-card. One JSON line
 per description in /config/reolink_descriptions.jsonl; card_api attaches them to recordings. A box's event
-(#47), like "mail.opened", is kept the same way, with or without words.
+(#47), like "mail.opened", is kept the same way, with or without words, and so is why (#24): for a detection,
+who it alerted or why nobody, and whether it was described or why not.
 """
 import bisect
 import json
@@ -15,10 +16,10 @@ FILE = "reolink_descriptions.jsonl"
 LEAD = 5  # seconds a description may precede its recording: NVR and HA clocks differ slightly
 
 _lock = threading.Lock()
-_by_ch: dict[int, list[tuple[float, str, str]]] | None = None  # per channel, sorted by time: (t, text, event)
+_by_ch: dict[int, list[tuple[float, str, str, str]]] | None = None  # per channel, by time: (t, text, event, why as JSON)
 
 
-def _load(path: Path) -> dict[int, list[tuple[float, str, str]]]:
+def _load(path: Path) -> dict[int, list[tuple[float, str, str, str]]]:
     """Caller holds _lock."""
     global _by_ch
     if _by_ch is None:
@@ -26,22 +27,23 @@ def _load(path: Path) -> dict[int, list[tuple[float, str, str]]]:
         for line in path.read_text().splitlines() if path.exists() else []:
             try:
                 d = json.loads(line)
-                bisect.insort(_by_ch.setdefault(int(d["ch"]), []), (float(d["t"]), str(d["text"]), str(d.get("event") or "")))
+                why = json.dumps(d["why"], sort_keys=True) if d.get("why") else ""
+                bisect.insort(_by_ch.setdefault(int(d["ch"]), []), (float(d["t"]), str(d["text"]), str(d.get("event") or ""), why))
             except (ValueError, KeyError, TypeError):
                 continue  # a torn last line after a crash
     return _by_ch
 
 
-def keep(path: Path, ch: int, t: float, text: str, event: str = "") -> None:
+def keep(path: Path, ch: int, t: float, text: str, event: str = "", why: dict | None = None) -> None:
     # ponytail: the file only grows (~50 KB a day at 500 descriptions); prune by oldest recording if it ever matters
     with _lock:
         by_ch = _load(path)
         with path.open("a") as f:
-            f.write(json.dumps({"ch": ch, "t": t, "text": text} | ({"event": event} if event else {})) + "\n")
-        bisect.insort(by_ch.setdefault(ch, []), (t, text, event))
+            f.write(json.dumps({"ch": ch, "t": t, "text": text} | ({"event": event} if event else {}) | ({"why": why} if why else {})) + "\n")
+        bisect.insort(by_ch.setdefault(ch, []), (t, text, event, json.dumps(why, sort_keys=True) if why else ""))
 
 
-def _during(path: Path, ch: int, start: float, end: float) -> list[tuple[float, str, str]]:
+def _during(path: Path, ch: int, start: float, end: float) -> list[tuple[float, str, str, str]]:
     with _lock:
         rows = _load(path).get(ch, [])
         i = bisect.bisect_left(rows, (start - LEAD,))
@@ -51,8 +53,8 @@ def _during(path: Path, ch: int, start: float, end: float) -> list[tuple[float, 
 
 def notes(path: Path, ch: int, start: float, end: float) -> list[dict]:
     """What was said, and box events (#47), on channel ch between start and end (epoch seconds), oldest first."""
-    return [{"t": t} | ({"text": text} if text else {}) | ({"event": ev} if ev else {})
-            for t, text, ev in _during(path, ch, start, end)]
+    return [{"t": t} | ({"text": text} if text else {}) | ({"event": ev} if ev else {}) | ({"why": json.loads(why)} if why else {})
+            for t, text, ev, why in _during(path, ch, start, end)]
 
 
 def async_setup_descriptions(hass) -> None:
@@ -66,7 +68,7 @@ def async_setup_descriptions(hass) -> None:
     async def _async_keep(call) -> None:
         t = dt_util.as_utc(call.data["time"]).timestamp()
         await hass.async_add_executor_job(keep, Path(hass.config.path(FILE)), call.data["channel"], t, call.data["text"],
-                                          call.data.get("event", ""))
+                                          call.data.get("event", ""), call.data.get("why"))
 
     hass.services.async_register(
         DOMAIN,
@@ -77,6 +79,7 @@ def async_setup_descriptions(hass) -> None:
             probatio.Required("time"): cv.datetime,
             probatio.Required("text"): probatio.Any(cv.string, ""),
             probatio.Optional("event"): cv.string,
+            probatio.Optional("why"): dict,
         }),
     )
 
@@ -105,4 +108,8 @@ if __name__ == "__main__":  # python3 descriptions.py
         assert notes(e, 5, 1990.0, 2100.0) == box
         _by_ch = None
         assert notes(e, 5, 1990.0, 2100.0) == box, "after a restart too"
+        why = {"view": "mail", "kind": "person", "alert": "hours", "look": "none"}
+        keep(e, 5, 2000.0, "", why=why)
+        _by_ch = None
+        assert notes(e, 5, 1999.0, 2001.0)[0] == {"t": 2000.0, "why": why}, "a why sorts beside the rest, and survives a restart"
     print("ok")

@@ -105,6 +105,10 @@ async def main() -> None:
         prefs.async_pushers = targets
         prefs.phones = lambda hass, who: ["mobile_app_pocket"] if who else []
 
+        async def names(hass, uids):
+            return sorted(uids)
+        prefs.async_names = names
+
         async def shown(hass, view):
             return spot["shown"] if view["key"] == "spot" else set()
         prefs.async_shown = shown
@@ -132,6 +136,8 @@ async def main() -> None:
         app = got[1][1]
         assert asked[-1] == ("door", "doorbell") and app["title"] == "Door" and app["message"] == "A man is Visitor here.", app
         assert app["data"]["image"].startswith("/local/alert-pictures/door-") and "url" not in app["data"], app  # no live page here
+        assert got[2][1]["why"] == {"view": "door", "kind": "doorbell", "look": "described", "to": ["me"], "alert": "sent"}, \
+            "the card can tell why (#24)"
 
         prefs.async_pushers = None  # broken lookup: no alert (unpushed.py describes it, if anything)
         assert await fire("binary_sensor.door_visitor", 0.5) == [] and snaps == []
@@ -170,9 +176,14 @@ async def main() -> None:
             spot_apps = [c["message"] for n, c in calls if n == "app" and c["title"] == "Our spot"]
             return spot_apps, [c["event"] for n, c in calls if n == "keep" and "event" in c]
 
+        def box_why():
+            return next(c["why"] for n, c in calls if n == "keep" and c.get("why", {}).get("view") == "spot")
+
         spot["picked"] = {"spot.parks"}
-        assert await box_run("no") == ([], []) and [n for n, _ in calls] == ["verdict", "app", "keep"], calls
+        assert await box_run("no") == ([], []) and [n for n, _ in calls] == ["verdict", "app", "keep", "keep"], calls
+        assert box_why() == {"view": "spot", "kind": "vehicle", "box": "changed", "asked": "asked", "checked": ["spot.parks"]}
         assert await box_run("yes") == (["A car parks in our spot"], ["spot.parks"]), calls
+        assert box_why()["to"] == ["me"]
         assert [n for n, _ in calls].count("verdict") == 1, "only the camera's own view tunes"
         assert looked[-1] == (5, pushes.PRE + 2, [0, 0.5, 0.5, 1]), "from before the detection, never the live picture"
         assert held == [{5}], "the boxed camera's full stream is held too"
@@ -188,6 +199,7 @@ async def main() -> None:
         recorded = {"files": [], "best": None, "scores": [0.01], "times": []}
         spot["picked"], spot["shown"] = {"spot.parks", "spot.moved"}, set()
         assert await box_run("yes") == ([], []), "nothing changed in the box: not even asked"
+        assert box_why()["box"] == "unchanged"
         spot["picked"] = set()
 
         got = await fire("binary_sensor.yard_person", 15)

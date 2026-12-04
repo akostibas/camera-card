@@ -111,13 +111,30 @@ def async_setup_unpushed(hass) -> None:
             log.warning("Unpushed ch %s %s: couldn't tell who pushes it: %s", ch, trigger, err)
             alerted = False
         tune = await _verdict(ch, trigger)
-        todo = plan(view, trigger, bool(tune.get("tuning_mode")), alerted)
-        if not todo:
+        if alerted:
+            return  # the alert describes it and keeps its own why
+        kind = prefs.CARD_KIND[trigger]
+        why = {"view": view["key"] if view else None, "kind": kind,
+               "alert": await prefs.async_quiet(hass, view, kind) if view else "no_view"}
+        try:
+            got = await _quiet(entity_id, ch, trigger, at, settings, view, tune)
+        except Exception as err:  # noqa: BLE001 - its why is still kept
+            log.warning("Unpushed ch %s %s: %s", ch, trigger, err)
+            got = ("", "failed")
+        # None: part of a moment already being described. The feed has no moment for motion to explain (#48).
+        if got is None or (trigger == "Motion" and not got[0]):
             return
+        await _call("keep_description", {"channel": ch, "time": at, "text": got[0], "why": why | {"look": got[1]}}, response=False)
+
+    async def _quiet(entity_id: str, ch: int, trigger: str, at, settings: dict, view, tune: dict) -> tuple[str, str] | None:
+        """(text to keep, how describing went) for a detection nobody is alerted about; None: part of one already."""
+        todo = plan(view, trigger, bool(tune.get("tuning_mode")), False)
+        if not todo:
+            return "", "none"
         name, wanted, clip = todo
         # a second detection inside footage already being taken is the same moment
         if at.timestamp() - last.get((name, trigger), 0) < clip:
-            return
+            return None
         last[(name, trigger)] = at.timestamp()
         # waiting holds no slot: detections the NVR never records (doorbell cars) mustn't crowd out people
         await asyncio.sleep(clip + WRITE)
@@ -129,23 +146,24 @@ def async_setup_unpushed(hass) -> None:
                     "focus": entity_id, "pictures": 16})
             except Exception as err:  # noqa: BLE001 - no recording (the NVR records only some detections)
                 log.debug("Unpushed %s %s: no footage: %s", name, trigger, err)
-                return
+                return "", "no_footage"
         files = (frames or {}).get("files") or []
         if not files:
-            return
+            return "", "no_footage"
         if not wanted and not (await _verdict(ch, trigger, judge=True)).get("judge"):
-            return
+            return "", "none"
         status, out = await _describe(settings, name, trigger, files, anyway=not wanted)
         seen = out.get("seen") or {}
         if tune.get("tuning_mode") and any(seen.values()):
             await _verdict(ch, trigger, **{k: v or "" for k, v in seen.items()})
         text = (out.get("text") or "").strip()
-        if status == 0 and text:
-            await _call("keep_description", {"channel": ch, "time": at, "text": text}, response=False)
-        elif status == 3 and text:
+        how = out.get("how", "described" if status == 0 else "failed")
+        how = ("caption" if wanted else "tune") if how == "described" else how
+        if status == 3 and text:
             await prefs.async_warn(hass, settings, "Camera descriptions", text)
         elif status not in (0, 3):
             log.warning("Unpushed %s %s: describer exited %s", name, trigger, status)
+        return (text if status == 0 else ""), how
 
     @callback
     def _changed(event) -> None:
