@@ -795,7 +795,7 @@ function mount(host, config) {
     $('#wdl').innerHTML = !c.split
       ? '<dd>Home Assistant kept no person, car, animal or doorbell detection for this recording, so no alert was considered. The camera recorded it for motion or on its schedule.</dd>'
       : groups.length ? groups.map((g) => `<dt>${esc(g.view)}</dt>${g.lines.map((l) => `<dd>${esc(l)}</dd>`).join('')}`).join('')
-        : '<dd>Nothing was saved about this moment: reasons are kept from December 4, 2026 on.</dd>';
+        : '<dd>No reasons were saved for this moment: it came before the card started keeping them.</dd>';
     winfo.hidden = false;
   }
 
