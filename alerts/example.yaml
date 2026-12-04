@@ -79,14 +79,18 @@ state_checks:
 #                  and motion 0). Each kind on a camera is one view's; a view without `watch` takes
 #                  whatever its camera's other views don't
 #   box            [left, top, right, bottom] as fractions of the picture: only what's there (camera-card#39).
-#                  Needs `ask` and `watch`. A boxed view shares its kinds with the camera's other views.
-#                  For each detection someone pushes from it, it watches the box in the camera's last
-#                  minute, held in memory, from 6s before the detection up to `watch` seconds after
-#                  (camera-card#45). Only if something in the box changed are those moments cut out and
-#                  asked `ask`, once the box is still again: one paid yes/no call, counted with the
-#                  descriptions. Keep the box tight: a sidewalk in it lets passers-by through. A no
-#                  alerts nobody, and boxes never teach auto-tune. Tuning: docs/box-tuning.md
-#   ask            the yes/no question about what a still of the box shows, e.g. "Is a car in this spot?"
+#                  Needs `events` and `watch`. A boxed view shares its kinds with the camera's other views.
+#                  For each detection while anyone picks one of its events, it watches the box in the
+#                  camera's last minute, held in memory, from 6s before the detection up to `watch`
+#                  seconds after (camera-card#45). Keep the box tight: a sidewalk in it lets passers-by
+#                  through. Boxes never teach auto-tune. Tuning: docs/box-tuning.md
+#   events         what people pick for a boxed view, in the feed and to push, instead of its kinds
+#                  (camera-card#47): {event: {name, ask?}}. An event without `ask` happens, free, when the
+#                  camera detects what the view watches and something in the box changed. One with `ask`
+#                  also needs a yes to it: a yes/no question about what a still of the box shows. All
+#                  picked questions go in one paid call, counted with the descriptions. A person is pushed
+#                  the first event they picked that happened, asked ones first; the feed marks the clip
+#                  with each. (A lone `ask` instead of events is one event named for the view.)
 #   look           describe (default): the model words it; plain: no model, "Person detected"
 #   captions       detections it describes in the card's feed when they don't alert anyone, and how many
 #                  seconds of their recording to describe, e.g. {person: 130}. Each one costs a model call
@@ -232,8 +236,10 @@ views:
     camera: Doorbell
     name: Our parking spot
     box: [0.1, 0.5, 0.35, 0.75]
-    ask: Is a car parking in, or pulling out of, this parking spot?
     watch: {vehicle: 8}
+    events:
+      moved: {name: Car moved in our spot}
+      parks: {name: Car parks in our spot, ask: "Is a car parking in, or pulling out of, this parking spot?"}
 
   crawl_space:
     camera: Crawl space

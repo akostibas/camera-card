@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 
 const src = readFileSync(new URL('camera-card.js', import.meta.url), 'utf8');
 const helpers = src.slice(src.indexOf('// ---- feed settings'), src.indexOf('class CameraCard'));
-const { groupsFor, feedOf, shown, kindsOf, viewsFor, viewOf } = new Function(`${helpers}; return { groupsFor, feedOf, shown, kindsOf, viewsFor, viewOf };`)();
+const { groupsFor, feedOf, shown, kindsOf, viewsFor, viewOf, offers, EVN, boxOf } = new Function(`${helpers}; return { groupsFor, feedOf, shown, kindsOf, viewsFor, viewOf, offers, EVN, boxOf };`)();
 
 const clip = (cam, tags, sched = false) => ({ cam, tags, sched });
 // The integration's views: the doorbell (5) seen as its step and the street; the yard (1) as one view
@@ -38,7 +38,7 @@ assert.ok(!shown(clip(5, ['vehicle']), fd, vs));
 assert.ok(shown(clip(5, ['person', 'vehicle']), fd, vs));
 assert.ok(shown(clip(5, ['doorbell']), fd, vs));
 assert.ok(!shown(clip(5, []), fd, vs)); // motion: the door view's, which doesn't want it
-assert.ok(shown(clip(0, []), fd, vs)); // a view in no group: everything shows
+assert.ok(!shown(clip(0, []), fd, vs)); // a view in no group: nothing shows
 assert.ok(shown(clip(7, ['vehicle']), fd, vs)); // a camera no view knows yet: shown rather than lost
 assert.deepEqual(kindsOf(clip(1, [], true)), ['sched']);
 assert.deepEqual(prefs.groups[0].views, ['yard', 'gone']); // the saved settings aren't changed by reading them
@@ -53,5 +53,24 @@ assert.ok(!shown(clip(1, ['vehicle']), fd, vs));
 const old = { groups: [{ name: 'Yard', cams: [1, 9], feed: ['person'], push: ['person'] }, { name: 'Street', cams: [5], feed: ['doorbell'], push: ['doorbell'] }] };
 gs = groupsFor(old, vs);
 assert.deepEqual(gs.map((g) => [g.views, g.push]), [[['yard'], ['person']], [['doorbell', 'street'], ['doorbell']]]);
+
+// A box's own events (#47): its rows, and the clips they marked belong to it, not to the camera's people
+const box = viewsFor([...server, { key: 'mailbox', ch: 5, name: 'Mail', kinds: ['person'], box: [0, 0, 1, 1],
+  events: [{ id: 'mailbox.near', name: 'Someone at the mailbox', ask: null }, { id: 'mailbox.opened', name: 'Mailbox opened', ask: 'Hand?' }] }], [5], () => '');
+const mail = box.find((v) => v.key === 'mailbox');
+assert.deepEqual(offers(mail), ['mailbox.near', 'mailbox.opened']);
+assert.equal(EVN.get('mailbox.opened'), 'Mailbox opened');
+assert.equal(viewOf(box, 5, 'person').key, 'street', "a person is still the street's");
+assert.equal(viewOf(box, 5, 'mailbox.opened').key, 'mailbox');
+fd = feedOf(groupsFor({ groups: [{ name: 'Mail', views: ['mailbox'], feed: ['mailbox.opened'] }, { name: 'Street', views: ['street', 'doorbell'], feed: [] }] }, box));
+assert.ok(!shown({ ...clip(5, ['person']), events: [] }, fd, box), 'a passer-by: hidden');
+assert.ok(shown({ ...clip(5, ['person']), events: ['mailbox.opened'] }, fd, box), 'the mailbox opened: shown under Mail');
+assert.ok(!shown({ ...clip(5, ['person']), events: ['mailbox.near'] }, fd, box), "someone near it: not picked, so hidden");
+// Shown for a box's event: named and worded as it, not as the camera's own view's sidewalk clip
+const both = { ...clip(5, ['person']), events: ['mailbox.near', 'mailbox.opened'], said: ['1 person: walking by.'] };
+const bx = boxOf(both, fd, box);
+assert.equal(bx.view.key, 'mailbox');
+assert.deepEqual(bx.events, ['mailbox.opened'], 'only the events this feed picks');
+assert.equal(boxOf({ ...both, events: ['mailbox.near'] }, fd, box), null, "otherwise the camera's own view's");
 
 console.log('feed settings: ok');

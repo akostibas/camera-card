@@ -21,7 +21,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
-from .descriptions import FILE as SAID_FILE, said
+from .descriptions import FILE as SAID_FILE, events, said
 from .util import get_host
 
 _LOGGER = logging.getLogger(__name__)
@@ -60,6 +60,7 @@ def _recording(entry_id: str, ch: int, stream: str, f, said_path: Path) -> dict:
         "end": _local(f.end_time),
         "tags": tags,
         "said": said(said_path, ch, start, end),  # what alerts said during it (descriptions.py)
+        "events": events(said_path, ch, start, end),  # box events during it (#47)
         "untagged": untagged,  # the NVR's tag search had nothing for it; not the same as plain motion
         "id": f"media-source://{DOMAIN}/FILE|{entry_id}|{ch}|{stream}|{f.file_name}|{f.start_time_id}|{f.end_time_id}",
     }

@@ -180,6 +180,8 @@ svg.f{fill:currentColor;stroke:none}
 .pcam{display:flex;align-items:center;gap:6px;height:44px;padding:0 14px 0 6px;border-radius:10px;font-size:14px;font-weight:500;background:var(--pg);border:.5px solid var(--sep);box-shadow:0 1px 3px #0003;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab}
 .pcam svg{width:18px;height:18px}
 .pcam .gr{color:var(--mut);width:14px}
+.pcam{position:relative}
+.pcam .un{position:absolute;top:-6px;right:-6px;width:17px;height:17px;border-radius:9px;background:#f0a020;color:#fff;font-size:11px;font-weight:700;display:grid;place-items:center;box-shadow:0 0 0 2px var(--pg)}
 .pcam.lift{opacity:.3}
 .pn{display:flex;flex-direction:column;line-height:1.15}
 .pn small{font-size:11px;font-weight:400;color:var(--mut)}
@@ -332,29 +334,34 @@ const short = (s) => s < 60 ? `${Math.round(s)}s` : s < 3600 ? `${Math.round(s /
 const len = (c) => (c.end - c.start) / 1000;
 const KN = { doorbell: 'Rang the bell', person: 'Person', vehicle: 'Vehicle', animal: 'Animal' };
 const ordered = (tags) => ['doorbell', 'person', 'vehicle', 'animal'].filter((t) => tags.includes(t));
-const kind = (tags, sched) => [sched && 'Scheduled', ...ordered(tags).map((t) => KN[t])].filter(Boolean).join(' · ') || 'Motion';
-// What an alert said about it, when one did; else what the NVR tagged it.
-const label = (c) => c.said.join(' ') || kind(c.tags, c.sched);
-const icons = (c) => (c.sched ? svg('clock') : '') + (c.tags.length ? ordered(c.tags).map((t) => svg(t)).join('') : c.sched ? '' : svg('motion'));
+const kind = (tags, sched, evs = []) => [...evs.map((x) => EVN.get(x) || x), sched && 'Scheduled', ...ordered(tags).map((t) => KN[t])].filter(Boolean).join(' · ') || 'Motion';
+// What an alert said about it, when one did; else what a box saw and what the NVR tagged it.
+const label = (c) => c.box ? c.box.events.map((x) => EVN.get(x) || x).join(' · ') : c.said.join(' ') || kind(c.tags, c.sched, c.events);
+const icons = (c) => (c.events.length ? svg('part') : '') + (c.sched ? svg('clock') : '') + (c.tags.length ? ordered(c.tags).map((t) => svg(t)).join('') : c.sched || c.events.length ? '' : svg('motion'));
 const esc = (s) => String(s).replace(/[&<>"]/g, (ch) => `&#${ch.charCodeAt(0)};`);
 
 // ---- feed settings (#24): each person's groups of views (#35), and which kinds of clip each group shows
+const EVN = new Map(); // a box's event id (#47), like "mailbox.opened" -> its name, from the views
 const KINDS = { person: 'People', vehicle: 'Cars', animal: 'Animals', doorbell: 'Door bell', motion: 'Motion only', sched: 'Scheduled recordings' };
 const FEED_DEFAULT = ['person', 'vehicle', 'animal', 'doorbell', 'motion'];
 // A scheduled recording with tags counts as what was tagged; only a plain one is 'sched'.
-const kindsOf = (e) => e.tags.length ? e.tags : [e.sched ? 'sched' : 'motion'];
+const kindsOf = (e) => [...e.tags.length ? e.tags : [e.sched ? 'sched' : 'motion'], ...e.events || []];
 // The integration's views, in camera order; a camera it has none for is one view that can't alert.
 function viewsFor(server, chs, nameOf) {
   return chs.flatMap((ch) => {
     const vs = (server || []).filter((v) => v.ch === ch).map((v) => ({ ...v, push: true }));
+    for (const v of vs) for (const x of v.events || []) EVN.set(x.id, x.name);
     return vs.length ? vs : [{ key: `cam${ch}`, ch, name: nameOf(ch), kinds: Object.keys(KINDS).filter((k) => k !== 'sched'), push: false }];
   });
 }
 // The view a clip of this kind belongs to; a camera's first view takes what none lists (scheduled, too).
-// A clip is its camera's own view's: a boxed view (#39) only pushes, when its question says yes
-const viewOf = (vs, ch, k) => vs.find((v) => v.ch === ch && !v.box && v.kinds.includes(k)) || vs.find((v) => v.ch === ch && !v.box);
+// A clip's kinds are its camera's own view's; a box's event (#47), "view.event", is that boxed view's.
+const viewOf = (vs, ch, k) => (k.includes('.') ? vs.find((v) => v.key === k.split('.')[0])
+  : vs.find((v) => v.ch === ch && !v.box && v.kinds.includes(k)) || vs.find((v) => v.ch === ch && !v.box));
+// What a view offers to pick: a boxed view its events, any other the camera's kinds
+const offers = (v) => (v.box ? (v.events || []).map((x) => x.id) : v.kinds);
 // Saved groups, minus views that are gone. A view can be in several groups (#37); nothing saved yet is one
-// group with every view, and a view in no group shows everything and pushes nothing.
+// group with every view, and a view in no group shows and pushes nothing (the palette marks it).
 function groupsFor(prefs, vs) {
   const keys = vs.map((v) => v.key), saved = prefs?.groups || [];
   if (!saved.length) return [{ name: 'All cameras', feed: [...FEED_DEFAULT], push: [], views: [...keys] }];
@@ -371,7 +378,13 @@ function feedOf(gs) {
   for (const g of gs) for (const v of g.views) m.set(v, new Set([...m.get(v) || [], ...g.feed]));
   return m;
 }
-const shown = (e, feed, vs) => kindsOf(e).some((k) => feed.get(viewOf(vs, e.cam, k)?.key)?.has(k) ?? true);
+// The box events a clip is in this feed for, and their view: the clip is named and worded as those (#47)
+const boxOf = (e, feed, vs) => {
+  const evs = e.events.filter((k) => feed.get(k.split('.')[0])?.has(k));
+  return evs.length ? { view: viewOf(vs, e.cam, evs[0]), events: evs } : null;
+};
+// A camera no view knows yet still shows, rather than be lost
+const shown = (e, feed, vs) => kindsOf(e).some((k) => { const v = viewOf(vs, e.cam, k); return v ? !!feed.get(v.key)?.has(k) : true; });
 
 class CameraCard extends HTMLElement {
   setConfig(config) { this._config = config || {}; }
@@ -396,7 +409,7 @@ function mount(host, config) {
   const camDot = (ch) => PALETTE[S.cams.findIndex((c) => c.ch === ch) % PALETTE.length];
 
   // ---- data
-  const toRec = (r) => ({ id: r.id, cam: r.ch, start: Date.parse(r.start), end: Date.parse(r.end), tags: [...r.tags].sort(), untagged: r.untagged, said: r.said || [] });
+  const toRec = (r) => ({ id: r.id, cam: r.ch, start: Date.parse(r.start), end: Date.parse(r.end), tags: [...r.tags].sort(), untagged: r.untagged, said: r.said || [], events: r.events || [] });
   async function fetchDays(newest, oldest) { // day indexes, inclusive
     const j = await api(`reolink/recordings?from=${iso(dayStart(oldest))}&to=${iso(dayStart(newest))}`);
     return j;
@@ -414,6 +427,7 @@ function mount(host, config) {
     S.byId = new Map(events.map((e) => [e.key, e]));
     // A kind chip asks for those clips, so it overrides the settings; otherwise the settings hide what they hide.
     const fd = feedOf(S.groups);
+    for (const e of events) e.box = boxOf(e, fd, S.views);
     S.hidden = !S.tags.size && !S.showHidden ? events.filter((e) => !shown(e, fd, S.views)) : [];
     S.all = events.filter((e) => S.tags.size ? e.tags.some((t) => S.tags.has(t)) : S.showHidden || shown(e, fd, S.views));
   }
@@ -444,6 +458,7 @@ function mount(host, config) {
         if (c.end > e.end) { e.end = c.end; e.id = e.id.replace(/[^|]+$/, f[6]); }
         if (!sched) e.tags = [...new Set([...e.tags, ...c.tags])].sort();
         e.said = [...new Set([...e.said, ...c.said])];
+        e.events = [...new Set([...e.events, ...c.events])];
       } else {
         if (e && e.fk !== fk && e.end - e.start < 10000 && c.start <= e.end + 2000) e.drop = true; // ... or just before it
         out.push(last[c.cam] = { ...c, fk, sched, key: `${c.cam}:${c.start}` });
@@ -506,7 +521,7 @@ function mount(host, config) {
   // A camera's name, or on a camera seen as several views, the view's (the street, rather than the doorbell)
   const vname = (v) => S.views.filter((x) => x.ch === v.ch).length > 1 ? v.name : cam[v.ch].short;
   function rowHTML(c) {
-    const v = viewOf(S.views, c.cam, ordered(c.tags)[0] || 'motion');
+    const v = c.box?.view || viewOf(S.views, c.cam, ordered(c.tags)[0] || 'motion');
     const camName = S.pick.size !== 1 ? `<span class="cn"><span class="cd" style="background:${camDot(c.cam)}"></span>${esc(v ? vname(v) : cam[c.cam].short)}</span>` : '';
     const sub = [at(c.start, len(c) >= 300 && c.end), ago(c.start)].filter(Boolean).join(' · ');
     return `<button class="row" data-play="${c.key}" data-t="${c.start}" aria-label="${esc(label(c))} ${esc(cam[c.cam].name)} ${at(c.start)}">
@@ -515,13 +530,13 @@ function mount(host, config) {
   }
   function burstHTML(r) {
     const first = r[0], lastC = r[r.length - 1], key = first.key;
-    const tags = [...new Set(r.flatMap((c) => c.tags))];
+    const tags = [...new Set(r.flatMap((c) => c.tags))], evs = [...new Set(r.flatMap((c) => c.events))];
     const open = S.open.has(key);
     return `<div class="burst${open ? ' open' : ''}" data-key="${esc(key)}">
       <button class="row grp" data-burst="${esc(key)}" data-t="${lastC.start}" aria-label="Burst of ${r.length} clips">
         ${stillHTML(lastC, r.length, 'stack')}
         <span class="tx"><span class="t1">${tags.length ? ordered(tags).map((t) => svg(t)).join('') : svg('motion')}${r.length} clips</span>
-        <span class="t2">${S.pick.size !== 1 ? `<span class="cn"><span class="cd" style="background:${camDot(first.cam)}"></span>${esc(cam[first.cam].short)}</span> · ` : ''}${at(first.start, lastC.end)} · ${kind(tags, r.every((c) => c.sched))}</span></span>
+        <span class="t2">${S.pick.size !== 1 ? `<span class="cn"><span class="cd" style="background:${camDot(first.cam)}"></span>${esc(cam[first.cam].short)}</span> · ` : ''}${at(first.start, lastC.end)} · ${kind(tags, r.every((c) => c.sched), evs)}</span></span>
         ${svg('chev', 'chev')}</button>
       <div class="kids" ${open ? '' : 'hidden'}>${r.slice().reverse().map((c) => rowHTML(c)).join('')}</div></div>`;
   }
@@ -1015,9 +1030,15 @@ function mount(host, config) {
     + `${svg('grip', 'gr')}${svg(v.box ? 'part' : 'cam')}<span class="pn">${esc(cam[v.ch].short)}`
     + `${S.views.filter((x) => x.ch === v.ch).length > 1 ? `<small>${esc(v.name)}</small>` : ''}</span>`
     + `<button class="inf" data-info="${esc(key)}" aria-label="What ${esc(vname(v))} watches">${svg('info')}</button>`
+    + (!inGroup && !draft.some((g) => g.views.includes(key)) ? '<span class="un" title="In no group: its clips don\'t show in your feed" aria-label="In no group">!</span>' : '')
     + (inGroup ? `<button class="rm" data-rm="${esc(key)}" aria-label="Take ${esc(vname(v))} out of this group">${svg('x')}</button>` : '') + '</div>'; };
-  // Only the kinds its views listen for get a row; scheduled recordings are any camera's
-  const rows = (g) => { const has = new Set(S.views.filter((v) => g.views.includes(v.key)).flatMap((v) => v.kinds)); return Object.keys(KINDS).filter((k) => k === 'sched' ? g.views.length : has.has(k)); };
+  // Only what its views offer gets a row: kinds first, then boxes' events; scheduled recordings are any
+  // camera's own view's, never a box's
+  const rows = (g) => {
+    const vs = S.views.filter((v) => g.views.includes(v.key)), has = [...new Set(vs.flatMap(offers))];
+    return [...Object.keys(KINDS).filter((k) => k === 'sched' ? vs.some((v) => !v.box) : has.includes(k)), ...has.filter((k) => EVN.has(k))];
+  };
+  const kname = (k) => KINDS[k] || EVN.get(k) || k;
   function drawPrefs() {
     ppal.innerHTML = S.views.map((v) => tile(v.key, false)).join('');
     plist.innerHTML = draft.map((g, i) => `<div class="pg" data-g="${i}"><header>`
@@ -1025,9 +1046,9 @@ function mount(host, config) {
       + (draft.length > 1 ? `<button class="pdel" data-del="${i}" aria-label="Remove group">${svg('x')}</button>` : '') + '</header>'
       + `<div class="pcams" data-g="${i}">${g.views.map((k) => tile(k, true)).join('') || '<span class="none">Drag views here from the top</span>'}</div>`
       + (rows(g).length ? '<table class="pk"><thead><tr><th></th><th>Show in feed</th><th>Push me</th></tr></thead><tbody>'
-        + rows(g).map((k) => `<tr><td>${KINDS[k]}</td>`
-          + `<td><button class="ck" data-col="feed" data-kind="${k}" aria-pressed="${g.feed.includes(k)}" aria-label="Show ${KINDS[k]} in feed"></button></td>`
-          + `<td><button class="ck" data-col="push" data-kind="${k}" aria-pressed="${g.push.includes(k)}" aria-label="Push ${KINDS[k]} to my phone"`
+        + rows(g).map((k) => `<tr><td>${esc(kname(k))}</td>`
+          + `<td><button class="ck" data-col="feed" data-kind="${esc(k)}" aria-pressed="${g.feed.includes(k)}" aria-label="Show ${esc(kname(k))} in feed"></button></td>`
+          + `<td><button class="ck" data-col="push" data-kind="${esc(k)}" aria-pressed="${g.push.includes(k)}" aria-label="Push ${esc(kname(k))} to my phone"`
           + `${canPush(g).has(k) ? '' : ' disabled'}></button></td></tr>`).join('')
         + '</tbody></table>' : '')
       + (canPush(g).size ? when(g) : '')
@@ -1060,7 +1081,7 @@ function mount(host, config) {
   const keepNames = () => plist.querySelectorAll('.pg header input').forEach((x, i) => { draft[i].name = x.value; });
   const newGroup = (views = []) => { draft.push({ name: `Group ${draft.length + 1}`, views, feed: [...FEED_DEFAULT], push: [], pace: 'all' }); };
   // A view alerts on what it covers, once the household's alert settings word it (the integration's views).
-  const canPush = (g) => new Set(S.views.filter((v) => v.push && g.views.includes(v.key)).flatMap((v) => v.kinds));
+  const canPush = (g) => new Set(S.views.filter((v) => v.push && g.views.includes(v.key)).flatMap(offers));
   plist.addEventListener('click', (e) => {
     const k = e.target.closest('[data-kind]'), d = e.target.closest('[data-del]'), r = e.target.closest('[data-rm]');
     if (r) {
@@ -1093,11 +1114,14 @@ function mount(host, config) {
     const c = cam[v.ch], my = ++vinfoSeq;
     $('#vit').textContent = vname(v);
     $('#vcamline').innerHTML = `<i style="background:${camDot(v.ch)}"></i>${esc(c.name)} camera · ${v.box ? 'part of its picture, outlined' : 'its whole picture'}`;
+    const seen = v.kinds.map((k) => `${KEMOJI[k] ? `${KEMOJI[k]} ` : ''}${KINDS[k]}`).join(', ');
     const alerts = !v.push ? 'Not set up to send alerts yet.'
-      : v.box ? `Only when someone is seen and the answer to “${esc(v.ask)}” is yes.`
       : v.look === 'plain' ? 'In plain words, like “Person detected”.' : 'Described by AI: who or what, doing what.';
-    $('#vdl').innerHTML = `<dt>Listens for</dt><dd>${v.kinds.map((k) => `${KEMOJI[k] ? `${KEMOJI[k]} ` : ''}${KINDS[k]}`).join(', ')}</dd>`
-      + `<dt>Alerts</dt><dd>${alerts}</dd>`;
+    // a box's events: each happens when the camera sees its kind and the outlined part changes, plus a yes if it asks
+    const evs = (v.events || []).map((x) => `<li><b>${esc(x.name)}</b>: ${x.ask ? `and AI answers yes to “${esc(x.ask)}”` : 'nothing more to check'}</li>`).join('');
+    $('#vdl').innerHTML = v.box
+      ? `<dt>Events</dt><dd>When the camera sees ${seen.toLowerCase()} and something in the outlined part changes:<ul>${evs}</ul></dd>`
+      : `<dt>Listens for</dt><dd>${seen}</dd><dt>Alerts</dt><dd>${alerts}</dd>`;
     const b = v.box;
     vbox.hidden = !b;
     if (b) Object.assign(vbox.style, { left: `${b[0] * 100}%`, top: `${b[1] * 100}%`, width: `${(b[2] - b[0]) * 100}%`, height: `${(b[3] - b[1]) * 100}%` });
