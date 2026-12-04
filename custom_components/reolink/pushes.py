@@ -6,6 +6,7 @@ Settings (prefs.py, #34); how an alert is worded comes from its view, an entry i
 says (#38), have the describer word it, let Auto-Tune decide whether to push, push to those phones, keep the
 words for the card, then cool down.
 """
+import re
 from pathlib import Path
 
 # HA is imported inside async_setup_pushes so the self-check at the bottom runs without it.
@@ -125,8 +126,10 @@ def views(settings: dict, names: dict | None = None, able: dict | None = None) -
                     and 0 <= box[0] < box[2] <= 1 and 0 <= box[1] < box[3] <= 1):
                 errors.append(f"{key}: box is [left, top, right, bottom], fractions from 0 to 1, not {box}")
                 continue
-            if not str(cfg.get("ask") or "").strip():
-                errors.append(f"{key}: a box needs ask: the yes/no question about what's in it")
+            title = cfg.get("name") or cfg.get("title") or key.replace("_", " ").capitalize()
+            events = box_events(key, cfg, title, errors)
+            if not events:
+                errors.append(f"{key}: a box needs events: what people can pick, each with a name and maybe a question")
                 continue
             if watch is None:
                 errors.append(f"{key}: a box needs watch: what it alerts on")
@@ -135,7 +138,7 @@ def views(settings: dict, names: dict | None = None, able: dict | None = None) -
         e |= {"key": key, "channel": ch, "look": look, "watch": {}, "captions": captions if look == "describe" else {},
               "title": cfg.get("name") or cfg.get("title") or key.replace("_", " ").capitalize()}
         if box is not None:
-            e |= {"box": box, "ask": str(cfg["ask"]).strip(), "captions": {}}  # the camera's own view captions
+            e |= {"box": box, "events": events, "captions": {}}  # the camera's own view captions
         for k, sec in (watch or {}).items():
             if able is not None and k not in able.get(ch, ()):
                 errors.append(f"{key}: its camera can't detect {k}")
@@ -162,6 +165,31 @@ def views(settings: dict, names: dict | None = None, able: dict | None = None) -
         if off := [k for k in e["captions"] if k not in e["kinds"]]:
             errors.append(f"{e['key']}: captions {', '.join(off)}, which it doesn't watch")
     return found, errors
+
+
+EVENT_KEY = re.compile(r"[a-z0-9_]{1,30}")
+
+
+def box_events(key: str, cfg: dict, title: str, errors: list[str]) -> list[dict]:
+    """A boxed view's events (#47), in the order written: each {key, id, name, ask}; ask None is free."""
+    raw = cfg.get("events")
+    if raw is None:  # COMPAT: a lone `ask`, one event named for the view, until 2027-01-04
+        ask = str(cfg.get("ask") or "").strip()
+        return [{"key": "yes", "id": f"{key}.yes", "name": title, "ask": ask}] if ask else []
+    if not isinstance(raw, dict):
+        errors.append(f"{key}: events are {{event: {{name, ask}}}}")
+        return []
+    out = []
+    for k, ev in raw.items():
+        ev = ev or {}
+        if not EVENT_KEY.fullmatch(str(k)):
+            errors.append(f"{key}: event {k}: name it with lower-case letters, digits and _")
+        elif not isinstance(ev, dict) or not str(ev.get("name") or "").strip():
+            errors.append(f"{key}: event {k} needs a name, as people will pick it")
+        else:
+            ask = str(ev.get("ask") or "").strip()
+            out.append({"key": str(k), "id": f"{key}.{k}", "name": str(ev["name"]).strip(), "ask": ask or None})
+    return out
 
 
 def route(found: list[dict], ch: int, kind: str) -> dict | None:
@@ -376,65 +404,110 @@ def async_setup_pushes(hass, config_entry) -> None:
                 await asyncio.sleep(10)
         return got
 
+    async def _send(settings, e, trigger, at, camera, targets, text, tune, snapshot) -> None:
+        dash = settings.get("dashboard")
+        page = f"/{dash.strip('/')}?live={camera}" if dash and camera else None
+        image = None
+        if snapshot:
+            name = f"{e['key']}-{int(at.timestamp())}.jpg"
+            try:
+                await hass.async_add_executor_job(keep_picture, snapshot, Path(hass.config.path("www", PICTURES)), name)
+                image = f"/local/{PICTURES}/{name}"
+            except OSError as err:
+                log.warning("Alert %s: no picture for the app: %s", e["key"], err)
+        for svc in targets:
+            sent = await _service("notify", svc, app_notification(e, text, tune, image, page))
+            log.info("Alert %s (%s) %s notify.%s", e["key"], trigger, "sent through" if sent else "NOT sent through", svc)
+
+    async def _box_alert(settings: dict, e: dict, trigger: str, at, camera: str | None, who_by: dict,
+                         wanted: set[str], cool: bool) -> None:
+        """A boxed view's events (#47): free ones happen when its box changed; the rest are asked, in one paid call.
+        Kept on the moment for the feed; each person is pushed the first event they pick, asked ones first."""
+        if not (got := await _recorded(e, KIND_OF[trigger], at)):
+            return
+        happened = [v for v in e["events"] if v["ask"] is None and v["id"] in wanted]
+        asks = [v for v in e["events"] if v["ask"] and v["id"] in wanted]
+        paid = False
+        if asks and (settings.get("describing") is False or cool):  # only a paid look can answer them
+            log.info("Alert %s (%s): not asked, %s", e["key"], trigger, "cooling down" if cool else "describing is off")
+        elif asks:
+            describer = settings.get("describer") or hass.config.path("camera-alerts", "describe.py")
+            out = await _script(e, str(Path(describer).with_name("box.py")), path, e["key"], *got["files"])
+            paid = out is not None
+            yes = (out or {}).get("yes") or {}
+            log.info("Alert %s (%s): asked, %s", e["key"], trigger, (out or {}).get("p"))
+            happened = [v for v in asks if yes.get(v["key"]) is True] + happened
+        if not happened:
+            log.info("Alert %s (%s): none of its events", e["key"], trigger)
+            return
+        sent = False
+        taken: set[str] = set()
+        for v in happened:
+            who = {u: g for u, g in who_by.get(v["id"], {}).items() if u not in taken}
+            taken |= set(who)
+            if who and (targets := prefs.phones(hass, pace.take(who))):
+                log.info("Alert %s (%s): %s", e["key"], trigger, v["name"])
+                await _send(settings, e, trigger, at, camera, targets, v["name"], None, got["best"])
+                sent = True
+        for v in happened:
+            await _service(DOMAIN, "keep_description", {"channel": e["channel"], "time": at.isoformat(), "text": "", "event": v["id"]})
+        if paid and sent:
+            cooling[e["key"]] = time.time() + e["cooldown"]
+
+    async def _run_box(settings: dict, e: dict, trigger: str, at, camera: str | None) -> None:
+        """Look in the box when anyone picks one of its events, to push or to see in their feed."""
+        try:
+            who_by = {v["id"]: await prefs.async_pushers(hass, e, v["id"], at) for v in e["events"]}
+            shown = await prefs.async_shown(hass, e)
+        except Exception as err:  # noqa: BLE001
+            log.warning("Alert %s: couldn't tell who picks its events: %s", e["key"], err)
+            return
+        wanted = {i for i, who in who_by.items() if who} | (shown & set(who_by))
+        if not wanted:
+            return
+        for who in who_by.values():
+            if who:
+                pace.heard(who, time.time())
+        if e["key"] in busy:
+            return
+        busy.add(e["key"])
+        try:
+            await _box_alert(settings, e, trigger, at, camera, who_by, wanted, time.time() < cooling.get(e["key"], 0))
+        finally:
+            busy.discard(e["key"])
+
     async def _alert(settings: dict, e: dict, trigger: str, at, camera: str | None, who: dict, cool: bool = False) -> None:
         kind = KIND_OF[trigger]
         # motion is never described, for now: the owner's call (2026-12-02), as it is mostly noise
         plain = trigger == "Motion" or e["look"] == "plain" or settings.get("describing") is False or cool
-        boxed = "box" in e
-        if boxed and plain:  # only a paid look can tell what's in the box
-            log.info("Alert %s (%s): not checked, %s", e["key"], trigger, "cooling down" if cool else "describing is off")
-            return
-        if boxed:
-            if not (got := await _recorded(e, kind, at)):
-                return
-            frames, snapshot = got["files"], got["best"]
-        else:
-            frames = await _watch(e, 0 if plain else e["watch"].get(kind, 0))
-            snapshot = frames[0] if frames else None
+        frames = await _watch(e, 0 if plain else e["watch"].get(kind, 0))
+        snapshot = frames[0] if frames else None
         files = [] if plain else frames
         describer = settings.get("describer") or hass.config.path("camera-alerts", "describe.py")
-        if boxed:  # a no, or no answer, alerts nobody: the detection was real, just not here
-            out = await _script(e, str(Path(describer).with_name("box.py")), path, e["key"], *frames)
-            if not (out or {}).get("yes"):
-                log.info("Alert %s (%s): not in its box (%s)", e["key"], trigger, out)
-                return
-            log.info("Alert %s (%s): in its box, %s", e["key"], trigger, out.get("p"))
         # With no files (plain, or the camera not answering) this still runs, and words it without the model.
         out = await _describe(describer, e, trigger, files)
         text = said(out, e["title"])
         # Unseen motion has nothing to judge, and one picture can't show a car moving (the street's questions
         # ask that): a verdict on either would count a real one as a false alarm (seen 2026-12-03).
-        # A boxed view never tunes: its camera's own view judges the same detection.
-        tune = None if plain or boxed or (trigger == "Vehicle" and len(files) < 2) else await _service(DOMAIN, "tuning_verdict", verdict_data(e["channel"], trigger, out), response=True)
+        tune = None if plain or (trigger == "Vehicle" and len(files) < 2) else await _service(DOMAIN, "tuning_verdict", verdict_data(e["channel"], trigger, out), response=True)
         push = tune.get("push", True) if tune else True
         targets = prefs.phones(hass, pace.take(who)) if push else []
         if push and not targets:
             log.info("Alert %s (%s): not pushed, everyone's quiet in this burst: %s", e["key"], trigger, text)
         if targets:
             log.info("Alert %s (%s): %s", e["key"], trigger, text)
-            dash = settings.get("dashboard")
-            page = f"/{dash.strip('/')}?live={camera}" if dash and camera else None
-            image = None
-            if snapshot:
-                name = f"{e['key']}-{int(at.timestamp())}.jpg"
-                try:
-                    await hass.async_add_executor_job(keep_picture, snapshot, Path(hass.config.path("www", PICTURES)), name)
-                    image = f"/local/{PICTURES}/{name}"
-                except OSError as err:
-                    log.warning("Alert %s: no picture for the app: %s", e["key"], err)
-            for svc in targets:
-                sent = await _service("notify", svc, app_notification(e, text, tune, image, page))
-                log.info("Alert %s (%s) %s notify.%s", e["key"], trigger, "sent through" if sent else "NOT sent through", svc)
+            await _send(settings, e, trigger, at, camera, targets, text, tune, snapshot)
         elif not push:
             log.info("Alert %s (%s): not pushed, Auto-Tune calls it a false alarm: %s", e["key"], trigger, text)
         # After the push, so it never delays it: the card shows the same words on this recording.
-        if not boxed:  # the camera's own view words its recording
-            await _service(DOMAIN, "keep_description", {"channel": e["channel"], "time": at.isoformat(), "text": text})
+        await _service(DOMAIN, "keep_description", {"channel": e["channel"], "time": at.isoformat(), "text": text})
         if targets and files:  # cooldown caps paid looks; a silent false alarm doesn't hold back the next
             cooling[e["key"]] = time.time() + e["cooldown"]
 
     async def _run(settings: dict, e: dict, trigger: str, at, camera: str | None) -> None:
         """Alert if anyone pushes this; otherwise unpushed.py, asking the same question, describes it for the card."""
+        if "box" in e:
+            return await _run_box(settings, e, trigger, at, camera)
         try:
             who = await prefs.async_pushers(hass, e, prefs.CARD_KIND[trigger], at)
         except Exception as err:  # noqa: BLE001
@@ -604,10 +677,23 @@ if __name__ == "__main__":  # python3 pushes.py
         "backwards": {"camera": 5, "box": [0.5, 0, 0.2, 1], "ask": "?", "watch": ["vehicle"]},
     }})
     assert [e["key"] for e in found] == ["street", "spot"], found
-    assert found[1]["box"] == [0.1, 0.5, 0.3, 0.7] and found[1]["ask"] == "Is a car parking here?" and found[1]["kinds"] == ["vehicle"]
+    assert found[1]["box"] == [0.1, 0.5, 0.3, 0.7] and found[1]["kinds"] == ["vehicle"]
+    assert found[1]["events"] == [{"key": "yes", "id": "spot.yes", "name": "Spot", "ask": "Is a car parking here?"}], \
+        "COMPAT: a lone ask is one event, named for the view"
     assert "box" not in found[0] and route(found, 5, "vehicle")["key"] == "street"
     assert route([found[1]], 5, "vehicle") is None, "a box alone holds no recordings"
     assert [e.split(":")[0] for e in errors] == ["no_ask", "no_watch", "backwards"], errors
+
+    # A box's own events (#47): what people pick; one without a question is free
+    found, errors = views({"views": {"mail": {"camera": 5, "name": "Mail", "box": [0, 0, 1, 1], "watch": ["person"], "events": {
+        "near": {"name": "Someone at the mailbox"}, "opened": {"name": "Mailbox opened", "ask": "A hand in it?"},
+        "Bad Key": {"name": "x"}, "unnamed": {"ask": "?"}}}}})
+    assert [(v["id"], v["name"], v["ask"]) for v in found[0]["events"]] == [
+        ("mail.near", "Someone at the mailbox", None), ("mail.opened", "Mailbox opened", "A hand in it?")], found
+    assert errors == ["mail: event Bad Key: name it with lower-case letters, digits and _",
+                      "mail: event unnamed needs a name, as people will pick it"], errors
+    found, errors = views(example, {"doorbell": 5, "garage": 0, "side yard": 3, "crawl space": 2})
+    assert [v["id"] for v in found[4]["events"]] == ["parking.moved", "parking.parks"], found[4]
 
     # What a camera can't detect: never a leftover, and an error when asked for
     able = {5: set(KINDS), 0: {"person", "vehicle", "animal", "motion"}}

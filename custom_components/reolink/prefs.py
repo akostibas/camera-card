@@ -7,6 +7,7 @@ Home Assistant app on each of that person's phones (#33).
 
 # HA is imported inside the async functions so the self-check can run without it.
 import logging
+import re
 
 STORE_KEY = "reolink_prefs"
 KINDS = ("person", "vehicle", "animal", "doorbell", "motion", "sched")
@@ -21,6 +22,13 @@ DAY = 24 * 60
 MAX_GROUPS = 12
 NAME_MAX = 40
 KEY_MAX = 80
+EVENT_ID = re.compile(r"[\w-]{1,80}\.[a-z0-9_]{1,30}")  # a box's own event (#47): view.event
+
+
+def _kinds(picked, allowed) -> list[str]:
+    """The camera's kinds in their order, then box events as picked."""
+    picked = [str(k) for k in picked or []]
+    return [k for k in allowed if k in picked] + list(dict.fromkeys(k for k in picked if EVENT_ID.fullmatch(k)))
 
 
 def clean(body) -> dict:
@@ -44,8 +52,7 @@ def clean(body) -> dict:
         if pace not in PACES:
             raise ValueError(f"pace: one of {', '.join(PACES)}")
         out.append({"name": str(g["name"]).strip()[:NAME_MAX] or "Cameras", "views": views,
-                    "feed": [k for k in KINDS if k in g["feed"]],
-                    "push": [k for k in PUSH_KINDS if k in (g.get("push") or [])]}
+                    "feed": _kinds(g["feed"], KINDS), "push": _kinds(g.get("push"), PUSH_KINDS)}
                    | ({"hours": hours} if hours else {}) | ({"pace": pace} if pace != "all" else {}) | ({"cams": cams} if cams else {}))
     return {"groups": out}
 
@@ -100,7 +107,9 @@ class Pace:
 def card_views(found: list[dict]) -> list[dict]:
     """The views (pushes.views) for the card, in its kinds: each can push what it covers."""
     return [{"key": e["key"], "ch": e["channel"], "name": e["title"], "kinds": [VIEW_KIND[k] for k in e["kinds"]],
-             "look": e.get("look", "describe")} | ({"box": e["box"], "ask": e["ask"]} if "box" in e else {}) for e in found]
+             "look": e.get("look", "describe")}
+            | ({"box": e["box"], "events": [{"id": v["id"], "name": v["name"], "ask": v["ask"]} for v in e["events"]]} if "box" in e else {})
+            for e in found]
 
 
 def _store(hass):
@@ -119,6 +128,12 @@ async def async_pushers(hass, view: dict, kind: str, at=None) -> dict[str, list[
     minute = local.hour * 60 + local.minute if local else None
     users = await _store(hass).async_load() or {}
     return {uid: g for uid, p in users.items() if (g := pushing(p, view, kind, minute))}
+
+
+async def async_shown(hass, view: dict) -> set[str]:
+    """Every kind anyone shows in their feed from this view."""
+    users = await _store(hass).async_load() or {}
+    return {k for p in users.values() for g in p.get("groups") or [] if view["key"] in g.get("views", []) for k in g.get("feed", [])}
 
 
 async def async_push_targets(hass, view: dict, kind: str, at=None) -> list[str]:
@@ -254,8 +269,13 @@ if __name__ == "__main__":  # python3 prefs.py
     assert all(pace.take(two) == {"me"} for _ in range(5)), "another of my groups without a pace still pushes it"
     assert card_views([{"key": "doorbell", "channel": 5, "title": "Front door", "kinds": ["visitor", "motion"]}]) == \
         [{"key": "doorbell", "ch": 5, "name": "Front door", "kinds": ["doorbell", "motion"], "look": "describe"}]
-    mail = {"key": "mail", "channel": 5, "title": "Mail", "kinds": ["person"], "look": "describe", "box": [0, 0, 0.5, 0.5], "ask": "Mail?"}
+    ev = [{"key": "opened", "id": "mail.opened", "name": "Mailbox opened", "ask": "Mail?"}]
+    mail = {"key": "mail", "channel": 5, "title": "Mail", "kinds": ["person"], "look": "describe", "box": [0, 0, 0.5, 0.5], "events": ev}
     assert card_views([mail])[0] == {"key": "mail", "ch": 5, "name": "Mail", "kinds": ["person"], "look": "describe",
-                                          "box": [0, 0, 0.5, 0.5], "ask": "Mail?"}, "the card shows a box and its question (#43)"
+                                     "box": [0, 0, 0.5, 0.5], "events": [{"id": "mail.opened", "name": "Mailbox opened", "ask": "Mail?"}]}, \
+        "the card shows a box and its events (#43, #47)"
+    p = clean({"groups": [{"name": "Mail", "views": ["mail"], "feed": ["mail.opened", "person", "nope", "mail.Bad"], "push": ["mail.opened"]}]})
+    assert p["groups"][0]["feed"] == ["person", "mail.opened"] and p["groups"][0]["push"] == ["mail.opened"], p
+    assert pushing(p, {"key": "mail", "channel": 5}, "mail.opened") == [(0, "all")]
     assert set(CARD_KIND.values()) == set(VIEW_KIND.values()) == set(PUSH_KINDS)
     print("ok")

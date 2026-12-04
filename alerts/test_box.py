@@ -27,28 +27,36 @@ def main():
         def post(a, timeout):
             files = [a[i + 1] for i, x in enumerate(a) if x == "--file"]
             with Image.open(files[0]) as im:
-                seen.append((len(files), im.size, a[a.index("--yesno") + 1]))
-            return {"in_box": {"noul": 0.8}}
+                seen.append((len(files), im.size, [a[i + 1] for i, x in enumerate(a) if x == "--yesno"]))
+            return {"parks": {"noul": 0.8}}
 
         spend = lambda view: spent.append(view) or (True, "")  # noqa: E731
         out, status = check(EXAMPLE, "parking", pics, post=post, spend=spend)
-        assert (out, status) == ({"yes": True, "p": 0.8}, 0), out
-        assert spent == ["parking"] and seen == [(3, (50, 25), "in_box=" + EXAMPLE["views"]["parking"]["ask"])], \
-            "one call, every picture, only the box"
+        assert (out, status) == ({"yes": {"parks": True}, "p": {"parks": 0.8}}, 0), out
+        ask = EXAMPLE["views"]["parking"]["events"]["parks"]["ask"]
+        assert spent == ["parking"] and seen == [(3, (50, 25), ["parks=" + ask])], \
+            "one call, every picture, only the box, only the events with a question"
 
-        out, _ = check(EXAMPLE, "parking", pics, post=lambda a, timeout: {"in_box": {"noul": 0.2}}, spend=spend)
-        assert out == {"yes": False, "p": 0.2}
-        assert check(EXAMPLE, "parking", [], post=post, spend=spend) == ({"yes": False, "p": None}, 0)
+        out, _ = check(EXAMPLE, "parking", pics, post=lambda a, timeout: {"parks": {"noul": 0.2}}, spend=spend)
+        assert out == {"yes": {"parks": False}, "p": {"parks": 0.2}}
+        assert check(EXAMPLE, "parking", [], post=post, spend=spend) == ({"yes": {"parks": False}, "p": {"parks": None}}, 0)
         assert len(spent) == 2, "no pictures, no call"
+        free = {"views": {"m": {"box": [0, 0, 1, 1], "events": {"near": {"name": "Someone near"}}}}}
+        assert check(free, "m", pics, post=post, spend=spend) == ({"yes": {}, "p": {}}, 0) and len(spent) == 2, \
+            "nothing to ask, nothing paid"
+        old = {"views": {"m": {"box": [0, 0, 1, 1], "ask": "In the box?"}}}  # COMPAT: a lone ask, until 2027-01-04
+        out, _ = check(old, "m", pics, post=lambda a, timeout: {"yes": {"noul": 0.9}}, spend=spend)
+        assert out == {"yes": {"yes": True}, "p": {"yes": 0.9}}, out
 
         out, status = check(EXAMPLE, "parking", pics, post=post, spend=lambda view: (False, "used up"))
         assert (out, status) == ({"warning": "used up"}, 3)
         bad = {"views": {"p": {"box": [0.5, 0, 0.2, 1], "ask": "?"}}}
+        n = len(spent)
         try:
             check(bad, "p", pics, post=post, spend=spend)
             raise AssertionError("a backwards box must be refused")
         except ValueError:
-            assert len(spent) == 2, "before any spend"
+            assert len(spent) == n, "before any spend"
     print("boxes: ok")
 
 

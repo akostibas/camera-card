@@ -24,10 +24,12 @@ views:
   door: {{camera: Doorbell, watch: [visitor], priority: 1, cooldown: 0}}
   street: {{camera: doorbell, watch: {{vehicle: 1}}, cooldown: 0}}
   yard: {{camera: Yard, watch: {{person: 1, vehicle: 1, motion: 0}}, cooldown: 1}}
-  spot: {{camera: Doorbell, name: Our spot, box: [0, 0.5, 0.5, 1], ask: "Parking here?", watch: {{vehicle: 1}}, cooldown: 0}}
+  spot: {{camera: Doorbell, name: Our spot, box: [0, 0.5, 0.5, 1], watch: {{vehicle: 1}}, cooldown: 0, events: {{
+    moved: {{name: Something moved in our spot}}, parks: {{name: A car parks in our spot, ask: "Parking here?"}}}}}}
 """
 BOX = """import json, pathlib, sys
-print(json.dumps({"yes": pathlib.Path(sys.argv[0]).with_name("answer").read_text() == "yes", "p": 0.9}))
+yes = pathlib.Path(sys.argv[0]).with_name("answer").read_text() == "yes"
+print(json.dumps({"yes": {"parks": yes}, "p": {"parks": 0.9 if yes else 0.1}}))
 """
 DESCRIBER = """import json, sys
 print(json.dumps({"text": "A man is " + sys.argv[4] + " here.", "seen": {"person": "yes"}}))
@@ -76,7 +78,7 @@ async def main() -> None:
         hass.services.async_register("notify", "mobile_app_pocket", service("app"))
         asked = []
 
-        spot = {"picked": False}
+        spot = {"picked": set(), "shown": set()}
         recorded = {"files": [str(Path(d, "r1.jpg"))], "best": str(Path(d, "r1.jpg")), "scores": [0.0, 0.2], "times": [1.0]}
         looked = []
 
@@ -98,10 +100,14 @@ async def main() -> None:
             asked.append((view["key"], kind))
             me = {"me": [(0, mine["pace"])]}
             if view["key"] == "spot":
-                return me if spot["picked"] else {}
+                return me if kind in spot["picked"] else {}
             return {} if (view["key"], kind) == ("yard", "vehicle") else me
         prefs.async_pushers = targets
         prefs.phones = lambda hass, who: ["mobile_app_pocket"] if who else []
+
+        async def shown(hass, view):
+            return spot["shown"] if view["key"] == "spot" else set()
+        prefs.async_shown = shown
         pushes.async_setup_pushes(hass, entry)
         for _ in range(100):  # setup is a background task, which async_block_till_done doesn't wait for
             if hass.bus.async_listeners().get("state_changed"):
@@ -141,7 +147,7 @@ async def main() -> None:
         assert asked[-1] == ("yard", "vehicle")
 
         got = await fire("binary_sensor.door_vehicle", 15)
-        assert ("street", "vehicle") in asked[-2:] and ("door", "vehicle") not in asked, "the doorbell's cars are the street view's"
+        assert ("street", "vehicle") in asked[-3:] and ("door", "vehicle") not in asked, "the doorbell's cars are the street view's"
         assert snaps == [(5, "main")] * pushes.MAX_FRAMES, "a second of live picture, never the NVR's recordings"
         assert [n for n, _ in got] == ["verdict", "app", "keep"], "pictures over time: the car can be judged"
         assert got[1][1]["title"] == "Street" and got[1][1]["message"] == "A man is Vehicle here.", got
@@ -156,25 +162,33 @@ async def main() -> None:
         assert took < 1 + 0.5 + 1, f"the watch ran over: {took:.1f}s"
         camera["slow"] = 0.0
 
-        # A box someone picked (#39): asked about its recording (#45); a no alerts nobody, a yes alerts as itself
-        spot["picked"] = True
-        got = await fire("binary_sensor.door_vehicle", 15)
-        await asyncio.sleep(1.5)  # the box's watch and question run beside the street's alert
-        assert [n for n, _ in calls] == ["verdict", "app", "keep"], calls
-        Path(d, "answer").write_text("yes")
-        got = await fire("binary_sensor.door_vehicle", 15)
-        await asyncio.sleep(1.5)
-        apps = [c["title"] for n, c in calls if n == "app"]
-        assert sorted(apps) == ["Our spot", "Street"], calls
-        assert [n for n, _ in calls].count("verdict") == 1 and [n for n, _ in calls].count("keep") == 1, \
-            "only the camera's own view tunes and words the recording"
+        # A box's events (#39, #47): looked for in its recording (#45); a no alerts nobody, a yes alerts as the event
+        async def box_run(answer):
+            Path(d, "answer").write_text(answer)
+            await fire("binary_sensor.door_vehicle", 15)
+            await asyncio.sleep(1.5)  # the box's watch and question run beside the street's alert
+            spot_apps = [c["message"] for n, c in calls if n == "app" and c["title"] == "Our spot"]
+            return spot_apps, [c["event"] for n, c in calls if n == "keep" and "event" in c]
+
+        spot["picked"] = {"spot.parks"}
+        assert await box_run("no") == ([], []) and [n for n, _ in calls] == ["verdict", "app", "keep"], calls
+        assert await box_run("yes") == (["A car parks in our spot"], ["spot.parks"]), calls
+        assert [n for n, _ in calls].count("verdict") == 1, "only the camera's own view tunes"
         assert looked[-1] == (5, pushes.PRE + 2, [0, 0.5, 0.5, 1]), "from before the detection, never the live picture"
         assert held == [{5}], "the boxed camera's full stream is held too"
+
+        spot["picked"] = {"spot.parks", "spot.moved"}
+        assert await box_run("no") == (["Something moved in our spot"], ["spot.moved"]), "the free one: the box changed"
+        assert await box_run("yes") == (["A car parks in our spot"], ["spot.parks", "spot.moved"]), \
+            "one push each, the asked event first; both on the clip"
+
+        spot["picked"], spot["shown"] = set(), {"spot.moved"}
+        assert await box_run("yes") == ([], ["spot.moved"]), "in someone's feed only: kept, never pushed, nothing asked"
+
         recorded = {"files": [], "best": None, "scores": [0.01], "times": []}
-        got = await fire("binary_sensor.door_vehicle", 15)
-        await asyncio.sleep(1.5)
-        assert [c["title"] for n, c in calls if n == "app"] == ["Street"], "nothing changed in the box: not even asked"
-        spot["picked"] = False
+        spot["picked"], spot["shown"] = {"spot.parks", "spot.moved"}, set()
+        assert await box_run("yes") == ([], []), "nothing changed in the box: not even asked"
+        spot["picked"] = set()
 
         got = await fire("binary_sensor.yard_person", 15)
         assert [n for n, _ in got] == ["verdict", "app", "keep"], got
