@@ -134,13 +134,22 @@ def ask(args):
     if args.view not in views(settings):
         sys.exit(f"ask: no view {args.view} in {args.settings} (it has {', '.join(views(settings))})")
     cfg = views(settings)[args.view]
-    rows = []
+    if not os.environ.get("GEMINI_API_KEY"):
+        sys.exit("ask: set GEMINI_API_KEY")
+    rows, failed = [], 0
     for said in sorted(args.chdir.glob("*/said.json")):
         d, r = said.parent, json.loads(said.read_text())
         files = sorted(str(f) for f in d.glob("k*.jpg"))
         if not files:
             continue
         text, _, answers = _describe(settings, args.view, args.trigger or r["trigger"], files, model_ask, None)
+        # Live alerts fall back to plain wording when the model fails; a review must not pass that off as an answer.
+        if answers is None:
+            failed += 1
+            print(f"{d.name}: the model gave no answer (see above)", file=sys.stderr)
+            if failed == 3 and not rows:
+                sys.exit("ask: the model failed 3 times in a row: check GEMINI_API_KEY and the network")
+            continue
         (d / "answers.json").write_text(json.dumps(answers, indent=1))
         # follow-up questions are noise when their premise is false (what kind of animal, with no animal)
         a = answers or {}
