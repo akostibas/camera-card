@@ -1,8 +1,8 @@
 # /// script
 # requires-python = ">=3.13"
-# dependencies = ["reolink-aio==0.21.18"]  # match manifest.json
+# dependencies = ["reolink-aio==0.23.0"]  # match manifest.json
 # ///
-"""Check which NVR recording file a cut picks. Free: no NVR is contacted.
+"""Check which NVR recording file a cut picks, and how its footage is read. Free: no NVR is contacted.
 
   uv run custom_components/test_baichuan_cut.py
 """
@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent / "reolink"))  # the module alone: the package needs Home Assistant
-from baichuan_cut import find_file  # noqa: E402
+from baichuan_cut import find_file, parse_bcmedia  # noqa: E402
 
 
 def _t(tag, t):
@@ -57,6 +57,24 @@ def test_no_overlap_raises():
         assert "11:20:00-11:21:00, 11:43:54-11:44:30" in str(e), e
     else:
         raise AssertionError("expected LookupError")
+
+
+def test_parse_bcmedia():
+    def le(n, w=4):
+        return n.to_bytes(w, "little")
+
+    def frame(tag, us, data, extra=b""):
+        return tag + b"H264" + le(len(data)) + le(len(extra)) + le(us) + le(0) + extra + data + b"\0" * ((8 - len(data) % 8) % 8)
+
+    def aac(data):
+        return b"05wb" + le(len(data), 2) * 2 + data + b"\0" * ((8 - len(data) % 8) % 8)
+
+    media = (b"1001" + bytes(28) + aac(b"early")
+             + frame(b"00dc", 1_000_000, b"IFRAME", extra=bytes(8)) + aac(b"A1")
+             + frame(b"01dc", 1_100_000, b"P1") + frame(b"01dc", 1_200_000, b"P2") + aac(b"A2"))
+    codec, video, audio, fps = parse_bcmedia(media)
+    assert (codec, video, audio) == ("H264", b"IFRAMEP1P2", b"A1A2"), (codec, video, audio)  # pre-video audio dropped
+    assert abs(fps - 10) < 1e-9, fps
 
 
 if __name__ == "__main__":

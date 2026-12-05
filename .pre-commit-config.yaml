@@ -41,6 +41,12 @@ repos:
         entry: uv run custom_components/test_keyframe_pick.py
         files: ^custom_components/(reolink/keyframe_pick\.py|test_keyframe_pick\.py)$
         pass_filenames: false
+    -   id: baichuan-cut
+        name: NVR clips are cut from the right file
+        language: system
+        entry: uv run custom_components/test_baichuan_cut.py
+        files: ^custom_components/(reolink/baichuan_cut\.py|test_baichuan_cut\.py)$
+        pass_filenames: false
     -   id: alert-pushes
         name: alert push settings
         language: system

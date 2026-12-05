@@ -42,6 +42,7 @@ Home Assistant release (`"version"` in its `manifest.json`), so after upgrading 
 `bin/integration-refresh <new version>` to carry our changes onto that release. Where Home Assistant
 changed the same code we did, it stops and names the file to decide on. `bin/integration-refresh
 --diff` shows everything that is ours.
+`bin/nvr-clip` saves any stretch of the NVR's footage as an MP4, cut the way the card plays it.
 
 ```yaml
 type: custom:camera-card
