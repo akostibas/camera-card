@@ -66,7 +66,7 @@ the bar belongs. Each moment's `answers.json` has every answer. To try one momen
 change:
 
 ```sh
-python3 alerts/describe.py camera_alerts.yaml backyard Person review/ch1/1203-094106/k*.jpg
+python3 custom_components/reolink/describer/describe.py camera_alerts.yaml backyard Person review/ch1/1203-094106/k*.jpg
 ```
 
 ## 4. Change what is asked
@@ -87,7 +87,7 @@ wrong, and a few that were right, to see that you fixed one without breaking the
   specific alert is worse than a vague right one.
 - **Anything within about 5 points of a bar is a coin flip.** Answers move a few points between runs.
 
-The wording rules themselves (how answers become a sentence) are in `alerts/message.py`. Change them
+The wording rules themselves (how answers become a sentence) are in `custom_components/reolink/describer/message.py`. Change them
 there, add a case to `alerts/test_message.py` (free to run), and release.
 
 ## 5. Write it down

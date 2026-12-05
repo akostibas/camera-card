@@ -28,7 +28,7 @@ price_per_million: 0.10
 # camera's live view. Alerts are described, except motion, which never is for now, and plain views.
 # notify: pushover   # optional: send the warnings through this notify service instead of admins' phones
 dashboard: dashboard-cameras/0
-# describer: /config/camera-alerts/describe.py   # where Home Assistant finds describe.py (this is the default)
+# describer: /config/my-describer/describe.py   # optional: a describe.py to use instead of the integration's own
 
 # Auto-tuning (the camera card's Tuning view, admins only). Each chosen kind starts at `start`%
 # sensitivity. A false alarm adds 1 to a bucket that drains `per_week` a week and `real_credit` per real
@@ -50,8 +50,7 @@ tuning:
   cap_each: 25
 
 # Captions for the feed are written by the Reolink integration too. A limit warning goes to the
-# `notify` service if one is set, else to admins' phones; `describer` is where it finds describe.py.
-describer: /config/camera-alerts/describe.py
+# `notify` service if one is set, else to admins' phones.
 
 # Camera state (camera-card#6): look at a camera on a schedule and keep yes/no facts about what it
 # shows ("is the garage door open?", "is our car out front?") as Home Assistant sensors. Read when

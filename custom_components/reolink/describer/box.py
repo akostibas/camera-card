@@ -6,7 +6,7 @@ ONE PAID model call (Gemini's decisions API, GEMINI_API_KEY set) is shown only t
 of each picture and asked each of its events' `ask`, together. Prints {"yes": {"opened": true},
 "p": {"opened": 0.91}}; events without an ask aren't the model's to answer. Counted with the descriptions in
 SETTINGS.yaml.count, against the settings' daily_limit: a refused call prints {"warning": ...} and exits
-3, a failed one exits 1. Settings shape: alerts/example.yaml.
+3, a failed one exits 1. Settings shape: camera-card's alerts/example.yaml.
 """
 import json
 import sys

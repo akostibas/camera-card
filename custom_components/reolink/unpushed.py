@@ -10,7 +10,6 @@ from datetime import timedelta
 # HA is imported inside async_setup_unpushed so the self-check at the bottom runs without it.
 
 SETTINGS_FILE = "camera_alerts.yaml"
-DESCRIBER = "/config/camera-alerts/describe.py"
 TRIGGERS = {"person": "Person", "vehicle": "Vehicle", "pet": "Animal", "visitor": "Visitor", "motion": "Motion"}
 WRITE = 5  # seconds for the NVR to finish writing a recording
 IN_FLIGHT = 4  # footage fetches at once, all cameras
@@ -44,7 +43,7 @@ def async_setup_unpushed(hass) -> None:
 
     from . import prefs
     from .const import DOMAIN
-    from .pushes import camera_names, detects, route, views
+    from .pushes import camera_names, detects, route, script, views
     from .util import get_host
 
     log = logging.getLogger(__name__)
@@ -91,7 +90,7 @@ def async_setup_unpushed(hass) -> None:
         args = ["--unpushed", *(["--anyway"] if anyway else []), "--json",
                 hass.config.path(SETTINGS_FILE), name, trigger, *files]
         proc = await asyncio.create_subprocess_exec(
-            "python3", settings.get("describer", DESCRIBER), *args,
+            "python3", script(settings), *args,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         out, err = await proc.communicate()
         if err:

@@ -7,12 +7,15 @@
   uv run test_message.py
 """
 import json
+import sys
 from pathlib import Path
 
 import yaml
 
-from describe import KEEP_DAYS, add_usage, budget, decide_request, describe, describe_unpushed
-from message import message, questions
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "custom_components/reolink/describer"))
+
+from describe import KEEP_DAYS, add_usage, budget, decide_request, describe, describe_unpushed  # noqa: E402
+from message import message, questions  # noqa: E402
 
 EXAMPLE = yaml.safe_load((Path(__file__).parent / "example.yaml").read_text())
 T, CAMERAS = EXAMPLE["thresholds"], EXAMPLE["views"]

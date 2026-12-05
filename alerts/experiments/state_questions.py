@@ -18,7 +18,7 @@ from pathlib import Path
 
 import yaml
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "custom_components/reolink/describer"))
 from describe import post  # noqa: E402
 from state import args, crop, facts, p_yes  # noqa: E402
 

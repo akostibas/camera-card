@@ -20,6 +20,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "custom_components/reolink"))  # the module alone: the package needs Home Assistant
+sys.path.insert(0, str(ROOT / "custom_components/reolink/describer"))
 from keyframe_pick import pick  # noqa: E402
 from describe import ask, named  # noqa: E402
 from message import message  # noqa: E402

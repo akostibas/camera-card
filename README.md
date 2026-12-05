@@ -3,19 +3,18 @@
 A Home Assistant dashboard card for our Reolink cameras: recent recordings as a scrolling list,
 one-tap playback, live view, and a camera grid. Start with the [product intent](docs/intent.md).
 
-`alerts/` writes the sentence a phone alert says ("A man is leaving through the gate.") from
+`custom_components/reolink/describer/` writes the sentence a phone alert says ("A man is leaving through the gate.") from
 what a vision model sees in a camera's pictures. An admin sets up views in the
 card's Settings, Views setup tab, which edits `/config/camera_alerts.yaml` (shape in `alerts/example.yaml`): each looks through one camera, says what
 it alerts on and how long to watch the live picture first, and how to describe it. Each person picks
 views and what reaches their phone in the card's Settings; alerts arrive in the Home Assistant app.
-Home Assistant needs `GEMINI_API_KEY` in its environment and
-`alerts/describe.py` and `alerts/message.py` at the settings' `describer` path. A save there is
+Home Assistant needs `GEMINI_API_KEY` in its environment; the describer comes with the integration below. A save there is
 checked first and takes effect in seconds; after editing the file by hand, reload the Reolink integration. Each alert with pictures is one paid model call, up to the settings'
 `daily_limit`. `uv run alerts/test_message.py` checks the wording rules and costs nothing.
 To choose what alerts on, tune it against your own week of alerts, and see what works well and what
 doesn't, start at [docs/tuning.md](docs/tuning.md).
 
-To try the wording by hand: `python3 alerts/describe.py SETTINGS.yaml VIEW TRIGGER PICTURE...`.
+To try the wording by hand: `python3 custom_components/reolink/describer/describe.py SETTINGS.yaml VIEW TRIGGER PICTURE...`.
 
 An event nobody is alerted about can still be described so the card can show it. The Reolink
 integration below does this on its own for the detections a view lists under `captions` (see
@@ -31,9 +30,8 @@ picture (or about named spots cut out of it) and how each fact follows from the 
 `alerts/example.yaml`). Each fact
 becomes `sensor.<fact>` (yes, no or not sure), refreshed on `state_checks`' schedule and soon after
 the detections its `look_after` names (a car moving, someone at a door). Each look is one paid
-call, capped by `state_checks.daily_limit` apart from the alerts. `alerts/state.py` must sit next to
-`describe.py`. `uv run alerts/test_state.py` checks the math and costs nothing;
-`python3 alerts/state.py SETTINGS.yaml CAMERA PICTURE` tries it by hand (paid). To choose
+call, capped by `state_checks.daily_limit` apart from the alerts. `uv run alerts/test_state.py` checks the math and costs nothing;
+`python3 custom_components/reolink/describer/state.py SETTINGS.yaml CAMERA PICTURE` tries it by hand (paid). To choose
 questions and spots that work on your cameras, see [docs/tuning.md](docs/tuning.md).
 
 Both need `custom_components/reolink`: Home Assistant's own Reolink integration with our changes

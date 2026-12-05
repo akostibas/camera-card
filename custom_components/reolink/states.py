@@ -2,7 +2,7 @@
 
 Not part of upstream HA: added by camera-card. Settings entries in /config/camera_alerts.yaml with a
 `state:` block and a `channel` take part; `state_checks` says when to look (see alerts/example.yaml).
-Read at startup. Each look is a still from the camera, asked about by alerts/state.py (one paid call).
+Read at startup. Each look is a still from the camera, asked about by describer/state.py (one paid call).
 A fact's sensor keeps its last answer through failures and restarts.
 """
 from datetime import datetime, time, timedelta
@@ -83,7 +83,7 @@ def async_setup_states(hass, config_entry) -> None:
 
     from . import prefs
     from .const import DOMAIN
-    from .pushes import unique_ids
+    from .pushes import script, unique_ids
     from .tuning import SETTINGS_FILE
 
     log = logging.getLogger(__name__)
@@ -136,8 +136,7 @@ def async_setup_states(hass, config_entry) -> None:
             except Exception as err:  # noqa: BLE001 - the facts keep their last answer
                 log.warning("State %s: no picture from channel %s: %s", e["key"], e["channel"], err)
                 return
-            script = str(Path(settings.get("describer") or hass.config.path("camera-alerts", "describe.py")).with_name("state.py"))
-            status, out = await _ask(script, e["key"], image)
+            status, out = await _ask(script(settings, "state.py"), e["key"], image)
             if status == 3 and out.get("warning"):
                 await prefs.async_warn(hass, settings, "Camera state", out["warning"])
             if status != 0:

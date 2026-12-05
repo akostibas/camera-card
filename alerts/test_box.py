@@ -7,12 +7,15 @@
   uv run test_box.py
 """
 import tempfile
+import sys
 from pathlib import Path
 
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "custom_components/reolink/describer"))
 from PIL import Image
 
-from box import check
+from box import check  # noqa: E402
 
 EXAMPLE = yaml.safe_load((Path(__file__).parent / "example.yaml").read_text())
 
