@@ -7,7 +7,7 @@ about the pictures and prints {"facts": {fact: {"p": 0.93, "says": "yes"}}, "ans
 `state.spots`, each spot is cut out and asked about in a call of its own, answering as "spot.question".
 Paid calls are counted in SETTINGS.yaml.state-count and stop for the day at `state_checks.daily_limit`,
 apart from the alerts' own count. A refused call prints {"warning": ...} once and exits 3; a failed
-one exits 1. Settings shape: alerts/example.yaml.
+one exits 1. Settings shape: camera-card's alerts/example.yaml.
 """
 import json
 import sys

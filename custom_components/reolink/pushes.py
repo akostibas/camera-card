@@ -11,6 +11,11 @@ from pathlib import Path
 
 # HA is imported inside async_setup_pushes so the self-check at the bottom runs without it.
 
+def script(settings: dict, name: str = "describe.py") -> str:
+    """One of the describer's scripts: those shipped in describer/, beside the settings' `describer` if it names one."""
+    return str(Path(settings.get("describer") or Path(__file__).parent / "describer" / "describe.py").with_name(name))
+
+
 KINDS = {  # push kind -> (the binary sensor's key in this integration, the trigger the describer is told)
     "person": ("person", "Person"),
     "vehicle": ("vehicle", "Vehicle"),
@@ -438,8 +443,7 @@ def async_setup_pushes(hass, config_entry) -> None:
             log.info("Alert %s (%s): not asked, %s", e["key"], trigger, "cooling down" if cool else "describing is off")
             asked = "cooldown" if cool else "off"
         elif asks:
-            describer = settings.get("describer") or hass.config.path("camera-alerts", "describe.py")
-            out = await _script(e, str(Path(describer).with_name("box.py")), path, e["key"], *got["files"])
+            out = await _script(e, script(settings, "box.py"), path, e["key"], *got["files"])
             paid = out is not None
             asked = "asked" if paid else "failed"
             yes = (out or {}).get("yes") or {}
@@ -495,7 +499,7 @@ def async_setup_pushes(hass, config_entry) -> None:
         frames = await _watch(e, 0 if plain else e["watch"].get(kind, 0))
         snapshot = frames[0] if frames else None
         files = [] if plain else frames
-        describer = settings.get("describer") or hass.config.path("camera-alerts", "describe.py")
+        describer = script(settings)
         # With no files (plain, or the camera not answering) this still runs, and words it without the model.
         out = await _describe(describer, e, trigger, files)
         text = said(out, e["title"])

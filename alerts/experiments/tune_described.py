@@ -31,7 +31,7 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "custom_components/reolink/describer"))
 from describe import _describe, ask as model_ask, named, views  # noqa: E402
 
 HOST_CACHE = os.environ.get("HA_CACHE_DIR", "/opt/homeassistant/cache")  # the container's /cache, on the host

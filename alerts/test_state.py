@@ -7,12 +7,15 @@
   uv run test_state.py
 """
 import tempfile
+import sys
 from pathlib import Path
 
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "custom_components/reolink/describer"))
 from PIL import Image
 
-from state import args, check, facts, prob
+from state import args, check, facts, prob  # noqa: E402
 
 EXAMPLE = yaml.safe_load((Path(__file__).parent / "example.yaml").read_text())
 

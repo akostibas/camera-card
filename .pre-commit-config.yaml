@@ -21,7 +21,7 @@ repos:
         name: alert wording rules
         language: system
         entry: uv run alerts/test_message.py
-        files: ^alerts/
+        files: ^(alerts/|custom_components/reolink/describer/)
         pass_filenames: false
     -   id: card-house-time
         name: card shows house time
@@ -41,6 +41,12 @@ repos:
         entry: uv run custom_components/test_keyframe_pick.py
         files: ^custom_components/(reolink/keyframe_pick\.py|test_keyframe_pick\.py)$
         pass_filenames: false
+    -   id: baichuan-cut
+        name: NVR clips are cut from the right file
+        language: system
+        entry: uv run custom_components/test_baichuan_cut.py
+        files: ^custom_components/(reolink/baichuan_cut\.py|test_baichuan_cut\.py)$
+        pass_filenames: false
     -   id: alert-pushes
         name: alert push settings
         language: system
@@ -51,7 +57,7 @@ repos:
         name: camera state facts and schedule
         language: system
         entry: sh -c 'uv run alerts/test_state.py && uv run --no-project --with pyyaml python custom_components/reolink/states.py'
-        files: ^(alerts/(state|describe|test_state)\.py|alerts/example\.yaml|custom_components/reolink/states\.py)$
+        files: ^(alerts/test_state\.py|custom_components/reolink/describer/(state|describe)\.py|alerts/example\.yaml|custom_components/reolink/states\.py)$
         pass_filenames: false
     -   id: box-change
         name: a box's change is measured, weather and all
@@ -69,5 +75,5 @@ repos:
         name: view boxes ask only about the box
         language: system
         entry: sh -c 'cd alerts && uv run test_box.py'
-        files: ^alerts/(box|state|describe|test_box)\.py|alerts/example\.yaml$
+        files: ^(alerts/test_box\.py|custom_components/reolink/describer/(box|state|describe)\.py|alerts/example\.yaml)$
         pass_filenames: false

@@ -1,0 +1,42 @@
+#!/usr/bin/env -S uv run -q --script
+# /// script
+# requires-python = ">=3.13"
+# dependencies = ["reolink-aio==0.23.0"]  # match custom_components/reolink/manifest.json
+# ///
+"""Download a time range of NVR footage as MP4, the way the integration cuts clips. Free: no model is asked.
+
+  REOLINK_USERNAME=... REOLINK_PASSWORD=... bin/nvr-clip HOST CHANNEL 2026-10-27T13:20:00 2026-10-27T13:21:00 out.mp4 [main|sub]
+
+Times are the NVR's local time. A read-only NVR account is enough.
+"""
+import asyncio
+import os
+import sys
+from datetime import datetime
+from pathlib import Path
+
+from reolink_aio.api import Host
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "custom_components/reolink"))
+from baichuan_cut import download_cut, to_mp4  # noqa: E402
+
+
+async def main(host_ip, ch, start, end, out, stream="sub"):
+    user, password = os.environ.get("REOLINK_USERNAME"), os.environ.get("REOLINK_PASSWORD")
+    if not (user and password):
+        sys.exit("nvr-clip: set REOLINK_USERNAME and REOLINK_PASSWORD (a read-only NVR account)")
+    host = Host(host_ip, user, password, use_https=True)
+    try:
+        await host.get_host_data()
+        t = asyncio.get_running_loop().time()
+        media = await download_cut(host.baichuan, host.uid, int(ch), stream, datetime.fromisoformat(start), datetime.fromisoformat(end))
+        print(f"{len(media) / 1e6:.2f} MB in {asyncio.get_running_loop().time() - t:.1f}s", file=sys.stderr)
+    finally:
+        await host.logout()
+    to_mp4(media, out)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) not in (6, 7):
+        sys.exit(__doc__)
+    asyncio.run(main(*sys.argv[1:]))
