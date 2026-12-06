@@ -6,7 +6,7 @@ one kept beside it, and the integration reloaded so alerts use the new settings 
 # HA is imported inside async_setup_admin so the self-check at the bottom runs without it.
 
 KNOWN = {"views", "thresholds", "daily_limit", "tuning", "dashboard", "state_checks", "describer", "notify",
-         "describing", "cooldown", "price_per_million", "cameras"}  # COMPAT: remove "cameras" after 2027-01-03, with pushes.section
+         "describing", "cooldown", "price_per_million", "whereabouts", "cameras"}  # COMPAT: remove "cameras" after 2027-01-03, with pushes.section
 MAX_BYTES = 256_000
 MONTH = 30
 
@@ -62,8 +62,10 @@ def check(text: str, names: dict | None = None, able: dict | None = None) -> lis
 
     try:
         from .pushes import views
+        from .whereabouts import errors as whereabouts_errors
     except ImportError:  # run as a script, for the self-check
         from pushes import views
+        from whereabouts import errors as whereabouts_errors
 
     if len(text.encode()) > MAX_BYTES:
         return [f"too long: settings are at most {MAX_BYTES // 1000} kB"]
@@ -85,6 +87,9 @@ def check(text: str, names: dict | None = None, able: dict | None = None) -> lis
         errors += views(settings, names, able)[1]
     except (AttributeError, TypeError, ValueError) as err:
         errors.append(f"views: {err}")
+    kept = {f for v in (settings.get("views") or settings.get("cameras") or {}).values()
+            for f in ((v or {}).get("state") or {}).get("facts") or {}}
+    errors += whereabouts_errors(settings, kept)
     return errors
 
 

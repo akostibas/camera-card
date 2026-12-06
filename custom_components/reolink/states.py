@@ -267,7 +267,10 @@ async def async_state_sensors(hass, config_entry) -> list:
                                                  "checked": v["checked"].isoformat()}
             self.async_write_ha_state()
 
-    return [Fact(f, e["key"]) for e in found for f in e["facts"]]
+    from .whereabouts import async_whereabouts_sensors
+
+    kept = [Fact(f, e["key"]) for e in found for f in e["facts"]]
+    return kept + await async_whereabouts_sensors(hass, config_entry, settings, {f._fact for f in kept})  # camera-card#50
 
 
 def _channels(settings: dict, host) -> dict[str, int]:

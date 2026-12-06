@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent / "reolink"))  # the module alone: the package needs Home Assistant
-from whereabouts import Whereabouts  # noqa: E402
+from whereabouts import Whereabouts, errors  # noqa: E402
 
 SETTINGS = {
     "places": [
@@ -62,9 +62,9 @@ results.append(check("a lookalike elsewhere doesn't move a car its spot still se
                      wb.cars["Red"].state == "Garage" and wb.spots["street"].state == "Red"))
 
 wb = run([home, *look(1, "street", "blue"),
-          {"t": 5 * MIN, "trip": "input_select.blue_trip", "option": "Driving", "by": "person.a"},
+          {"t": 5 * MIN, "trip": "input_select.blue_trip", "option": "Driving", "by": "person.a", "name": "Ann"},
           *look(15 * MIN, "street", anything=True),  # someone else's car: a car, not named
-          {"t": 20 * MIN, "trip": "input_select.blue_trip", "option": "Parked", "by": "person.a"},
+          {"t": 20 * MIN, "trip": "input_select.blue_trip", "option": "Parked", "by": "person.a", "name": "Ann"},
           *look(30 * MIN, "garage", "blue")])
 results.append(check("a name a spot only remembers doesn't hold a car there (#49)", wb.cars["Blue"].state == "Garage"))
 
@@ -83,32 +83,50 @@ results.append(check("a camera's Unknown recovers at the next re-check while a s
                      wb.cars["Red"].state == "Garage"))
 
 wb = run([{"t": 0, "person": "person.a", "state": "not_home"},
-          {"t": 1, "trip": "input_select.red_trip", "option": "Parked", "by": "person.a", "town": "Elsewhere, ST"},
+          {"t": 1, "trip": "input_select.red_trip", "option": "Parked", "by": "person.a", "name": "Ann", "town": "Elsewhere, ST", "lat": 1.0, "lon": 2.0},
           *look(15 * MIN, "street", "red")])
 results.append(check("one sighting at home doesn't undo a trip that parked the car away", wb.cars["Red"].state == "Elsewhere, ST"))
+results.append(check("a trip pins the car where the phone was", (wb.cars["Red"].latitude, wb.cars["Red"].longitude) == (1.0, 2.0)))
 
 wb = run([{"t": 0, "person": "person.a", "state": "not_home"},
-          {"t": 1, "trip": "input_select.red_trip", "option": "Parked", "by": "person.a", "town": "Elsewhere, ST"},
+          {"t": 1, "trip": "input_select.red_trip", "option": "Parked", "by": "person.a", "name": "Ann", "town": "Elsewhere, ST", "lat": 1.0, "lon": 2.0},
           *look(15 * MIN, "street", "red"), *look(30 * MIN, "street", "red")])
 results.append(check("a second look agreeing does undo it", wb.cars["Red"].state == "Street"))
 
 wb = run([{"t": 0, "person": "person.a", "state": "not_home"},
-          {"t": 1, "trip": "input_select.red_trip", "option": "Parked", "by": "person.a", "town": "Elsewhere, ST"},
+          {"t": 1, "trip": "input_select.red_trip", "option": "Parked", "by": "person.a", "name": "Ann", "town": "Elsewhere, ST", "lat": 1.0, "lon": 2.0},
           {"t": 10 * MIN, "person": "person.a", "state": "home"}, *look(15 * MIN, "street", "red")])
 results.append(check("so does the trip's person being home", wb.cars["Red"].state == "Street"))
 
 wb = run([home, *look(1, "garage", "red"),
-          {"t": 2 * MIN, "trip": "input_select.red_trip", "option": "Parked", "by": "person.a"}])
+          {"t": 2 * MIN, "trip": "input_select.red_trip", "option": "Parked", "by": "person.a", "name": "Ann"}])
 results.append(check("parking from a phone at home takes the spot holding the car", wb.cars["Red"].state == "Garage"))
 
-wb = run([home, *look(1, "garage", "red"), {"t": 2 * MIN, "trip": "input_select.red_trip", "option": "Driving", "by": "person.a"}])
+wb = run([home, *look(1, "garage", "red"), {"t": 2 * MIN, "trip": "input_select.red_trip", "option": "Driving", "by": "person.a", "name": "Ann"}])
 results.append(check("a trip's Driving outlasts the spot that still shows the car",
-                     wb.cars["Red"].state == "Driving" and wb.cars["Red"].driver == "person.a"))
+                     wb.cars["Red"].state == "Driving" and wb.cars["Red"].driver == "Ann" and wb.cars["Red"].event == "Ann drove it away"))
 
 wb = run([home, *look(1, "street", "blue"), {"t": 2, "sun": "below_horizon"}, *look(15 * MIN, "street")])
 results.append(check("a spot that holds after dark keeps the car through Empty at night", wb.spots["street"].state == "Blue"))
 
 wb = run([home, *look(1, "garage", "blue"), *look(15 * MIN, "garage", "blue", unsure=True)])
 results.append(check("not sure keeps the car named", wb.spots["garage"].state == "Blue" and wb.cars["Blue"].state == "Garage"))
+
+wb = Whereabouts(SETTINGS | {"home": [5.0, 6.0]})
+for e in [home, *look(1, "garage", "red")]:
+    wb.feed(e)
+results.append(check("a car at home is pinned at home", (wb.cars["Red"].latitude, wb.cars["Red"].longitude) == (5.0, 6.0)))
+
+facts = {"garage_car", "red_in_garage", "blue_in_garage", "street_car", "red_street", "blue_street"}
+results.append(check("the settings above are fine", errors({"whereabouts": SETTINGS}, facts) == []))
+results.append(check("no whereabouts section is fine", errors({}, facts) == []))
+bad = {"whereabouts": {"places": [{"id": "garage", "name": "Garage", "says": "garage", "car": "garage_car",
+                                   "cars": {"Red": "red_in_garage", "Green": "green_in_garage"}, "colour": 1}],
+                       "cars": [{"id": "red", "trip": "switch.red"}, {"id": "Blue Car"}]}}
+e = errors(bad, facts)
+results.append(check("bad settings say what's wrong", any("Green, which isn't one of the cars" in x for x in e)
+                     and any("green_in_garage isn't a fact" in x for x in e) and any("colour isn't a place setting" in x for x in e)
+                     and any("trip is the input_select" in x for x in e) and any("Blue Car" in x for x in e)))
+results.append(check("a section that isn't places and cars is refused", errors({"whereabouts": []}, facts) != []))
 
 sys.exit(0 if all(results) else 1)
