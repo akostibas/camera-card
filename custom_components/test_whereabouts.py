@@ -118,8 +118,16 @@ results.append(check("two looks agreeing do", wb.cars["Red"].state == "Street"))
 
 wb = run([home, *seen(1, "garage", "red"), trip(2 * T, "red", "Driving"), *look(3 * T, "garage", "red", unsure=True),
           *look(4 * T, "garage", "red")])
-results.append(check("a car back in a spot that never stopped showing it comes home once a later look agrees",
-                     wb.cars["Red"].state == "Garage"))
+one = wb.cars["Red"].state
+for e in look(5 * T, "garage", "red"):
+    wb.feed(e)
+results.append(check("a car back in a spot that never stopped showing it comes home once two later looks agree",
+                     one == "Driving" and wb.cars["Red"].state == "Garage"))
+
+wb = run([home, *seen(1, "garage", "red"), *look(2 * T, "garage", "red", unsure=True), trip(2 * T + MIN, "red", "Driving"),
+          *look(2 * T + 2 * MIN, "garage", "red", unsure=True), *look(2 * T + 3 * MIN, "street", "red")])
+results.append(check("a car pulling out stays Driving: its spot let go of it, whatever the looks catch as it goes",
+                     wb.cars["Red"].state == "Driving" and wb.spots["garage"].state == "A car"))
 
 wb = run([home, *seen(1, "garage", "red"), trip(2 * T, "red", "Parked")])
 results.append(check("parking from a phone at home takes the spot holding the car", wb.cars["Red"].state == "Garage"))
