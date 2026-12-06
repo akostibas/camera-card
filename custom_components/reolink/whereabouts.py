@@ -52,6 +52,8 @@ class Fact:
 class Spot:
     state: str = "unknown"
     changed: float | None = None
+    maybe: str = ""  # a car one look named here, waiting for a second (#51)
+    maybe_at: float | None = None
 
 
 def car_name(car: dict) -> str:
@@ -81,12 +83,23 @@ class Whereabouts:
     def fact(self, name):
         return self.facts.get(name, Fact())
 
-    # A spot: the first car whose fact says yes, else whether any car is there. "A car" and "Can't tell"
-    # keep the car last named, and so does "Empty" after dark where `hold_after_dark`.
+    # A spot: the first car whose fact says yes, else whether any car is there. A car is named only once
+    # two looks agree (#51): a visitor stopping for a few minutes reads as one of ours to a single look.
+    # Until then it's "A car"; a "no" cancels, a "not sure" waits. "A car" and "Can't tell" keep the
+    # car last named, and so does "Empty" after dark where `hold_after_dark`.
     def _spot(self, p):
+        s = self.spots[p["id"]]
         named = next((car for car, f in p["cars"].items() if self.fact(f).says == "yes"), None)
+        if named and named != s.state:
+            seen = self.fact(p["cars"][named]).checked
+            if s.maybe != named:
+                s.maybe, s.maybe_at = named, seen
+            if not (seen and s.maybe_at and seen - s.maybe_at > CONFIRM_AFTER):
+                named = None
+        if named or (s.maybe and self.fact(p["cars"][s.maybe]).says == "no"):
+            s.maybe, s.maybe_at = "", None
         any_ = self.fact(p["car"]).says
-        now = named or ("A car" if any_ == "yes" else "Empty" if any_ == "no" else "Can't tell")
+        now = named or ("A car" if any_ == "yes" or s.maybe else "Empty" if any_ == "no" else "Can't tell")
         hold = now in ("A car", "Can't tell") or (p.get("hold_after_dark") and now == "Empty" and self.sun_down)
         old = self.spots[p["id"]].state
         return old if hold and old in self.names else now
@@ -120,7 +133,8 @@ class Whereabouts:
             place, old, new = spot_change
             if old in GONE or new in GONE:
                 return None
-            if new == car and was != place and not self._kept(car, was) and (not away or vouched):
+            # The spot named it only once two looks agreed (#51), so this is no lone lookalike sighting.
+            if new == car and was != place and not self._kept(car, was):
                 return place
             if old == car and new != car and was == place:
                 return held or "Unknown"
@@ -435,7 +449,9 @@ async def async_whereabouts_sensors(hass, config_entry, settings: dict, facts: s
             self.entity_id = f"sensor.{p['id']}_spot"
 
         def restore(self, old) -> None:
-            keeper.restored["spots"][self._id] = {"state": old.state, "changed": old.last_changed.timestamp()}
+            keeper.restored["spots"][self._id] = {"state": old.state, "changed": old.last_changed.timestamp(),
+                                                  "maybe": old.attributes.get("maybe", ""),
+                                                  "maybe_at": _ts(old.attributes.get("maybe_seen"))}
 
         @property
         def _spot(self) -> Spot | None:
@@ -452,6 +468,11 @@ async def async_whereabouts_sensors(hass, config_entry, settings: dict, facts: s
         @property
         def entity_picture(self):
             return pictures.get(self.native_value)
+
+        @property
+        def extra_state_attributes(self):
+            s = self._spot
+            return {"maybe": s.maybe, "maybe_seen": _iso(s.maybe_at)} if s and s.maybe else {}
 
     class CarSensor(Base):
         _attr_icon = "mdi:car-electric"
