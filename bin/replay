@@ -14,7 +14,8 @@ and goings). It holds:
   settings.yaml    the `whereabouts` block it was replayed with (copy, tune, replay)
   timeline.jsonl   where things stood at FROM, then every fact, trip, person, sun and restart event
   recorded.jsonl   what Home Assistant's spots and cars showed, for --compare
-  expect.yaml      what really happened, checked on every run: [{at: TIME, leaf: Garage}, {from, to, ...}]
+  expect.yaml      what really happened, checked on every run: [{at: TIME, leaf: Garage}, {from, to, ...}];
+                   "not X" for never X
   note.md          what the case is for, in a sentence or two (optional; pictures may sit beside it)
 
 FROM and TO are local times (2026-12-05T17:00). Export reads Home Assistant's recorder database on the
@@ -123,6 +124,8 @@ def export(a):
             sid = i.removeprefix("sensor.").removesuffix("_spot")
             if before:
                 init["spots"][sid] = {"state": r["state"], "changed": r["t"]}
+                if a_.get("maybe"):
+                    init["spots"][sid] |= {"maybe": a_["maybe"], "maybe_at": ts(a_["maybe_seen"]) if a_.get("maybe_seen") else None}
             else:
                 recorded.append({"t": r["t"], "spot": sid, "state": r["state"]})
         elif i in cars:
@@ -247,9 +250,10 @@ def run(a):
         for name, want in x.items():
             key = f"car:{name.capitalize()}" if name.capitalize() in [c["id"].capitalize() for c in w["cars"]] else f"spot:{name}"
             seen = {at(mine, lo).get(key)} | {v for t, k, v in mine if k == key and lo < t <= hi}
-            if seen != {want}:
+            never = str(want).startswith("not ")
+            if (str(want)[4:] in seen) if never else seen != {want}:
                 fails += 1
-                print(f"expect: {name} should be {want} from {clock(lo)} to {clock(hi)}, was {sorted(map(str, seen))}")
+                print(f"expect: {name} should {'never be ' + str(want)[4:] if never else 'be ' + str(want)} from {clock(lo)} to {clock(hi)}, was {sorted(map(str, seen))}")
     if expect:
         print(f"expect: {len(expect) - fails if fails <= len(expect) else 0}/{len(expect)} hold" if fails else f"expect: all {len(expect)} hold")
     sys.exit(1 if fails else 0)

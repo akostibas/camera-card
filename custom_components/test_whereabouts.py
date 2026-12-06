@@ -52,27 +52,53 @@ def check(name, ok):
 
 
 home = {"t": 0, "person": "person.a", "state": "home"}
+away = {"t": 0, "person": "person.a", "state": "not_home"}
+T = 15 * MIN  # between scheduled looks
+
+
+def seen(t, place, car):
+    """A car parked: two looks agree."""
+    return look(t, place, car) + look(t + T, place, car)
+
+
+def trip(t, car, option, **kw):
+    return {"t": t, "trip": f"input_select.{car}_trip", "option": option, "by": "person.a", "name": "Ann"} | kw
+
+
 results = []
 
-wb = run([home, *look(1, "garage", "red")])
-results.append(check("a car seen in a spot is there", wb.cars["Red"].state == "Garage"))
+wb = run([home, *seen(1, "garage", "red")])
+results.append(check("a car two looks agree on is there", wb.cars["Red"].state == "Garage" and wb.spots["garage"].state == "Red"))
 
-wb = run([home, *look(1, "garage", "red"), *look(15 * MIN, "street", "red"), *look(16 * MIN, "garage", "red")])
+wb = run([home, *look(1, "garage", "red")])
+results.append(check("one look names no car: the spot says a car is there (#51)",
+                     wb.spots["garage"].state == "A car" and wb.cars["Red"].state == "unknown"))
+
+wb = run([home, *seen(1, "garage", "red"), *look(2 * T, "street", "red"), *look(3 * T, "street")])
+results.append(check("a visitor caught by one look never becomes our car (#51)",
+                     wb.cars["Red"].state == "Garage" and wb.spots["street"].state == "Empty" and not wb.spots["street"].maybe))
+
+wb = run([home, *look(1, "street", "blue"), *look(T, "street", "blue", unsure=True)])
+pending = wb.spots["street"].state == "A car" and wb.spots["street"].maybe == "Blue"
+for e in look(2 * T, "street", "blue"):
+    wb.feed(e)
+results.append(check("not sure neither confirms nor cancels: the next yes names it (#51)",
+                     pending and wb.spots["street"].state == "Blue" and wb.cars["Blue"].state == "Street"))
+
+wb = run([home, *seen(1, "garage", "red"), *seen(2 * T, "street", "red"), *look(3 * T + MIN, "garage", "red")])
 results.append(check("a lookalike elsewhere doesn't move a car its spot still sees (#364)",
                      wb.cars["Red"].state == "Garage" and wb.spots["street"].state == "Red"))
 
-wb = run([home, *look(1, "street", "blue"),
-          {"t": 5 * MIN, "trip": "input_select.blue_trip", "option": "Driving", "by": "person.a", "name": "Ann"},
-          *look(15 * MIN, "street", anything=True),  # someone else's car: a car, not named
-          {"t": 20 * MIN, "trip": "input_select.blue_trip", "option": "Parked", "by": "person.a", "name": "Ann"},
-          *look(30 * MIN, "garage", "blue")])
+wb = run([home, *seen(1, "street", "blue"), trip(T + 5 * MIN, "blue", "Driving"),
+          *look(2 * T, "street", anything=True),  # someone else's car: a car, not named
+          trip(2 * T + 5 * MIN, "blue", "Parked"), *seen(3 * T, "garage", "blue")])
 results.append(check("a name a spot only remembers doesn't hold a car there (#49)", wb.cars["Blue"].state == "Garage"))
 
-wb = run([home, *look(1, "garage", "red"), *look(2, "street", "red"), *look(15 * MIN, "street")], ticks=False)
+wb = run([home, *seen(1, "garage", "red"), *seen(2, "street", "red"), *look(2 * T, "street")], ticks=False)
 results.append(check("losing sight of a car falls back to another spot still showing it (#364)",
                      wb.cars["Red"].state == "Garage"))
 
-wb = run([home, *look(1, "street", "red"), *look(15 * MIN, "street")])
+wb = run([home, *seen(1, "street", "red"), *look(2 * T, "street")])
 results.append(check("losing sight of a car with no other spot makes it Unknown", wb.cars["Red"].state == "Unknown"))
 
 wb = Whereabouts(SETTINGS)
@@ -82,38 +108,34 @@ wb.feed({"t": 10 * MIN, "tick": True})
 results.append(check("a camera's Unknown recovers at the next re-check while a spot shows the car (#364)",
                      wb.cars["Red"].state == "Garage"))
 
-wb = run([{"t": 0, "person": "person.a", "state": "not_home"},
-          {"t": 1, "trip": "input_select.red_trip", "option": "Parked", "by": "person.a", "name": "Ann", "town": "Elsewhere, ST", "lat": 1.0, "lon": 2.0},
-          *look(15 * MIN, "street", "red")])
+parked_away = trip(1, "red", "Parked", town="Elsewhere, ST", lat=1.0, lon=2.0)
+wb = run([away, parked_away, *look(T, "street", "red")])
 results.append(check("one sighting at home doesn't undo a trip that parked the car away", wb.cars["Red"].state == "Elsewhere, ST"))
 results.append(check("a trip pins the car where the phone was", (wb.cars["Red"].latitude, wb.cars["Red"].longitude) == (1.0, 2.0)))
 
-wb = run([{"t": 0, "person": "person.a", "state": "not_home"},
-          {"t": 1, "trip": "input_select.red_trip", "option": "Parked", "by": "person.a", "name": "Ann", "town": "Elsewhere, ST", "lat": 1.0, "lon": 2.0},
-          *look(15 * MIN, "street", "red"), *look(30 * MIN, "street", "red")])
-results.append(check("a second look agreeing does undo it", wb.cars["Red"].state == "Street"))
+wb = run([away, parked_away, *seen(T, "street", "red")])
+results.append(check("two looks agreeing do", wb.cars["Red"].state == "Street"))
 
-wb = run([{"t": 0, "person": "person.a", "state": "not_home"},
-          {"t": 1, "trip": "input_select.red_trip", "option": "Parked", "by": "person.a", "name": "Ann", "town": "Elsewhere, ST", "lat": 1.0, "lon": 2.0},
-          {"t": 10 * MIN, "person": "person.a", "state": "home"}, *look(15 * MIN, "street", "red")])
-results.append(check("so does the trip's person being home", wb.cars["Red"].state == "Street"))
+wb = run([home, *seen(1, "garage", "red"), trip(2 * T, "red", "Driving"), *look(3 * T, "garage", "red", unsure=True),
+          *look(4 * T, "garage", "red")])
+results.append(check("a car back in a spot that never stopped showing it comes home once a later look agrees",
+                     wb.cars["Red"].state == "Garage"))
 
-wb = run([home, *look(1, "garage", "red"),
-          {"t": 2 * MIN, "trip": "input_select.red_trip", "option": "Parked", "by": "person.a", "name": "Ann"}])
+wb = run([home, *seen(1, "garage", "red"), trip(2 * T, "red", "Parked")])
 results.append(check("parking from a phone at home takes the spot holding the car", wb.cars["Red"].state == "Garage"))
 
-wb = run([home, *look(1, "garage", "red"), {"t": 2 * MIN, "trip": "input_select.red_trip", "option": "Driving", "by": "person.a", "name": "Ann"}])
+wb = run([home, *seen(1, "garage", "red"), trip(2 * T, "red", "Driving")], ticks=False)
 results.append(check("a trip's Driving outlasts the spot that still shows the car",
                      wb.cars["Red"].state == "Driving" and wb.cars["Red"].driver == "Ann" and wb.cars["Red"].event == "Ann drove it away"))
 
-wb = run([home, *look(1, "street", "blue"), {"t": 2, "sun": "below_horizon"}, *look(15 * MIN, "street")])
+wb = run([home, *seen(1, "street", "blue"), {"t": T + 2, "sun": "below_horizon"}, *look(2 * T, "street")])
 results.append(check("a spot that holds after dark keeps the car through Empty at night", wb.spots["street"].state == "Blue"))
 
-wb = run([home, *look(1, "garage", "blue"), *look(15 * MIN, "garage", "blue", unsure=True)])
-results.append(check("not sure keeps the car named", wb.spots["garage"].state == "Blue" and wb.cars["Blue"].state == "Garage"))
+wb = run([home, *seen(1, "garage", "blue"), *look(2 * T, "garage", "blue", unsure=True)])
+results.append(check("not sure keeps a named car named", wb.spots["garage"].state == "Blue" and wb.cars["Blue"].state == "Garage"))
 
 wb = Whereabouts(SETTINGS | {"home": [5.0, 6.0]})
-for e in [home, *look(1, "garage", "red")]:
+for e in [home, *seen(1, "garage", "red")]:
     wb.feed(e)
 results.append(check("a car at home is pinned at home", (wb.cars["Red"].latitude, wb.cars["Red"].longitude) == (5.0, 6.0)))
 
