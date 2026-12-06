@@ -334,11 +334,16 @@ async def async_whereabouts_sensors(hass, config_entry, settings: dict, facts: s
             config_entry.async_on_unload(hass.bus.async_listen(EVENT_CALL_SERVICE, self._call))
             config_entry.async_on_unload(async_track_time_change(
                 hass, self._tick, minute=list(range(0, 60, TICK_MINUTES)), second=0))
+            for ent in self.entities:  # the restored values: feeding writes only what changes
+                ent.async_write_ha_state()
             if hass.state is CoreState.running:
                 self.feed({"start": True})
             else:
-                config_entry.async_on_unload(hass.bus.async_listen_once(
-                    EVENT_HOMEASSISTANT_STARTED, lambda _: self.feed({"start": True})))
+                config_entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, self._started))
+
+        @callback
+        def _started(self, _event) -> None:
+            self.feed({"start": True})
 
         @callback
         def feed(self, e: dict) -> None:
@@ -406,9 +411,21 @@ async def async_whereabouts_sensors(hass, config_entry, settings: dict, facts: s
 
         async def async_added_to_hass(self) -> None:
             await super().async_added_to_hass()
-            if (old := await self.async_get_last_state()) and old.state not in GONE:
+            old = await self.async_get_last_state()
+            if old is None or old.state in GONE:
+                old = _orphaned(self.entity_id)
+            if old is not None and old.state not in GONE:
                 self.restore(old)
             keeper.ready()
+
+    def _orphaned(entity_id: str):
+        """COMPAT: remove after 2027-01-06. The last state saved under a registry entry that's gone: Home
+        Assistant only restores to the entry that saved it, and the takeover above made new entries."""
+        from homeassistant.helpers.restore_state import async_get as restore_data
+
+        found = [s for rid, s in restore_data(hass).last_states_by_entity_registry_id.items()
+                 if s.state.entity_id == entity_id and reg.entities.get_entry(rid) is None]
+        return max(found, key=lambda s: s.last_seen).state if found else None
 
     class SpotSensor(Base):
         def __init__(self, p: dict) -> None:
