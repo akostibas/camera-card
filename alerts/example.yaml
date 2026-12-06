@@ -127,6 +127,24 @@ state_checks:
 #     facts      {sensor name: how it follows from the answers}. A name is a question or an earlier
 #                fact, "not x" its opposite; a list means all of them; {any: [...]} at least one. Each
 #                becomes sensor.<name>: yes, no or not sure
+# Where each car is (camera-card#50): sensor.<place>_spot says which car is in each place, and sensor.<car>
+# where each car is: a place, Driving, the town a phone parked it in, or Unknown. Remove it to keep none.
+whereabouts:
+  # Each place a car parks, with the facts above that say a car is there (car) and which one (cars).
+  # hold_after_dark keeps a car named through Empty from sunset to sunrise, for a spot the camera
+  # can't see into at night.
+  places:
+    - id: garage
+      name: Garage
+      says: garage                    # how a car's log says it: "Parked at home: garage"
+      car: garage_car
+      cars: {Wagon: wagon_in_garage, Hatchback: hatchback_in_garage}
+  # Each car, named by its id ("wagon" is Wagon). trip: the input_select (options Driving and Parked) a
+  # phone shortcut sets when the car leaves or is parked; who ran it and where their phone is place the car.
+  cars:
+    - {id: wagon, trip: input_select.wagon_trip, picture: /local/cars/wagon.png}
+    - {id: hatchback, trip: input_select.hatchback_trip}
+
 views:
   front_step:
     camera: Doorbell
@@ -183,6 +201,7 @@ views:
         open: Is the garage door open?
       facts:
         # Ask dark and light both: on their own, "not dark" called a pale car dark now and then.
+        garage_car: car
         wagon_in_garage: [car, dark, not light]
         hatchback_in_garage: [car, light]
         garage_door_open: open

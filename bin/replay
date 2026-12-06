@@ -105,11 +105,12 @@ def export(a):
       order by e.time_fired_ts;""")
     attrs = lambda r: json.loads(r["attrs"] or "{}")  # noqa: E731
     init = {"facts": {}, "spots": {}, "cars": {}, "people": {}, "sun": None}
-    timeline, recorded, people, geo = [], [], {}, {}
+    timeline, recorded, people, geo, seen_at = [], [], {}, {}, {}
     for r in rows:
         i, before, a_ = r["id"], r["t"] < t0, attrs(r)
         if i.startswith("person."):
             people[i] = a_
+            seen_at.setdefault(i, []).append((r["t"], a_))
             (init["people"].__setitem__(i, r["state"]) if before else
              timeline.append({"t": r["t"], "person": i, "state": r["state"]}))
         elif i.endswith("_geocoded_location"):
@@ -131,7 +132,7 @@ def export(a):
             if before:
                 init["cars"][cid] = car
             else:
-                recorded.append({"t": r["t"], "car": cid, "state": r["state"]})
+                recorded.append({"t": r["t"], "car": cid, "state": r["state"], "event": a_.get("event", "")})
         else:
             f = i.removeprefix("sensor.")
             checked = ts(a_["checked"]) if a_.get("checked") else r["t"]
@@ -154,7 +155,9 @@ def export(a):
         src = (people.get(who) or {}).get("source", "").replace("device_tracker.", "sensor.") + "_geocoded_location"
         g = next((x for t, x in reversed(geo.get(src, [])) if t <= c["t"]), {})
         town = ", ".join(x for x in (g.get("Locality"), g.get("Administrative Area")) if x)
-        timeline.append({"t": c["t"], "trip": e, "option": sd.get("option", ""), "by": who, "town": town})
+        p = next((x for t, x in reversed(seen_at.get(who, [])) if t <= c["t"]), {})
+        timeline.append({"t": c["t"], "trip": e, "option": sd.get("option", ""), "by": who, "town": town,
+                         "name": (people.get(who) or {}).get("friendly_name", ""), "lat": p.get("latitude"), "lon": p.get("longitude")})
     timeline.sort(key=lambda e: e["t"])
     dest.mkdir(parents=True)
     (dest / "settings.yaml").write_text(yaml.safe_dump({"whereabouts": w}, sort_keys=False, allow_unicode=True))
@@ -215,6 +218,7 @@ def run(a):
                 mine.append((t, f"spot:{c[1]}", c[2]))
             else:
                 mine.append((t, f"car:{c[0]}", c[1]))
+                mine.append((t, f"event:{c[0]}", c[2]))
                 if not a.quiet:
                     print(f"{clock(t)}  {c[0]:6} {c[1]:14} {c[2]}")
     bad = 0
@@ -222,11 +226,14 @@ def run(a):
         theirs = [(events[0]["t"], f"car:{k}", v["state"]) for k, v in events[0]["init"].get("cars", {}).items()]
         theirs += [(events[0]["t"], f"spot:{k}", v["state"]) for k, v in events[0]["init"].get("spots", {}).items()]
         theirs += [(r["t"], f"car:{r['car']}" if "car" in r else f"spot:{r['spot']}", r["state"]) for r in rec]
+        theirs += [(r["t"], f"event:{r['car']}", r["event"]) for r in rec if r.get("event")]
+        theirs.sort(key=lambda x: x[0])
         moments = sorted({t for t, _, _ in mine} | {t for t, _, _ in theirs})
         last = None
         for t in moments:
             m, h = at(mine, t + 5), at(theirs, t + 5)  # HA writes a spot and the car it moves a moment apart
-            diff = {k: (m.get(k), h.get(k)) for k in set(m) | set(h) if m.get(k) != h.get(k)}
+            diff = {k: (m.get(k), h.get(k)) for k in set(m) | set(h)
+                    if m.get(k) != h.get(k) and not (k.startswith("event:") and (k not in m or k not in h))}
             if diff and diff != last:
                 bad += 1
                 print(f"{clock(t)}  differs: " + ", ".join(f"{k} replay={x} HA={y}" for k, (x, y) in sorted(diff.items())))
