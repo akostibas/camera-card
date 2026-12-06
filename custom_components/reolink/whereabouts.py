@@ -86,13 +86,14 @@ class Whereabouts:
     # A spot: the first car whose fact says yes, else whether any car is there. A car is named only once
     # two looks agree (#51): a visitor stopping for a few minutes reads as one of ours to a single look.
     # Until then it's "A car"; a "no" cancels, a "not sure" waits. "A car" and "Can't tell" keep the
-    # car last named, and so does "Empty" after dark where `hold_after_dark`.
+    # car last named, and so does "Empty" after dark where `hold_after_dark`. A look older than the spot's
+    # last change can't start a sighting: a trip that took the car away let go of its spot (_let_go).
     def _spot(self, p):
         s = self.spots[p["id"]]
         named = next((car for car, f in p["cars"].items() if self.fact(f).says == "yes"), None)
         if named and named != s.state:
             seen = self.fact(p["cars"][named]).checked
-            if s.maybe != named:
+            if s.maybe != named and seen is not None and seen >= (s.changed or 0):
                 s.maybe, s.maybe_at = named, seen
             if not (seen and s.maybe_at and seen - s.maybe_at > CONFIRM_AFTER):
                 named = None
@@ -128,7 +129,6 @@ class Whereabouts:
         was = c.state
         held = self._held(car)
         away = c.seen_by == "trip" and was not in self.says
-        vouched = self.people.get(c.person, {}).get("state") == "home"
         if trig == "camera":
             place, old, new = spot_change
             if old in GONE or new in GONE:
@@ -145,7 +145,7 @@ class Whereabouts:
             if self.people.get(trip.get("by"), {}).get("state") == "home" and held:
                 return held
             return trip.get("town") or "Unknown"
-        if held and (was in GONE or (was == "Unknown" and c.seen_by == "camera") or (away and (vouched or self._confirmed(car)))):
+        if held and (was in GONE or (was == "Unknown" and c.seen_by == "camera") or (away and self._confirmed(car))):
             return held
         return None
 
@@ -178,6 +178,20 @@ class Whereabouts:
             p = self._move(car, t, trig)
             if p:
                 out.append(self._set(car, p, t, trig))
+        return out
+
+    def _let_go(self, car, t):
+        """A trip took the car away: spots stop naming it until two later looks agree it's back (a look
+        taken as it pulled out, or held through "not sure", would otherwise put it straight back)."""
+        if self.cars[car].state in self.says:
+            return []
+        out = []
+        for p in self.places:
+            s = self.spots[p["id"]]
+            if s.state == car:
+                s.state, s.changed, s.maybe, s.maybe_at = "", t, "", None
+                s.state = self._spot(p)
+                out.append(("spot", p["id"], s.state))
         return out
 
     def _respot(self, t):
@@ -230,6 +244,7 @@ class Whereabouts:
             for name in self.names:
                 if name == car:
                     out.append(self._set(name, self._move(name, t, "trip", trip=e), t, "trip", trip=e))
+                    out += self._let_go(name, t)
                 elif car:
                     p = self._move(name, t, "other")
                     if p:
