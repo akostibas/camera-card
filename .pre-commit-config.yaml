@@ -59,6 +59,12 @@ repos:
         entry: sh -c 'uv run alerts/test_state.py && uv run --no-project --with pyyaml python custom_components/reolink/states.py'
         files: ^(alerts/test_state\.py|custom_components/reolink/describer/(state|describe)\.py|alerts/example\.yaml|custom_components/reolink/states\.py)$
         pass_filenames: false
+    -   id: whereabouts
+        name: where the car rules put each car
+        language: system
+        entry: uv run custom_components/test_whereabouts.py
+        files: ^custom_components/(reolink/whereabouts|test_whereabouts)\.py$
+        pass_filenames: false
     -   id: box-change
         name: a box's change is measured, weather and all
         language: system
