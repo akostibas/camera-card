@@ -165,6 +165,13 @@ svg.f{fill:currentColor;stroke:none}
 .pwhen label{display:flex;align-items:center;gap:6px}
 .pwhen select,.pwhen input{flex:none;font:inherit;font-weight:400;color:inherit;background:var(--cell2);border:.5px solid var(--sep);border-radius:8px;padding:4px 6px}
 .pwhen .pnote{flex-basis:100%;margin:0}
+.pline{flex-basis:100%;display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.pline{padding-top:8px;border-top:.5px solid var(--sep)}
+.pdays{display:flex;gap:3px;flex-basis:calc(100% - 38px)}
+.pdays button{width:28px;height:28px;border-radius:14px;font-size:12px;font-weight:600;color:var(--mut);background:var(--cell2)}
+.pdays button[aria-pressed=true]{background:var(--acc);color:#fff}
+.phr{display:flex;align-items:center;gap:6px}
+.padd{flex-basis:100%;text-align:left;color:var(--acc);font-size:13px;font-weight:600}
 .pwhen .pnote:empty{display:none}
 .pg .pdel{width:32px;height:32px;display:grid;place-items:center;border-radius:16px;color:var(--mut)}
 #ppal{display:flex;flex-wrap:wrap;gap:6px;padding:10px 16px;border-bottom:.5px solid var(--sep);background:var(--cell2)}
@@ -382,9 +389,10 @@ function groupsFor(prefs, vs) {
     const views = (g.views || []).filter((k) => keys.includes(k));
     // COMPAT: remove after 2027-01-03 (groups of cameras, saved before views): each takes its cameras' views
     for (const v of vs) if ((g.cams || []).includes(v.ch) && !views.includes(v.key)) views.push(v.key);
-    return { name: g.name, feed: [...g.feed], push: [...g.push || []], views, pace: g.pace || 'all', ...g.hours ? { hours: [...g.hours] } : {} };
+    return { name: g.name, feed: [...g.feed], push: [...g.push || []], views, pace: g.pace || 'all', ...g.when ? { when: copyWhen(g.when) } : {} };
   });
 }
+const copyWhen = (w) => w.map((r) => ({ days: [...r.days], ...r.hours ? { hours: [...r.hours] } : {} }));
 // Each view's feed kinds: all its groups' together
 function feedOf(gs) {
   const m = new Map();
@@ -426,7 +434,7 @@ const ALERTED = {
   sent: (w) => `Alerted ${w.to?.length ? w.to.join(', ') : 'someone'}`,
   burst: () => 'Not alerted: everyone who gets it had already had a few alerts in this burst (each group’s pace, in Settings › My feed)',
   false_alarm: () => 'Not alerted: Auto-Tune judged it a false alarm',
-  hours: (w, vn) => `Not alerted: no one gets ${ONE[w.kind] || w.kind} alerts from ${vn} at this time of day (Settings › My feed)`,
+  hours: (w, vn) => `Not alerted: no one gets ${ONE[w.kind] || w.kind} alerts from ${vn} at this day and time (Settings › My feed)`,
   nobody: (w, vn) => `Not alerted: no one gets ${ONE[w.kind] || w.kind} alerts from ${vn} (Settings › My feed)`,
   no_view: (w) => `Not alerted: no view watches for a ${ONE[w.kind] || w.kind} on this camera`,
 };
@@ -1140,7 +1148,7 @@ function mount(host, config) {
   tabsEl.addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) showTab(b.dataset.tab); });
   $('#bset').innerHTML = svg('tune'); $('#sclose').innerHTML = svg('x');
   $('#bset').addEventListener('click', () => {
-    draft = S.groups.map((g) => ({ ...g, views: [...g.views], feed: [...g.feed], push: [...g.push], ...g.hours ? { hours: [...g.hours] } : {} }));
+    draft = S.groups.map((g) => ({ ...g, views: [...g.views], feed: [...g.feed], push: [...g.push], ...g.when ? { when: copyWhen(g.when) } : {} }));
     drawPrefs(); setEl.hidden = false; showTab('prefs');
   });
   $('#sclose').addEventListener('click', () => { closeInfo(); setEl.hidden = true; showTab('prefs'); });
@@ -1186,20 +1194,29 @@ function mount(host, config) {
   const PACE = { all: ['Every alert', 'Every alert, however busy.'],
     fewer: ['Quieter when busy', busy(5, 10)], first: ['Quietest when busy', busy(2, 20)] };
   const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  const DOW = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']; // the integration's 0 to 6
+  const ALLWEEK = [0, 1, 2, 3, 4, 5, 6], HOURS = [7 * 60, 22 * 60];
+  const line = (r, j) => `<div class="pline" data-r="${j}"><span class="pdays">`
+    + DOW.map((d, n) => `<button data-day="${n}" aria-pressed="${r.days.includes(n)}" aria-label="${d}">${d[0]}</button>`).join('') + '</span>'
+    + `<button class="pdel" data-unline aria-label="Remove these times">${svg('x')}</button>`
+    + `<select data-span aria-label="Time of day"><option value="">All day</option><option value="set"${r.hours ? ' selected' : ''}>Between…</option></select>`
+    + (r.hours ? `<span class="phr"><input type="time" data-h="0" value="${hhmm(r.hours[0])}" aria-label="From"> to <input type="time" data-h="1" value="${hhmm(r.hours[1])}" aria-label="To"></span>` : '')
+    + '</div>';
   const when = (g) => '<div class="pwhen">'
-    + `<label>Push hours<select data-hrs><option value="">All day</option><option value="set"${g.hours ? ' selected' : ''}>Only between…</option></select></label>`
-    + (g.hours ? `<label class="phr"><input type="time" data-h="0" value="${hhmm(g.hours[0])}" aria-label="From"> to <input type="time" data-h="1" value="${hhmm(g.hours[1])}" aria-label="To"></label>` : '')
+    + `<label>Push<select data-sched><option value="">Any time</option><option value="set"${g.when ? ' selected' : ''}>On a schedule</option></select></label>`
+    + (g.when ? g.when.map(line).join('') + (g.when.length < 7 ? '<button class="padd" data-addline>+ Add times</button>' : '') : '')
     + `<label>How often<select data-pace>${Object.entries(PACE).map(([k, [t]]) => `<option value="${k}"${g.pace === k ? ' selected' : ''}>${t}</option>`).join('')}</select></label>`
     + `<div class="pnote" data-pnote>${PACE[g.pace || 'all'][1]}</div></div>`;
   plist.addEventListener('change', (e) => {
     const t = e.target, pg = t.closest('.pg'); if (!pg) return;
-    const g = draft[+pg.dataset.g];
-    if (t.matches('[data-hrs]')) { keepNames(); if (t.value) g.hours = [7 * 60, 22 * 60]; else delete g.hours; drawPrefs(); }
+    const g = draft[+pg.dataset.g], r = g.when?.[+t.closest('.pline')?.dataset.r];
+    if (t.matches('[data-sched]')) { keepNames(); if (t.value) g.when = [{ days: [...ALLWEEK], hours: [...HOURS] }]; else delete g.when; drawPrefs(); }
+    else if (t.matches('[data-span]')) { keepNames(); if (t.value) r.hours = [...HOURS]; else delete r.hours; drawPrefs(); }
     else if (t.matches('[data-pace]')) { g.pace = t.value; pg.querySelector('[data-pnote]').textContent = PACE[t.value][1]; }
     else if (t.matches('[data-h]') && t.value) {
-      const [h, m] = t.value.split(':').map(Number), next = [...g.hours];
-      next[+t.dataset.h] = h * 60 + m;
-      if (next[0] !== next[1]) g.hours = next; else t.value = hhmm(g.hours[+t.dataset.h]); // the same time twice is no hours at all
+      const [h, m] = t.value.split(':').map(Number), i = +t.dataset.h, next = [...r.hours];
+      next[i] = h * 60 + m;
+      if (next[0] !== next[1]) r.hours = next; else t.value = hhmm(r.hours[i]); // the same time twice is no hours at all
     }
   });
   // Names are typed into inputs that aren't redrawn: read them back before anything redraws.
@@ -1209,7 +1226,23 @@ function mount(host, config) {
   const canPush = (g) => new Set(S.views.filter((v) => v.push && g.views.includes(v.key)).flatMap(offers));
   plist.addEventListener('click', (e) => {
     const k = e.target.closest('[data-kind]'), d = e.target.closest('[data-del]'), r = e.target.closest('[data-rm]');
-    if (r) {
+    const day = e.target.closest('[data-day]'), unline = e.target.closest('[data-unline]'), add = e.target.closest('[data-addline]');
+    const sg = draft[+e.target.closest('.pg')?.dataset.g], at = +e.target.closest('.pline')?.dataset.r;
+    if (day) {
+      const days = sg.when[at].days, n = +day.dataset.day;
+      if (!days.includes(n)) days.push(n);
+      else if (days.length > 1) days.splice(days.indexOf(n), 1); // a line with no days would never push
+      day.setAttribute('aria-pressed', days.includes(n));
+    } else if (unline) {
+      keepNames(); sg.when.splice(at, 1);
+      if (!sg.when.length) delete sg.when; // no lines left: any time, not never
+      drawPrefs();
+    } else if (add) {
+      keepNames();
+      const free = ALLWEEK.filter((n) => !sg.when.some((w) => w.days.includes(n)));
+      sg.when.push({ days: free.length ? free : [...ALLWEEK], hours: [...HOURS] });
+      drawPrefs();
+    } else if (r) {
       keepNames();
       const g = draft[+r.closest('.pg').dataset.g];
       g.views = g.views.filter((x) => x !== r.dataset.rm);

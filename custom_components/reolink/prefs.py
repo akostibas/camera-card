@@ -19,6 +19,8 @@ VIEW_KIND = {"person": "person", "vehicle": "vehicle", "animal": "animal", "visi
 # How often a group buzzes a phone (#34): every alert, or up to N, then quiet until it's had a lull of S seconds
 PACES = {"all": None, "fewer": (5, 600), "first": (2, 1200)}
 DAY = 24 * 60
+WEEK = list(range(7))  # Monday is 0
+MAX_WHEN = 7
 MAX_GROUPS = 12
 NAME_MAX = 40
 KEY_MAX = 80
@@ -29,6 +31,33 @@ def _kinds(picked, allowed) -> list[str]:
     """The camera's kinds in their order, then box events as picked."""
     picked = [str(k) for k in picked or []]
     return [k for k in allowed if k in picked] + list(dict.fromkeys(k for k in picked if EVENT_ID.fullmatch(k)))
+
+
+def _when(rows) -> list[dict]:
+    """The schedule's lines as stored, {days, hours?: [from, to) in minutes}; none is any time."""
+    if not rows:
+        return []
+    if len(rows) > MAX_WHEN:
+        raise ValueError(f"when: at most {MAX_WHEN} lines")
+    out = []
+    for row in rows:
+        days = sorted({int(d) for d in row["days"]})
+        if not days or not set(days) <= set(WEEK):
+            raise ValueError("when: days from 0 to 6")
+        hours = row.get("hours")  # none is all day
+        if hours is not None:
+            hours = [int(h) for h in hours]
+            if len(hours) != 2 or not all(0 <= h < DAY for h in hours) or hours[0] == hours[1]:
+                raise ValueError("hours: two different times of day")
+        out.append({"days": days} | ({"hours": hours} if hours else {}))
+    return out
+
+
+# COMPAT: remove after 2027-01-06 (a group's one `hours`, saved before days): also async_upgrade and its call
+def upgrade(group: dict) -> dict:
+    if not group.get("hours"):
+        return group
+    return {k: v for k, v in group.items() if k != "hours"} | {"when": [{"days": WEEK, "hours": group["hours"]}]}
 
 
 def clean(body) -> dict:
@@ -43,36 +72,40 @@ def clean(body) -> dict:
         views = list(dict.fromkeys(map(str, g.get("views") or [])))
         if any(len(v) > KEY_MAX for v in views):
             raise ValueError("view name too long")
-        hours = g.get("hours")  # [from, to) in minutes of the house's day; none is all day
-        if hours is not None:
-            hours = [int(h) for h in hours]
-            if len(hours) != 2 or not all(0 <= h < DAY for h in hours) or hours[0] == hours[1]:
-                raise ValueError("hours: two different times of day")
+        when = _when(upgrade(g).get("when"))
         pace = g.get("pace") or "all"
         if pace not in PACES:
             raise ValueError(f"pace: one of {', '.join(PACES)}")
         out.append({"name": str(g["name"]).strip()[:NAME_MAX] or "Cameras", "views": views,
                     "feed": _kinds(g["feed"], KINDS), "push": _kinds(g.get("push"), PUSH_KINDS)}
-                   | ({"hours": hours} if hours else {}) | ({"pace": pace} if pace != "all" else {}) | ({"cams": cams} if cams else {}))
+                   | ({"when": when} if when else {}) | ({"pace": pace} if pace != "all" else {}) | ({"cams": cams} if cams else {}))
     return {"groups": out}
 
 
-def in_hours(hours, minute: int | None) -> bool:
-    if not hours or minute is None:
+def in_when(rows, at) -> bool:
+    """Whether a schedule allows this house time; an overnight line belongs to the day it starts."""
+    if not rows or at is None:
         return True
-    a, b = hours
-    return a <= minute < b if a < b else minute >= a or minute < b  # overnight, like 22:00-07:00
+    day, minute = at.weekday(), at.hour * 60 + at.minute
+    for row in rows:
+        a, b = row.get("hours") or (0, DAY)
+        if a < b:
+            if day in row["days"] and a <= minute < b:
+                return True
+        elif (day in row["days"] and minute >= a) or ((day - 1) % 7 in row["days"] and minute < b):
+            return True
+    return False
 
 
-def pushing(prefs: dict, view: dict, kind: str, minute: int | None = None) -> list[tuple[int, str]]:
-    """(index, pace) of each group that pushes this kind from this view ({key, channel}) at this minute of the day."""
+def pushing(prefs: dict, view: dict, kind: str, at=None) -> list[tuple[int, str]]:
+    """(index, pace) of each group that pushes this kind from this view ({key, channel}) at this house time."""
     return [(i, g.get("pace", "all")) for i, g in enumerate((prefs or {}).get("groups") or [])
-            if kind in g.get("push", []) and in_hours(g.get("hours"), minute)
+            if kind in g.get("push", []) and in_when(upgrade(g).get("when"), at)
             and (view["key"] in g.get("views", []) or view["channel"] in g.get("cams", []))]  # COMPAT: cams, as clean's
 
 
-def wants_push(prefs: dict, view: dict, kind: str, minute: int | None = None) -> bool:
-    return bool(pushing(prefs, view, kind, minute))
+def wants_push(prefs: dict, view: dict, kind: str, at=None) -> bool:
+    return bool(pushing(prefs, view, kind, at))
 
 
 class Pace:
@@ -120,14 +153,21 @@ def _store(hass):
     return hass.data[STORE_KEY]
 
 
+async def async_upgrade(store, lock) -> None:
+    async with lock:
+        users = await store.async_load() or {}
+        new = {uid: p | {"groups": [upgrade(g) for g in p.get("groups") or []]} for uid, p in users.items()}
+        if new != users:
+            await store.async_save(new)
+
+
 async def async_pushers(hass, view: dict, kind: str, at=None) -> dict[str, list[tuple[int, str]]]:
     """Who pushes this kind from this view at this time (house time; none: any), by user: their groups that do."""
     from homeassistant.util import dt as dt_util
 
     local = dt_util.as_local(at) if at else None
-    minute = local.hour * 60 + local.minute if local else None
     users = await _store(hass).async_load() or {}
-    return {uid: g for uid, p in users.items() if (g := pushing(p, view, kind, minute))}
+    return {uid: g for uid, p in users.items() if (g := pushing(p, view, kind, local))}
 
 
 async def async_quiet(hass, view: dict, kind: str) -> str:
@@ -196,6 +236,7 @@ def async_setup_prefs(hass) -> None:
 
     store = _store(hass)
     lock = asyncio.Lock()
+    hass.async_create_task(async_upgrade(store, lock))
 
     def _alerts() -> dict:
         try:
@@ -233,6 +274,8 @@ def async_setup_prefs(hass) -> None:
 
 
 if __name__ == "__main__":  # python3 prefs.py
+    import datetime
+
     p = clean({"groups": [{"name": " Street ", "views": ["street", "street"], "feed": ["person", "bogus", "doorbell"], "push": ["doorbell", "sched"]},
                           {"name": "", "views": ["street", "yard"], "cams": [5, "5"], "feed": KINDS}]})
     assert p == {"groups": [{"name": "Street", "views": ["street"], "feed": ["person", "doorbell"], "push": ["doorbell"]},
@@ -253,19 +296,37 @@ if __name__ == "__main__":  # python3 prefs.py
     assert not wants_push(p, {"key": "attic", "channel": 7}, "doorbell"), "a view in no group pushes nothing"
     assert not wants_push({}, street, "person") and not wants_push({"groups": []}, street, "person")
 
-    # Alert hours and pace (#34)
-    h = clean({"groups": [{"name": "Yard", "views": ["yard"], "feed": [], "push": ["person"], "hours": [420, 1320], "pace": "fewer"},
-                          {"name": "Night", "views": ["yard"], "feed": [], "push": ["person"], "hours": ["1320", 420], "pace": "all"}]})
-    assert h["groups"][0]["hours"] == [420, 1320] and h["groups"][0]["pace"] == "fewer" and "pace" not in h["groups"][1], h
-    for bad in ([5, 5], [0, DAY], [1]):
+    # Alert schedules (#34): 2026-12-07 is a Monday
+    def at(day, hour, minute=0):
+        return datetime.datetime(2026, 12, 7 + day, hour, minute)
+
+    def group(name, when, **more):
+        return {"name": name, "views": ["yard"], "feed": [], "push": ["person"], "when": when} | more
+
+    h = clean({"groups": [group("Yard", [{"days": WEEK, "hours": [420, 1320]}], pace="fewer"),
+                          group("Night", [{"days": ["6", 0, 1, 2, 3, 4, 5], "hours": ["1320", 420]}], pace="all")]})
+    assert h["groups"][1]["when"] == [{"days": WEEK, "hours": [1320, 420]}] and "pace" not in h["groups"][1], h
+    for bad in ([{"days": []}], [{"days": [7]}], [{}], [{"days": [0]}] * 8,
+                [{"days": [0], "hours": [5, 5]}], [{"days": [0], "hours": [0, DAY]}], [{"days": [0], "hours": [1]}]):
         try:
-            clean({"groups": [{"name": "a", "feed": [], "hours": bad}]})
-        except ValueError:
+            clean({"groups": [group("a", bad)]})
+        except (ValueError, KeyError):
             continue
         raise AssertionError(bad)
-    assert pushing(h, yard, "person", 8 * 60) == [(0, "fewer")] and pushing(h, yard, "person", 23 * 60) == [(1, "all")]
-    assert pushing(h, yard, "person", 7 * 60 - 1) == [(1, "all")] and pushing(h, yard, "person", 22 * 60) == [(1, "all")], "to is not included"
-    assert len(pushing(h, yard, "person")) == 2, "no time given: any hour"
+    assert pushing(h, yard, "person", at(0, 8)) == [(0, "fewer")] and pushing(h, yard, "person", at(0, 23)) == [(1, "all")]
+    assert pushing(h, yard, "person", at(0, 6, 59)) == [(1, "all")] and pushing(h, yard, "person", at(0, 22)) == [(1, "all")], "to is not included"
+    assert len(pushing(h, yard, "person")) == 2, "no time given: any time"
+    weekend = clean({"groups": [group("w", [{"days": [5, 6]}])]})
+    assert [wants_push(weekend, yard, "person", at(d, 12)) for d in WEEK] == [False] * 5 + [True] * 2
+    fri = [{"days": [4], "hours": [1080, 360]}]
+    assert in_when(fri, at(4, 18)) and in_when(fri, at(5, 3)), "Friday night runs into Saturday"
+    assert not in_when(fri, at(4, 3)) and not in_when(fri, at(5, 19))
+    assert in_when([{"days": [6], "hours": [1080, 360]}], at(0, 3)), "Sunday night runs into Monday"
+    mixed = fri + [{"days": [5]}]
+    assert in_when(mixed, at(5, 12)) and not in_when(mixed, at(3, 12)), "any line will do"
+    old = group("old", None, hours=[420, 1320])
+    assert clean({"groups": [old]})["groups"][0]["when"] == [{"days": WEEK, "hours": [420, 1320]}], "COMPAT"
+    assert not wants_push({"groups": [old]}, yard, "person", at(0, 23)), "COMPAT"
     pace, who = Pace(), {"me": [(0, "fewer")], "you": [(0, "all")]}
     sent = []
     for t in range(0, 300, 30):  # yardwork: through the gate every 30s

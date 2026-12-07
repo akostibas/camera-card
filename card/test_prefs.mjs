@@ -105,7 +105,7 @@ const gate = [{ key: 'gate', ch: 3, name: 'Gate & Shed', kinds: ['person'] }, ..
 const quiet = { view: 'gate', kind: 'person', alert: 'hours', look: 'none' };
 let why = whyLines([{ t: 1, why: quiet }, { t: 2, why: quiet }, { t: 3, text: 'A man.' }], [], gate);
 assert.deepEqual(why.map((g) => [g.view, g.lines.length]), [['Gate & Shed', 2]]);
-assert.match(why[0].lines[0], /no one gets person alerts from Gate & Shed at this time of day/);
+assert.match(why[0].lines[0], /no one gets person alerts from Gate & Shed at this day and time/);
 assert.match(why[0].lines[1], /^Not described/);
 why = whyLines([{ why: { view: 'gate', kind: 'person', alert: 'sent', to: ['Alexi'], look: 'cooldown' } },
   { why: { view: 'mailbox', kind: 'person', box: 'changed', asked: 'asked', checked: ['mailbox.opened'], to: [] } }], ['mailbox.near'], gate);
