@@ -731,6 +731,16 @@ function mount(host, config) {
   async function renderTo(i) { // keep going until day i is on screen, even behind a render in flight
     do await renderMore(i); while (S.next <= Math.min(i, S.days) && !more.textContent.startsWith("Couldn't"));
   }
+  // Views can be edited while the card is open, here or on another screen
+  async function refreshViews() {
+    const p = await api('reolink/prefs');
+    if (JSON.stringify(p.views) === JSON.stringify(S.prefs?.views)) return;
+    S.prefs = p;
+    S.views = viewsFor(p.views, S.cams.map((c) => c.ch), (ch) => cam[ch].short);
+    S.groups = groupsFor(p, S.views);
+    drawFilters();
+    await rebuild();
+  }
   async function refreshToday() {
     const j = await api(`reolink/recordings?from=${iso(dayStart(0))}`);
     const sig = j.recordings.map((r) => r.id).join() + '|' + (j.detections || []).length + '|' + Math.floor(Date.now() / (5 * MIN));
@@ -1485,6 +1495,7 @@ function mount(host, config) {
       if (r.status === 400 && body.errors) { aErrors(body.errors); return; }
       if (!r.ok) throw new Error(`${r.status}`);
       A.saved = aedit.value; aErrors(null);
+      refreshViews().catch(() => {});
       toast('Saved: alerts pick it up in a few seconds');
     } catch (e) { toast(`Couldn't save (${errText(e)})`); } finally { b.disabled = false; }
   });
@@ -1561,7 +1572,7 @@ function mount(host, config) {
       if (dayStart(0) !== S.t0) { // midnight: yesterday is index 1 now
         S.t0 = dayStart(0); S.days = dayIndex(S.oldest); S.loaded++; S.todaySig = null; dateEl.max = iso(Date.now());
         rebuild().then(refreshToday).catch(() => {});
-      } else if (++ticks % 15 === 0) refreshToday().catch(() => {}); // every 30 s
+      } else if (++ticks % 15 === 0) refreshViews().catch(() => {}).then(refreshToday).catch(() => {}); // every 30 s
     };
     // Alert pushes link here with ?live=<camera entity>; location-changed covers an app that was already open.
     const openLinked = () => {
