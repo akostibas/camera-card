@@ -73,6 +73,10 @@ assert.equal(bx.view.key, 'mailbox');
 assert.deepEqual(bx.events, ['mailbox.opened'], 'only the events this feed picks');
 assert.equal(boxOf({ ...both, events: ['mailbox.near'] }, fd, box), null, "otherwise the camera's own view's");
 
+// Filtering by a box's event (#44) names the clip as it, whether or not the feed picks it
+assert.deepEqual(boxOf(both, fd, box, new Set(['mailbox.near'])).events, ['mailbox.near']);
+assert.equal(boxOf(both, fd, box, new Set(['person'])), null, "filtering by people: the camera's own view's");
+
 // A row per moment (#48): a 5-minute backyard recording with a bird at the feeder, then one at the bath
 const S0 = 1_000_000;
 const rec = { cam: 1, start: S0, end: S0 + 300e3, tags: ['animal', 'person'], key: '1:x', notes: [

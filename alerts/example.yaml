@@ -84,7 +84,7 @@ state_checks:
 #                  seconds after (camera-card#45). Keep the box tight: a sidewalk in it lets passers-by
 #                  through. Boxes never teach auto-tune. Tuning: docs/box-tuning.md
 #   events         what people pick for a boxed view, in the feed and to push, instead of its kinds
-#                  (camera-card#47): {event: {name, ask?}}. An event without `ask` happens, free, when the
+#                  (camera-card#47): {event: {name, ask?, emoji?}}; `emoji` marks its filter button and clips. An event without `ask` happens, free, when the
 #                  camera detects what the view watches and something in the box changed. One with `ask`
 #                  also needs a yes to it: a yes/no question about what a still of the box shows. All
 #                  picked questions go in one paid call, counted with the descriptions. A person is pushed
@@ -256,7 +256,7 @@ views:
     box: [0.1, 0.5, 0.35, 0.75]
     watch: {vehicle: 8}
     events:
-      moved: {name: Car moved in our spot}
+      moved: {name: Car moved in our spot, emoji: 🅿️}
       parks: {name: Car parks in our spot, ask: "Is a car parking in, or pulling out of, this parking spot?"}
 
   crawl_space:
