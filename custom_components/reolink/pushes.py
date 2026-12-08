@@ -6,6 +6,7 @@ Settings (prefs.py, #34); how an alert is worded comes from its view, an entry i
 says (#38), have the describer word it, let Auto-Tune decide whether to push, push to those phones, keep the
 words for the card, then cool down.
 """
+import difflib
 import re
 from pathlib import Path
 
@@ -42,6 +43,22 @@ DESCRIBE_TIMEOUT = 60
 PICTURES = "alert-pictures"  # under www/, so served at /local/alert-pictures/
 FRAMES = "camera-alert-frames"  # under the config folder: a view's pictures from its latest watch
 KEEP_PICTURES = 2 * 86400
+
+
+# Every setting a view and its events can have: Save refuses others, so add new ones here (#56)
+VIEW_KEYS = ("camera", "channel", "name", "title", "watch", "captions", "look", "box", "events", "ask", "priority", "cooldown",
+             "push", "scene", "actions_list", "tally", "max_actions", "action_min", "animals_list", "vehicles_list",
+             "vehicle_actions_list", "car_names", "door_check", "fallback", "state")
+EVENT_KEYS = ("name", "ask", "emoji")
+
+
+def unknown(where: str, cfg: dict, known: tuple, errors: list[str]) -> None:
+    for k in cfg:
+        if k not in known:
+            near = difflib.get_close_matches(str(k), known, 1)
+            hint = ("it goes on an event, as in {name: ..., emoji: ...}" if k == "emoji"
+                    else f"did you mean {near[0]}?" if near else "not a setting here")
+            errors.append(f"{where}: {k}: {hint}")
 
 
 def section(settings: dict) -> dict:
@@ -109,6 +126,10 @@ def views(settings: dict, names: dict | None = None, able: dict | None = None) -
         errors.append("cameras: is how views were written before camera-card#38: see its alerts/example.yaml")
     for key, cfg in section(settings).items():
         cfg = cfg or {}
+        if not old:
+            unknown(key, cfg, VIEW_KEYS, errors)
+            if "box" not in cfg and ("events" in cfg or "ask" in cfg):
+                errors.append(f"{key}: events and ask only work on a view with a box")
         if "push" in cfg:  # COMPAT: remove after 2027-01-02 (push lists, before each person picked in Settings)
             errors.append(f"{key}: push does nothing now: each person picks what reaches their phone in the card's Settings")
         ch = channel_of(cfg, names)
@@ -193,6 +214,7 @@ def box_events(key: str, cfg: dict, title: str, errors: list[str]) -> list[dict]
         elif not isinstance(ev, dict) or not str(ev.get("name") or "").strip():
             errors.append(f"{key}: event {k} needs a name, as people will pick it")
         else:
+            unknown(f"{key}: event {k}", ev, EVENT_KEYS, errors)
             ask = str(ev.get("ask") or "").strip()
             emoji = str(ev.get("emoji") or "").strip()
             if len(emoji) > EMOJI_MAX:
@@ -727,4 +749,8 @@ if __name__ == "__main__":  # python3 pushes.py
     found, errors = views({"views": {"garage": {"camera": 0}, "porch": {"camera": 0, "watch": ["visitor"]}}}, None, able)
     assert found[0]["kinds"] == ["person", "vehicle", "animal", "motion"] and found[1]["kinds"] == [], found
     assert errors == ["porch: its camera can't detect visitor"], errors
+    _, errors = views({"views": {"mail": {"camera": 0, "emoji": "x", "wach": [], "box": [0, 0, 1, 1], "watch": ["person"],
+                                          "events": {"near": {"name": "Near", "emojy": "x"}}}}})
+    assert errors == ["mail: emoji: it goes on an event, as in {name: ..., emoji: ...}", "mail: wach: did you mean watch?",
+                      "mail: event near: emojy: did you mean emoji?"], errors
     print("ok")
