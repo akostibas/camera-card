@@ -141,7 +141,7 @@ def card_views(found: list[dict]) -> list[dict]:
     """The views (pushes.views) for the card, in its kinds: each can push what it covers."""
     return [{"key": e["key"], "ch": e["channel"], "name": e["title"], "kinds": [VIEW_KIND[k] for k in e["kinds"]],
              "look": e.get("look", "describe")}
-            | ({"box": e["box"], "events": [{"id": v["id"], "name": v["name"], "ask": v["ask"]} for v in e["events"]]} if "box" in e else {})
+            | ({"box": e["box"], "events": [{k: v[k] for k in ("id", "name", "ask", "emoji") if k in v} for v in e["events"]]} if "box" in e else {})
             for e in found]
 
 

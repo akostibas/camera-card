@@ -173,10 +173,11 @@ def views(settings: dict, names: dict | None = None, able: dict | None = None) -
 
 
 EVENT_KEY = re.compile(r"[a-z0-9_]{1,30}")
+EMOJI_MAX = 8  # code points: a family or flag emoji is several
 
 
 def box_events(key: str, cfg: dict, title: str, errors: list[str]) -> list[dict]:
-    """A boxed view's events (#47), in the order written: each {key, id, name, ask}; ask None is free."""
+    """A boxed view's events (#47), in the order written: each {key, id, name, ask, emoji?}; ask None is free."""
     raw = cfg.get("events")
     if raw is None:  # COMPAT: a lone `ask`, one event named for the view, until 2027-01-04
         ask = str(cfg.get("ask") or "").strip()
@@ -193,7 +194,12 @@ def box_events(key: str, cfg: dict, title: str, errors: list[str]) -> list[dict]
             errors.append(f"{key}: event {k} needs a name, as people will pick it")
         else:
             ask = str(ev.get("ask") or "").strip()
-            out.append({"key": str(k), "id": f"{key}.{k}", "name": str(ev["name"]).strip(), "ask": ask or None})
+            emoji = str(ev.get("emoji") or "").strip()
+            if len(emoji) > EMOJI_MAX:
+                errors.append(f"{key}: event {k}: emoji is one emoji, not {emoji}")
+                emoji = ""
+            out.append({"key": str(k), "id": f"{key}.{k}", "name": str(ev["name"]).strip(), "ask": ask or None}
+                       | ({"emoji": emoji} if emoji else {}))
     return out
 
 

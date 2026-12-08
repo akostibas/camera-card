@@ -82,7 +82,9 @@ svg.f{fill:currentColor;stroke:none}
 #cams .chip{padding:0 6px;user-select:none;-webkit-user-select:none}
 .chip svg{width:15px;height:15px}
 #filters .chip{padding:0 12px}
+#kinds{flex:0 1 auto;min-width:0;padding:0}
 #filters .chip span{font-size:17px;line-height:1}
+#filters .chip svg{width:17px;height:17px}
 #bdate{position:relative;overflow:hidden}  /* iOS sizes date fields wider than the chip; unclipped, it covered #bset */
 #date{position:absolute;inset:0;opacity:0;width:100%;min-width:0;-webkit-appearance:none;appearance:none}
 #feed{flex:1;overflow-y:auto;overflow-anchor:none;overscroll-behavior:contain;padding-bottom:calc(16px + env(safe-area-inset-bottom,0px))}
@@ -105,6 +107,7 @@ svg.f{fill:currentColor;stroke:none}
 .tx{flex:1;min-width:0}
 .t1{display:flex;align-items:center;gap:5px;font-weight:600;font-size:15px}
 .t1 svg{flex:none;width:15px;height:15px;color:var(--mut)}
+.t1 .em{flex:none;font-size:14px;line-height:1;filter:grayscale(1)}
 .t1 .sd{min-width:0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 .t1 .cn{font-weight:400;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .t2{font-size:13px;color:var(--mut);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -114,7 +117,6 @@ svg.f{fill:currentColor;stroke:none}
 .kids .row{padding-left:28px;min-height:48px}
 .kids .sw{width:59px;height:33px}
 .untg{margin-top:6px;font-size:12.5px;color:var(--acc);padding:4px 0}
-.quiet{padding:10px 16px;font-size:13px;color:var(--mut);text-align:center;border-top:.5px solid var(--sep);border-bottom:.5px solid var(--sep);margin:6px 0}
 .end{padding:20px;text-align:center;font-size:12px;color:var(--mut)}
 #toast{position:absolute;left:50%;bottom:calc(24px + env(safe-area-inset-bottom,0px));transform:translate(-50%,20px);opacity:0;transition:.25s;background:#2c2c2ef2;color:#fff;padding:10px 16px;border-radius:14px;font-size:14px;white-space:nowrap;pointer-events:none;z-index:9}
 #toast.show{opacity:1;transform:translate(-50%,0)}
@@ -277,11 +279,7 @@ const HTML = `
   </section>
   <nav id="cams" class="chips"></nav>
   <div id="filters" class="chips">
-    <button class="chip" data-tag="" aria-pressed="true">All</button>
-    <button class="chip" data-tag="person" aria-label="People" title="People"><span aria-hidden="true">🚶</span></button>
-    <button class="chip" data-tag="vehicle" aria-label="Cars" title="Cars"><span aria-hidden="true">🚗</span></button>
-    <button class="chip" data-tag="animal" aria-label="Animals" title="Animals"><span aria-hidden="true">🐕</span></button>
-    <button class="chip" data-tag="doorbell" aria-label="Rang the doorbell" title="Rang the doorbell"><span aria-hidden="true">🔔</span></button>
+    <div id="kinds" class="chips"><button class="chip" data-tag="" aria-pressed="true">All</button></div>
     <span class="sp"></span>
     <button class="chip" id="bdate" aria-label="Jump to a day"><input type="date" id="date" aria-label="Jump to a day"></button>
     <button class="chip" id="bset" aria-label="Settings"></button>
@@ -357,11 +355,17 @@ const ordered = (tags) => ['doorbell', 'person', 'vehicle', 'animal'].filter((t)
 const kind = (tags, sched, evs = []) => [...evs.map((x) => EVN.get(x) || x), sched && 'Scheduled', ...ordered(tags).map((t) => KN[t])].filter(Boolean).join(' · ') || 'Motion';
 // What an alert said about it, when one did; else what a box saw and what the NVR tagged it.
 const label = (c) => c.box ? c.box.events.map((x) => EVN.get(x) || x).join(' · ') : c.said.join(' ') || kind(c.tags, c.sched, c.events);
-const icons = (c) => (c.events.length ? svg('part') : '') + (c.sched ? svg('clock') : '') + (c.tags.length ? ordered(c.tags).map((t) => svg(t)).join('') : c.sched || c.events.length ? '' : svg('motion'));
+const EMOJI = { person: '🚶', vehicle: '🚗', animal: '🐕', doorbell: '🔔' };
+const emoji = (e) => `<span class="em" aria-hidden="true">${esc(e)}</span>`;
+const kindIcons = (tags) => ordered(tags).map((t) => emoji(EMOJI[t])).join('');
+const eventIcon = (id) => (EVE.has(id) ? emoji(EVE.get(id)) : svg('part'));
+const eventIcons = (ids) => [...new Set(ids.map(eventIcon))].join('');
+const icons = (c) => eventIcons(c.events) + (c.sched ? svg('clock') : '') + (c.tags.length ? kindIcons(c.tags) : c.sched || c.events.length ? '' : svg('motion'));
 const esc = (s) => String(s).replace(/[&<>"]/g, (ch) => `&#${ch.charCodeAt(0)};`);
 
 // ---- feed settings (#24): each person's groups of views (#35), and which kinds of clip each group shows
 const EVN = new Map(); // a box's event id (#47), like "mailbox.opened" -> its name, from the views
+const EVE = new Map(); // ... -> its emoji, when the admin gave it one (#44)
 const KINDS = { person: 'People', vehicle: 'Cars', animal: 'Animals', doorbell: 'Door bell', motion: 'Motion only', sched: 'Scheduled recordings' };
 const FEED_DEFAULT = ['person', 'vehicle', 'animal', 'doorbell', 'motion'];
 // A scheduled recording with tags counts as what was tagged; only a plain one is 'sched'.
@@ -370,7 +374,7 @@ const kindsOf = (e) => [...e.tags.length ? e.tags : [e.sched ? 'sched' : 'motion
 function viewsFor(server, chs, nameOf) {
   return chs.flatMap((ch) => {
     const vs = (server || []).filter((v) => v.ch === ch).map((v) => ({ ...v, push: true }));
-    for (const v of vs) for (const x of v.events || []) EVN.set(x.id, x.name);
+    for (const v of vs) for (const x of v.events || []) { EVN.set(x.id, x.name); x.emoji ? EVE.set(x.id, x.emoji) : EVE.delete(x.id); }
     return vs.length ? vs : [{ key: `cam${ch}`, ch, name: nameOf(ch), kinds: Object.keys(KINDS).filter((k) => k !== 'sched'), push: false }];
   });
 }
@@ -400,8 +404,8 @@ function feedOf(gs) {
   return m;
 }
 // The box events a clip is in this feed for, and their view: the clip is named and worded as those (#47)
-const boxOf = (e, feed, vs) => {
-  const evs = e.events.filter((k) => feed.get(k.split('.')[0])?.has(k));
+const boxOf = (e, feed, vs, asked = new Set()) => {
+  const evs = e.events.filter((k) => (asked.size ? asked.has(k) : feed.get(k.split('.')[0])?.has(k)));
   return evs.length ? { view: viewOf(vs, e.cam, evs[0]), events: evs } : null;
 };
 // One row per thing that happened in a recording (#48): its camera's detections of a kind, any within GAP of
@@ -535,9 +539,9 @@ function mount(host, config) {
     S.byId = new Map(events.map((e) => [e.key, e]));
     // A kind chip asks for those clips, so it overrides the settings; otherwise the settings hide what they hide.
     const fd = feedOf(S.groups);
-    for (const e of events) e.box = boxOf(e, fd, S.views);
+    for (const e of events) e.box = boxOf(e, fd, S.views, S.tags);
     S.hidden = !S.tags.size && !S.showHidden ? events.filter((e) => !shown(e, fd, S.views)) : [];
-    S.all = events.filter((e) => S.tags.size ? e.tags.some((t) => S.tags.has(t)) : S.showHidden || shown(e, fd, S.views));
+    S.all = events.filter((e) => S.tags.size ? [...e.tags, ...e.events].some((k) => S.tags.has(k)) : S.showHidden || shown(e, fd, S.views));
   }
   // The integration hands out recordings in 5-minute slices; the NVR's own files are what count.
   // A motion file is one event: merge its slices and their tags. An always-save file (about an hour,
@@ -645,7 +649,7 @@ function mount(host, config) {
     return `<div class="burst${open ? ' open' : ''}" data-key="${esc(key)}">
       <button class="row grp" data-burst="${esc(key)}" data-t="${lastC.at}" aria-label="Burst of ${r.length} clips">
         ${stillHTML(lastC, r.length, 'stack')}
-        <span class="tx"><span class="t1">${tags.length ? ordered(tags).map((t) => svg(t)).join('') : svg('motion')}${r.length} clips</span>
+        <span class="tx"><span class="t1">${eventIcons(evs)}${tags.length ? kindIcons(tags) : evs.length ? '' : svg('motion')}${r.length} clips</span>
         <span class="t2">${S.pick.size !== 1 ? `<span class="cn"><span class="cd" style="background:${camDot(first.cam)}"></span>${esc(cam[first.cam].short)}</span> · ` : ''}${at(first.at, lastC.until)} · ${kind(tags, r.every((c) => c.sched), evs)}</span></span>
         ${svg('chev', 'chev')}</button>
       <div class="kids" ${open ? '' : 'hidden'}>${r.slice().reverse().map((c) => rowHTML(c)).join('')}</div></div>`;
@@ -673,9 +677,9 @@ function mount(host, config) {
     if (!S.quiet) return;
     const q = S.quiet, el = document.createElement('div');
     el.className = 'quiet'; el.dataset.from = q.from; el.dataset.to = q.to;
-    const nm = (i) => wmd(dayStart(i));
-    el.textContent = `Nothing ${S.tags.size ? 'matching ' : ''}${q.from === q.to ? 'on ' + nm(q.from) : `from ${nm(q.to)} to ${nm(q.from)}`}`;
-    if (q.untg) { const b = document.createElement('button'); b.className = 'untg'; b.dataset.untagged = ''; b.dataset.day = q.from; b.textContent = `+ ${q.untg} hidden by your settings`; el.append(document.createElement('br'), b); }
+    const title = q.from === q.to ? dayName(q.from) : `${wmd(dayStart(q.to))} – ${wmd(dayStart(q.from))}`;
+    el.innerHTML = `<div class="dh"><div class="tt">${title}<span>${S.tags.size ? 'Nothing matching' : 'No clips'}</span></div>`
+      + (q.untg ? `<button class="untg" data-untagged data-day="${q.from}">+ ${q.untg} hidden by your settings</button>` : '') + '</div>';
     feed.insertBefore(el, more); S.quiet = null;
   }
   // One render at a time. rebuild() bumps gen, so a render waiting on the network gives up.
@@ -1077,6 +1081,16 @@ function mount(host, config) {
     S.pick.size === 1 ? goLive([...S.pick][0]) : showGrid();
   });
   grid.addEventListener('click', (e) => { const t = e.target.closest('[data-cam]'); if (t) goLive(+t.dataset.cam); });
+  function drawFilters() {
+    const el = $('#filters'), kinds = { person: 'People', vehicle: 'Cars', animal: 'Animals', doorbell: 'Rang the doorbell' };
+    const events = S.views.flatMap((v) => v.events || []);
+    for (const t of S.tags) if (!kinds[t] && !events.some((x) => x.id === t)) S.tags.delete(t);
+    el.querySelectorAll('[data-tag]:not([data-tag=""])').forEach((x) => x.remove());
+    $('#kinds').insertAdjacentHTML('beforeend', [...Object.entries(kinds).map(([k, n]) => [k, n, emoji(EMOJI[k])]),
+      ...events.map((x) => [x.id, x.name, eventIcon(x.id)])]
+      .map(([k, n, icon]) => `<button class="chip" data-tag="${esc(k)}" aria-label="${esc(n)}" title="${esc(n)}">${icon}</button>`).join(''));
+    el.querySelectorAll('[data-tag]').forEach((x) => x.setAttribute('aria-pressed', x.dataset.tag ? S.tags.has(x.dataset.tag) : !S.tags.size));
+  }
   $('#filters').addEventListener('click', (e) => {
     const b = e.target.closest('[data-tag]'); if (!b) return;
     const t = b.dataset.tag;
@@ -1526,6 +1540,7 @@ function mount(host, config) {
     S.cams = j.cameras;
     S.prefs = await prefs;
     S.views = viewsFor(S.prefs?.views, S.cams.map((c) => c.ch), (ch) => cam[ch].short);
+    drawFilters();
     S.groups = groupsFor(S.prefs, S.views);
     const oldest = Math.min(...j.cameras.map((c) => c.oldest ? fromIso(c.oldest) : Date.now()));
     S.oldest = oldest; S.days = dayIndex(oldest); S.t0 = dayStart(0);
