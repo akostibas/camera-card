@@ -168,7 +168,7 @@ def ask(args):
         files = sorted(str(f) for f in d.glob("k*.jpg"))
         if not files:
             continue
-        text, _, answers = _describe(settings, args.view, args.trigger or r["trigger"], files, model_ask, None)
+        text, _, answers, _ = _describe(settings, args.view, args.trigger or r["trigger"], files, model_ask, None)
         # Live alerts fall back to plain wording when the model fails; a review must not pass that off as an answer.
         if answers is None:
             failed += 1
