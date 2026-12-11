@@ -37,7 +37,7 @@ from describe import _describe, ask as model_ask, named, views  # noqa: E402
 HOST_CACHE = os.environ.get("HA_CACHE_DIR", "/opt/homeassistant/cache")  # the container's /cache, on the host
 # Times are shown in the house's zone, which this computer may not share (HOUSE_TZ, e.g. America/Chicago).
 TZ = ZoneInfo(os.environ["HOUSE_TZ"]) if os.environ.get("HOUSE_TZ") else None
-# Which trigger a sentence came from, read from its words: re-asking needs it, and the file doesn't keep it.
+# Which trigger a sentence came from, read from its words when the record has no "why" (before 2026-12-04).
 TRIGGERS = [("Animal", r"\b(animal|cat|dog|rat|mouse|raccoon|squirrel|bird|deer|possum|skunk)s?\b"),
             ("Vehicle", r"\b(car|vehicle|truck|van)s?\b"), ("Person", r".")]
 
@@ -57,7 +57,11 @@ def review(args):
     everything = [json.loads(line) for line in args.descriptions.read_text().splitlines() if line.strip()]
     newest = max(r["t"] for r in everything)
     since = newest - args.days * 86400
-    rows = sorted((r for r in everything if r["t"] >= since), key=lambda r: r["t"])
+    week = [r for r in everything if r["t"] >= since]
+    # Since 2026-12-04 most records are a detection that wrote no sentence, only why ("why", no "text").
+    silent = [r for r in week if not r["text"]]
+    everything = [r for r in everything if r["text"]]
+    rows = sorted((r for r in week if r["text"]), key=lambda r: r["t"])
     flags = []
     if args.reports and args.reports.exists():
         sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "custom_components/reolink"))
@@ -76,6 +80,10 @@ def review(args):
         lines += [f"## Channel {ch}: {len(mine)} sentences", "",
                   ", ".join(f"{k} {n} ({n / len(mine):.0%})" for k, n in counts.most_common()), "",
                   "Most said:", ""] + [f"- {n}× {t}" for t, n in Counter(r["text"] for r in mine).most_common(8)] + [""]
+        quiet = Counter(why(r) for r in silent if r["ch"] == ch)
+        if quiet:
+            lines += [f"Also {sum(quiet.values())} detections that wrote nothing:", ""] + \
+                     [f"- {n}× {w}" for w, n in quiet.most_common(8)] + [""]
         picks = mine[:: max(1, len(mine) // args.sample)][: args.sample]
         for r in picks:
             moment(out, r, None)
@@ -100,10 +108,19 @@ def review(args):
     print(out / "report.md")
 
 
+def why(r):
+    w = r.get("why") or {}
+    if "box" in w:
+        return f"{w.get('view')} box (see box-tuning)"
+    return f"{w.get('view')} {w.get('kind')}: alert {w.get('alert')}, look {w.get('look')}" if w else r.get("event", "?")
+
+
 def moment(out, r, notes):
     d = out / f"ch{r['ch']}" / (("flagged-" if notes is not None else "") + f"{datetime.fromtimestamp(r['t'], TZ):%m%d-%H%M%S}")
     d.mkdir(parents=True, exist_ok=True)
-    trigger = next(name for name, pattern in TRIGGERS if re.search(pattern, r["text"].lower()))
+    kind_ = (r.get("why") or {}).get("kind")
+    trigger = kind_.capitalize() if kind_ in ("person", "vehicle", "animal") else \
+        next(name for name, pattern in TRIGGERS if re.search(pattern, r["text"].lower()))
     (d / "said.json").write_text(json.dumps({**r, "trigger": trigger, "notes": notes or []}, indent=1))
 
 
@@ -151,7 +168,7 @@ def ask(args):
         files = sorted(str(f) for f in d.glob("k*.jpg"))
         if not files:
             continue
-        text, _, answers = _describe(settings, args.view, args.trigger or r["trigger"], files, model_ask, None)
+        text, _, answers, _ = _describe(settings, args.view, args.trigger or r["trigger"], files, model_ask, None)
         # Live alerts fall back to plain wording when the model fails; a review must not pass that off as an answer.
         if answers is None:
             failed += 1
