@@ -5,3 +5,6 @@ hls-js | 90d | 2026-11-21 | npm view hls.js version; if newer than 1.6.13: repla
 reolink-integration | 30d | 2026-11-21 | compare the Home Assistant version in use to "version" in custom_components/reolink/manifest.json; if HA is newer: bin/integration-refresh <that version>, drop any change of ours HA now covers, then deploy and play a clip
 # Clips flagged as wrong on the card (camera-card#22) roll off the NVR after about a month.
 clip-reports | 14d | 2026-11-28 | bin/testdata reports; for each flag, find out what went wrong (file the clip into the library and label it, or file a bug), then bin/testdata reviewed REF -m "what was done"; do it before the NVR overwrites the clip (~30 days)
+# Weekly until 2026-12-27 while the described views settle; that round changes the cadence to 61d.
+# Before 2026-12-11 this was tracked in family-infra (its last weekly round: 2026-12-03).
+described-tuning | 7d | 2026-12-03 | follow docs/described-tuning.md on cherry's alert records; add a dated entry to family-infra's docs/logs/camera-alert-tuning.md (never here: it names the household, and this repo is public)

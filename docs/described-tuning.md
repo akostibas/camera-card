@@ -6,7 +6,9 @@ shape is in [`alerts/example.yaml`](../alerts/example.yaml). For a boxed view, s
 [box-tuning.md](box-tuning.md) instead.
 
 Do a round weekly while a view is new, and after anything changes what a camera sees (moved,
-re-aimed, a new season of leaves or glare). Recordings expire on the NVR, so review within a week.
+re-aimed, a new season of leaves or glare). Recordings expire on the NVR, so review within a week. Add a dated
+entry for each round to the private tuning log (family-infra's `docs/logs/camera-alert-tuning.md`),
+which also holds what earlier rounds learned. Never log here: entries name the household.
 
 ## 1. Read the week (free)
 
