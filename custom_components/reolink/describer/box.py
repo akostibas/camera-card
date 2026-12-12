@@ -2,8 +2,8 @@
 
   python3 box.py SETTINGS.yaml VIEW PICTURE...
 
-ONE PAID model call (Gemini's decisions API, GEMINI_API_KEY set) is shown only the view's `box` cut out
-of each picture and asked each of its events' `ask`, together. Prints {"yes": {"opened": true},
+ONE PAID model call (Gemini's decisions API, GEMINI_API_KEY set) is shown only the view's `ask_box` (else
+its `box`) cut out of each picture and asked each of its events' `ask`, together. Prints {"yes": {"opened": true},
 "p": {"opened": 0.91}}; events without an ask aren't the model's to answer. Counted with the descriptions in
 SETTINGS.yaml.count, against the settings' daily_limit: a refused call prints {"warning": ...} and exits
 3, a failed one exits 1. Settings shape: camera-card's alerts/example.yaml.
@@ -38,7 +38,7 @@ def check(settings, view, files, post=post, spend=None):
     with tempfile.TemporaryDirectory() as tmp:
         cut = [str(Path(tmp, f"{i}.jpg")) for i in range(len(files))]
         for f, c in zip(files, cut):
-            crop(f, cfg["box"], c)  # before any spend: a bad box costs nothing
+            crop(f, cfg.get("ask_box") or cfg["box"], c)  # before any spend: a bad box costs nothing
         if spend:
             ok, warning = spend(view)
             if not ok:

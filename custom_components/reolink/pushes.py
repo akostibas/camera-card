@@ -46,7 +46,7 @@ KEEP_PICTURES = 2 * 86400
 
 
 # Every setting a view and its events can have: Save refuses others, so add new ones here (#56)
-VIEW_KEYS = ("camera", "channel", "name", "title", "watch", "captions", "look", "box", "events", "ask", "priority", "cooldown",
+VIEW_KEYS = ("camera", "channel", "name", "title", "watch", "captions", "look", "box", "ask_box", "events", "ask", "priority", "cooldown",
              "push", "scene", "actions_list", "tally", "max_actions", "action_min", "animals_list", "vehicles_list",
              "vehicle_actions_list", "car_names", "door_check", "fallback", "state")
 EVENT_KEYS = ("name", "ask", "emoji")
@@ -128,7 +128,7 @@ def views(settings: dict, names: dict | None = None, able: dict | None = None) -
         cfg = cfg or {}
         if not old:
             unknown(key, cfg, VIEW_KEYS, errors)
-            if "box" not in cfg and ("events" in cfg or "ask" in cfg):
+            if "box" not in cfg and ("events" in cfg or "ask" in cfg or "ask_box" in cfg):
                 errors.append(f"{key}: events and ask only work on a view with a box")
         if "push" in cfg:  # COMPAT: remove after 2027-01-02 (push lists, before each person picked in Settings)
             errors.append(f"{key}: push does nothing now: each person picks what reaches their phone in the card's Settings")
@@ -152,6 +152,10 @@ def views(settings: dict, names: dict | None = None, able: dict | None = None) -
                     and 0 <= box[0] < box[2] <= 1 and 0 <= box[1] < box[3] <= 1):
                 errors.append(f"{key}: box is [left, top, right, bottom], fractions from 0 to 1, not {box}")
                 continue
+            ab = cfg.get("ask_box")
+            if ab is not None and not (isinstance(ab, list) and len(ab) == 4 and all(isinstance(x, (int, float)) for x in ab)
+                                       and 0 <= ab[0] < ab[2] <= 1 and 0 <= ab[1] < ab[3] <= 1):
+                errors.append(f"{key}: ask_box is [left, top, right, bottom], fractions from 0 to 1, not {ab}")
             title = cfg.get("name") or cfg.get("title") or key.replace("_", " ").capitalize()
             events = box_events(key, cfg, title, errors)
             if not events:
@@ -739,6 +743,9 @@ if __name__ == "__main__":  # python3 pushes.py
         "Bad Key": {"name": "x"}, "unnamed": {"ask": "?"}}}}})
     assert [(v["id"], v["name"], v["ask"]) for v in found[0]["events"]] == [
         ("mail.near", "Someone at the mailbox", None), ("mail.opened", "Mailbox opened", "A hand in it?")], found
+    _, errs = views({"views": {"mail": {"camera": 5, "box": [0, 0, 1, 1], "ask_box": [0.5, 0, 0.2, 1], "watch": ["person"],
+                                        "events": {"opened": {"name": "Opened", "ask": "?"}}}}})
+    assert errs == ["mail: ask_box is [left, top, right, bottom], fractions from 0 to 1, not [0.5, 0, 0.2, 1]"], errs
     assert errors == ["mail: event Bad Key: name it with lower-case letters, digits and _",
                       "mail: event unnamed needs a name, as people will pick it"], errors
     found, errors = views(example, {"doorbell": 5, "garage": 0, "side yard": 3, "crawl space": 2})
