@@ -61,6 +61,12 @@ cut-off is 0.5):
 | Is anyone touching the mailbox? | 0.45, 0.58 | 0.26 |
 | Is a hand or arm touching the mailbox, its lid, or reaching into it? | 0.62, 0.65 | 0.24 |
 
+**Show the model enough.** The model sees only the `box`, and a tight box can cut off the person doing
+the thing: from the doorbell, the carrier stands behind the mailbox, hiding hand and mail. Give the view
+an `ask_box` with the person's space around it; the free check keeps the tight `box`. On a week of
+mailbox moments (camera-card#61), asking about the carrier on the wider picture split the one real
+delivery (0.76) from every false alarm (0.27 at most), where the hand question on the box did not.
+
 "Opening" and "putting mail in" are actions over time. A single dim still of a hand at the lid
 doesn't show them, so the model hedges. Naming the hand and the lid gave it something to see.
 Brightening the box before asking didn't help consistently: it lifted some moments and sank others.

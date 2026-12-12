@@ -83,6 +83,8 @@ state_checks:
 #                  camera's last minute, held in memory, from 6s before the detection up to `watch`
 #                  seconds after (camera-card#45). Keep the box tight: a sidewalk in it lets passers-by
 #                  through. Boxes never teach auto-tune. Tuning: docs/box-tuning.md
+#   ask_box        what of the picture the model sees for an event's `ask`, when it needs more than the
+#                  tight `box` (camera-card#61): the person reaching in, not only their hand. Default: `box`.
 #   events         what people pick for a boxed view, in the feed and to push, instead of its kinds
 #                  (camera-card#47): {event: {name, ask?, emoji?}}; `emoji` marks its filter button and clips. An event without `ask` happens, free, when the
 #                  camera detects what the view watches and something in the box changed. One with `ask`

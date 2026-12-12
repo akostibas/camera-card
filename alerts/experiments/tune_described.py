@@ -87,6 +87,14 @@ def review(args):
         picks = mine[:: max(1, len(mine) // args.sample)][: args.sample]
         for r in picks:
             moment(out, r, None)
+    # A boxed view's alerts are records with an "event" and no sentence; every one is worth a look.
+    boxed = [r for r in silent if r.get("event")]
+    if boxed:
+        lines += ["## Boxed views' alerts (check each by eye: docs/box-tuning.md)", ""]
+        for ev, n in Counter(r["event"] for r in boxed).most_common():
+            when = ", ".join(f"{datetime.fromtimestamp(r['t'], TZ):%a %m-%d %H:%M}" for r in boxed if r["event"] == ev)
+            lines += [f"- {n}× {ev}: {when}"]
+        lines.append("")
     if flags:
         lines += ["## Flagged on the card", "", "| When | Camera | Said | Shown | Notes |", "|---|---|---|---|---|"]
         for f in sorted(flags, key=lambda f: f["t"]):

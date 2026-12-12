@@ -51,6 +51,11 @@ def main():
         out, _ = check(old, "m", pics, post=lambda a, timeout: {"yes": {"noul": 0.9}}, spend=spend)
         assert out == {"yes": {"yes": True}, "p": {"yes": 0.9}}, out
 
+        wide = {"views": {"m": {"box": [0, 0, 0.25, 0.25], "ask_box": [0, 0, 0.5, 1], "events": {"parks": {"name": "P", "ask": "?"}}}}}
+        seen.clear()
+        check(wide, "m", pics, post=post, spend=spend)
+        assert seen[0][1] == (100, 100), "the model sees ask_box, not the tight box (#61)"
+
         out, status = check(EXAMPLE, "parking", pics, post=post, spend=lambda view: (False, "used up"))
         assert (out, status) == ({"warning": "used up"}, 3)
         bad = {"views": {"p": {"box": [0.5, 0, 0.2, 1], "ask": "?"}}}
