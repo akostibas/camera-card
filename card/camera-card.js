@@ -353,8 +353,10 @@ const len = (c) => (c.end - c.start) / 1000;
 const KN = { doorbell: 'Rang the bell', person: 'Person', vehicle: 'Vehicle', animal: 'Animal' };
 const ordered = (tags) => ['doorbell', 'person', 'vehicle', 'animal'].filter((t) => tags.includes(t));
 const kind = (tags, sched, evs = []) => [...evs.map((x) => EVN.get(x) || x), sched && 'Scheduled', ...ordered(tags).map((t) => KN[t])].filter(Boolean).join(' · ') || 'Motion';
+// Several alerts in one clip often repeat a sentence ("There is a cat."): each is said once.
+const unsaid = (said) => [...new Set(said.flatMap((t) => t.split(/(?<=[.!?])\s+/)).filter(Boolean))].join(' ');
 // What an alert said about it, when one did; else what a box saw and what the NVR tagged it.
-const label = (c) => c.box ? c.box.events.map((x) => EVN.get(x) || x).join(' · ') : c.said.join(' ') || kind(c.tags, c.sched, c.events);
+const label = (c) => c.box ? c.box.events.map((x) => EVN.get(x) || x).join(' · ') : unsaid(c.said) || kind(c.tags, c.sched, c.events);
 const EMOJI = { person: '🚶', vehicle: '🚗', animal: '🐕', doorbell: '🔔' };
 const emoji = (e) => `<span class="em" aria-hidden="true">${esc(e)}</span>`;
 const kindIcons = (tags) => ordered(tags).map((t) => emoji(EMOJI[t])).join('');
