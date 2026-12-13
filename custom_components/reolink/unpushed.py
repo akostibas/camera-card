@@ -127,7 +127,7 @@ def async_setup_unpushed(hass) -> None:
 
     async def _quiet(entity_id: str, ch: int, trigger: str, at, settings: dict, view, tune: dict) -> tuple[str, str] | None:
         """(text to keep, how describing went) for a detection nobody is alerted about; None: part of one already."""
-        todo = plan(view, trigger, bool(tune.get("tuning_mode")), False)
+        todo = plan(view, trigger, bool(tune.get("tuned")), False)
         if not todo:
             return "", "none"
         name, wanted, clip = todo
@@ -153,7 +153,7 @@ def async_setup_unpushed(hass) -> None:
             return "", "none"
         status, out = await _describe(settings, name, trigger, files, anyway=not wanted)
         seen = out.get("seen") or {}
-        if tune.get("tuning_mode") and any(seen.values()):
+        if tune.get("tuned") and any(seen.values()):
             await _verdict(ch, trigger, **{k: v or "" for k, v in seen.items()})
         text = (out.get("text") or "").strip()
         how = out.get("how", "described" if status == 0 else "failed")

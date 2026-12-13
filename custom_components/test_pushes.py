@@ -73,7 +73,7 @@ async def main() -> None:
                 return reply(call) if reply else None
             return handle
         only = SupportsResponse.ONLY
-        hass.services.async_register("reolink", "tuning_verdict", service("verdict", lambda c: {"push": True, "tuning": False}), supports_response=only)
+        hass.services.async_register("reolink", "tuning_verdict", service("verdict", lambda c: {"tuned": True, "judge": False}), supports_response=only)
         hass.services.async_register("reolink", "keep_description", service("keep"))
         hass.services.async_register("notify", "mobile_app_pocket", service("app"))
         asked = []

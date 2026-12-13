@@ -15,7 +15,7 @@ home", "if the garage is left open at night"), then sort each one:
 | To know who's there and what they're doing, whenever a camera sees someone | A view, described | [described-tuning.md](described-tuning.md) |
 | To hear about one thing in one place, and nothing else ("someone opened the mailbox") | A view with a `box` | [box-tuning.md](box-tuning.md) |
 | To know how things stand, not what happened ("is the car out front?", "is the door open?") | A view's `state` facts | [state-tuning.md](state-tuning.md) |
-| Fewer alerts about nothing from one camera | The camera's own sensitivity: auto-tune (the card's Tuning view), then [described-tuning.md](described-tuning.md) to check | |
+| Fewer alerts about nothing from one camera | The camera's own sensitivity: auto-tune keeps it within a monthly false-alarm budget (`tuning:` in the settings; the card's Auto-tune tab shows how each camera stands), then [described-tuning.md](described-tuning.md) to check | |
 
 Then check the request against the next section before promising anything.
 

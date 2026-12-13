@@ -62,9 +62,11 @@ def check(text: str, names: dict | None = None, able: dict | None = None) -> lis
 
     try:
         from .pushes import views
+        from .tuning import errors as tuning_errors
         from .whereabouts import errors as whereabouts_errors
     except ImportError:  # run as a script, for the self-check
         from pushes import views
+        from tuning import errors as tuning_errors
         from whereabouts import errors as whereabouts_errors
 
     if len(text.encode()) > MAX_BYTES:
@@ -90,6 +92,7 @@ def check(text: str, names: dict | None = None, able: dict | None = None) -> lis
     kept = {f for v in (settings.get("views") or settings.get("cameras") or {}).values()
             for f in ((v or {}).get("state") or {}).get("facts") or {}}
     errors += whereabouts_errors(settings, kept)
+    errors += tuning_errors(settings.get("tuning"), names)
     return errors
 
 
@@ -214,6 +217,7 @@ if __name__ == "__main__":  # python3 admin.py
     example = (Path(__file__).parents[2] / "alerts/example.yaml").read_text()
     names = {"doorbell": 5, "garage": 0, "side yard": 3, "crawl space": 2}
     assert check(example, names) == [], check(example, names)
+    assert check(example.replace("Side Yard: {person: 8}", "Porch: {person: 8}"), names) == ["tuning: no camera called Porch"]
     assert check("views: [", names)[0].startswith("line 1: not valid YAML"), check("views: [", names)
     assert check("- a\n- b") == ["the settings are a list of sections, like views: and thresholds:"]
     errs = check(example.replace("views:", "veiws:", 1), names)

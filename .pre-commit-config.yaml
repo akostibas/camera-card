@@ -59,6 +59,12 @@ repos:
         entry: uv run --no-project --with pyyaml python custom_components/reolink/pushes.py
         files: ^(custom_components/reolink/pushes\.py|alerts/example\.yaml)$
         pass_filenames: false
+    -   id: auto-tune
+        name: auto-tune budgets
+        language: system
+        entry: sh -c 'python3 custom_components/reolink/tuning.py && uv run --no-project --with pyyaml python custom_components/reolink/admin.py'
+        files: ^(custom_components/reolink/(tuning|admin)\.py|alerts/example\.yaml)$
+        pass_filenames: false
     -   id: camera-state
         name: camera state facts and schedule
         language: system

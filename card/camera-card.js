@@ -129,17 +129,12 @@ svg.f{fill:currentColor;stroke:none}
 #tlist,#plist{flex:1;overflow-y:auto;padding:0 16px}
 .tc{padding:10px 0;border-bottom:.5px solid var(--sep)}
 .tc h3{margin:0 0 6px;font-size:15px;display:flex;align-items:center;gap:6px}
-.tc h3 .tg{font-size:10px;font-weight:700;letter-spacing:.05em;color:#fff;background:var(--acc);border-radius:3px;padding:1px 5px}
-.tm{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:6px 0;font-size:14px}
-.tm .bx{width:20px;height:20px;border-radius:5px;border:2px solid var(--mut);flex:none;display:grid;place-items:center}
-.tm[aria-pressed=true] .bx{background:var(--acc);border-color:var(--acc)}
-.tm[aria-pressed=true] .bx::after{content:"";width:9px;height:5px;border:2px solid #fff;border-top:0;border-right:0;transform:translateY(-1px) rotate(-45deg)}
+.tm{display:flex;align-items:baseline;gap:10px;padding:6px 0;font-size:14px}
 .tm .nm{flex:none;width:64px}
 .tm .st{flex:1;min-width:0;color:var(--mut);font-size:13px;font-variant-numeric:tabular-nums}
-.tm .st.on{color:var(--acc)}
 .panel footer{flex:none;display:flex;gap:8px;padding:10px 16px calc(12px + env(safe-area-inset-bottom,0px));border-top:.5px solid var(--sep)}
 .panel footer button{flex:1;height:44px;border-radius:22px;font-weight:600;background:var(--cell2)}
-#tgo,#psave,#asave,#dsave{background:var(--acc)!important;color:#fff}
+#psave,#asave,#dsave{background:var(--acc)!important;color:#fff}
 #aedit{flex:1;min-height:0;margin:8px 16px;padding:10px;resize:none;border-radius:10px;border:.5px solid var(--sep);background:var(--cell);color:inherit;font:12.5px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;tab-size:2;white-space:pre;overflow:auto}
 #dbody{flex:1;min-height:0;overflow:auto;padding:4px 16px}
 .drow{padding:12px 0;border-bottom:.5px solid var(--sep);font-size:15px}
@@ -305,9 +300,8 @@ const HTML = `
       <footer><button id="psave">Save</button></footer>
     </div>
     <div class="pane" id="tune" hidden>
-      <div class="how">Pick what each camera should tune. Tuning starts at full sensitivity and turns it down while false alarms come more than about once a week. It takes at least two days, so it sees nights too. False alarms stay silent while a camera tunes; its real alerts say [TUNING].</div>
+      <div class="how">Each camera keeps its own sensitivity where the AI finds few false alarms: down when they run over the camera's monthly budget, back up after a quiet week. Budgets are under <code>tuning:</code> in Views setup.</div>
       <div id="tlist"></div>
-      <footer><button id="tstop">Cancel tuning</button><button id="tgo">Auto-Tune</button></footer>
     </div>
     <div class="pane" id="desc" hidden>
       <div class="how">AI alert descriptions and their cost, for the whole house.</div>
@@ -439,7 +433,7 @@ const SETTINGS_DESC = 'Settings › Descriptions';
 const ALERTED = {
   sent: (w) => `Alerted ${w.to?.length ? w.to.join(', ') : 'someone'}`,
   burst: () => 'Not alerted: everyone who gets it had already had a few alerts in this burst (each group’s pace, in Settings › My feed)',
-  false_alarm: () => 'Not alerted: Auto-Tune judged it a false alarm',
+  false_alarm: () => 'Not alerted: Auto-Tune judged it a false alarm', // records from before #19
   hours: (w, vn) => `Not alerted: no one gets ${ONE[w.kind] || w.kind} alerts from ${vn} at this day and time (Settings › My feed)`,
   nobody: (w, vn) => `Not alerted: no one gets ${ONE[w.kind] || w.kind} alerts from ${vn} (Settings › My feed)`,
   no_view: (w) => `Not alerted: no view watches for a ${ONE[w.kind] || w.kind} on this camera`,
@@ -1386,51 +1380,25 @@ function mount(host, config) {
     } catch (e) { toast(`Couldn't save (${errText(e)})`); } finally { b.disabled = false; }
   });
 
-  // ---- auto-tune (#3): admins only; the integration refuses everyone else too
+  // ---- auto-tune (#3, standing since #19): admins only; the integration refuses everyone else too
   const tlist = $('#tlist');
   const TMODES = { person: 'People', vehicle: 'Cars', animal: 'Animals' };
-  const T = { cams: [], pick: new Map(), timer: null, busy: false };
+  const T = { cams: [], timer: null };
+  const WHY = { over: 'false alarms over budget', quiet: 'a quiet week' };
   const tstat = (m) => {
-    if (m.status === 'tuning') {
-      const due = Date.parse(m.due);
-      return `${m.value}% · ${m.real} real, ${m.empty} false · `
-        + (m.paused ? 'out of Gemini calls today' : `done ${wmd(due)} ${hm(due)} if quiet`);
-    }
-    if (m.status === 'done') return `Tuned to ${m.value}% on ${md(Date.parse(m.ended))}`;
-    if (m.status === 'floor') return `Stopped at ${m.floor}%: ${m.real ? 'mostly false alarms' : 'never saw a real one'}`;
-    return `${m.now}% now`;
+    if (m.budget == null) return `${m.now}% · not tuned`;
+    const l = m.last, last = l ? ` · ${l.to > l.from ? 'up' : 'down'} from ${l.from}% ${md(Date.parse(l.at))}, ${WHY[l.why]}` : '';
+    return `${m.now}% · ${m.month} of ${m.budget} false alarms this month${last}`;
   };
   function drawTune() {
-    tlist.innerHTML = T.cams.map((c) => {
-      const pick = T.pick.get(c.ch);
-      const on = Object.values(c.modes).some((m) => m.status === 'tuning');
-      return `<div class="tc"><h3>${esc(c.name)}${on ? '<span class="tg">TUNING</span>' : ''}</h3>`
-        + Object.entries(c.modes).map(([k, m]) => `<button class="tm" data-ch="${c.ch}" data-mode="${k}" aria-pressed="${pick.has(k)}">`
-          + `<span class="bx"></span><span class="nm">${TMODES[k]}</span><span class="st${m.status === 'tuning' ? ' on' : ''}">${esc(tstat(m))}</span></button>`).join('')
-        + '</div>';
-    }).join('') || '<div class="end">No camera here can be tuned.</div>';
-    $('#tstop').disabled = T.busy || !T.cams.some((c) => Object.values(c.modes).some((m) => m.status === 'tuning'));
-    $('#tgo').disabled = T.busy;
+    tlist.innerHTML = T.cams.map((c) => `<div class="tc"><h3>${esc(c.name)}</h3>`
+      + Object.entries(c.modes).map(([k, m]) => `<div class="tm"><span class="nm">${TMODES[k]}</span><span class="st">${esc(tstat(m))}</span></div>`).join('')
+      + '</div>').join('') || '<div class="end">No camera here can be tuned.</div>';
   }
   async function loadTune() {
-    const j = await api('reolink/tuning');
-    T.cams = j.cameras;
-    for (const c of T.cams) {
-      if (T.pick.has(c.ch)) continue;
-      // finished modes start unpicked, so pressing Auto-Tune again doesn't redo them
-      T.pick.set(c.ch, new Set(Object.keys(c.modes).filter((k) => !['done', 'floor'].includes(c.modes[k].status))));
-    }
+    T.cams = (await api('reolink/tuning')).cameras;
     drawTune();
   }
-  async function postTune(action, picks) {
-    T.busy = true; drawTune();
-    try {
-      const r = await host.hass.callApi('POST', 'reolink/tuning', { action, picks });
-      if (r.failed?.length) toast(`Couldn't change ${r.failed.length}: ${r.failed[0]}`);
-      await loadTune();
-    } catch (e) { toast(`Couldn't ${action} tuning (${errText(e)})`); } finally { T.busy = false; drawTune(); }
-  }
-  const tuning = (pred) => Object.fromEntries(T.cams.map((c) => [c.ch, Object.keys(c.modes).filter((k) => pred(c, k))]).filter(([, ms]) => ms.length));
   // Describing (#46): the house's switch, caps and price, as lines in the same settings file
   const dbody = $('#dbody'), D = { v: null };
   const EVERY = [[0, 'Any time'], [30, '30 seconds'], [60, '1 minute'], [120, '2 minutes'], [300, '5 minutes'], [600, '10 minutes']];
@@ -1516,22 +1484,8 @@ function mount(host, config) {
       if (!on) { clearInterval(T.timer); T.timer = null; return; }
       tlist.innerHTML = '<div class="end">Loading…</div>';
       loadTune().catch((e) => { tlist.innerHTML = `<div class="end">Couldn't load tuning (${esc(errText(e))}).</div>`; });
-      T.timer ??= setInterval(() => { if (!document.hidden && !T.busy) loadTune().catch(() => {}); }, 10000);
+      T.timer ??= setInterval(() => { if (!document.hidden) loadTune().catch(() => {}); }, 60000);
     };
-    tlist.addEventListener('click', (e) => {
-      const b = e.target.closest('.tm');
-      if (!b) return;
-      const s = T.pick.get(+b.dataset.ch);
-      s.has(b.dataset.mode) ? s.delete(b.dataset.mode) : s.add(b.dataset.mode);
-      drawTune();
-    });
-    // starts what's picked and not already tuning: restarting would throw away its progress
-    $('#tgo').addEventListener('click', () => {
-      const picks = tuning((c, k) => T.pick.get(c.ch).has(k) && c.modes[k].status !== 'tuning');
-      if (!Object.keys(picks).length) return toast(T.cams.some((c) => T.pick.get(c.ch).size) ? 'Everything picked is already tuning' : 'Pick something to tune first');
-      postTune('start', picks);
-    });
-    $('#tstop').addEventListener('click', () => postTune('cancel', tuning((c, k) => c.modes[k].status === 'tuning')));
   }
 
   // ---- start: today first, then the cameras and how far back the NVR goes
