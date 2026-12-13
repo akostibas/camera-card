@@ -46,7 +46,8 @@ tuning:
   cap_each: 10
   cameras:
     Side Yard: {person: 8}  # plants moving in the wind look like people at night
-    Crawl Space: {animal: 10}  # stays sensitive for a rare visitor
+    # motion is tuned only where named, on a camera with every_motion; its floor keeps it sensitive
+    Crawl Space: {animal: 10, motion: {budget: 10, floor: 70}}  # stays sensitive for a rare visitor
 
 # Captions for the feed are written by the Reolink integration too. A limit warning goes to the
 # `notify` service if one is set, else to admins' phones.
@@ -262,6 +263,10 @@ views:
 
   crawl_space:
     camera: Crawl space
+    # Every motion goes to the AI (#63), and what it sees (a person, an animal) decides the alert, not the
+    # camera's own tags: for a camera where missing something matters more than noise. About one paid call a motion.
+    every_motion: true
+    watch: {person: 5, animal: 5, motion: 5}
     scene: Security camera in a dark crawl space under a house, often in infrared black and white.
     actions_list: [working on equipment or wiring, looking around, in the crawl space]
     animals_list: [rat, mouse, cat, opossum, other]

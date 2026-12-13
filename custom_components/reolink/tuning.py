@@ -6,13 +6,16 @@ the budget's pace: past half a month's budget, sensitivity steps down `step` (no
 days since the last change with fewer false alarms than the budget's pace for them steps it up (to 100).
 It never finishes. Detections nobody is alerted to cost an extra Gemini call each, so those get at most `cap`
 a day in all and `cap_each` per camera kind; uncalled ones count as nothing. Settings: `tuning:` in
-/config/camera_alerts.yaml, with `cameras: {Name: {person: 8}}` for budgets of their own, `off` for none.
+/config/camera_alerts.yaml, with `cameras: {Name: {person: 8}}` for budgets of their own, `off` for none,
+or {budget, floor} for a floor of its own. Motion (#63) is tuned only on a camera whose budgets name it: only
+a view with `every_motion` has its motion judged. A motion as the camera turns day or night is never counted.
 """
 from datetime import datetime, timedelta
 
 # HA is imported inside async_setup_tuning so the self-check at the bottom runs without it.
 
-MODES = ("person", "vehicle", "animal")
+MODES = ("person", "vehicle", "animal", "motion")
+SEEN = ("person", "vehicle", "animal")  # what Gemini is asked it saw
 DEFAULTS = {"budget": 4, "step": 5, "floor": 30, "quiet": 7, "burst": 15, "cap": 60, "cap_each": 10}
 SETTINGS_FILE = "camera_alerts.yaml"
 STORE_KEY = "reolink_tuning"
@@ -48,8 +51,11 @@ def errors(cfg, names: dict | None = None) -> list[str]:
     for cam, b in cams.items():
         if names is not None and str(cam).strip().lower() not in names:
             out.append(f"tuning: no camera called {cam}")
-        if not isinstance(b, dict) or any(k not in MODES or bad(v) for k, v in b.items()):
-            out.append(f"tuning: {cam} is budgets for person, vehicle or animal, like {{person: 8}}, or off")
+        own = lambda v: isinstance(v, dict) and set(v) <= {"budget", "floor"} and not bad(v.get("budget", 1)) and (  # noqa: E731
+            isinstance(v.get("floor", 0), int) and not isinstance(v.get("floor"), bool) and 0 <= v.get("floor", 0) <= 100)
+        if not isinstance(b, dict) or any(k not in MODES or (bad(v) and not own(v)) for k, v in b.items()):
+            out.append(f"tuning: {cam} is budgets for person, vehicle, animal or motion, like {{person: 8}}, "
+                       "{motion: {budget: 10, floor: 70}}, or off")
     return out
 
 
@@ -57,7 +63,11 @@ def settings(cfg: dict, camera: str, mode: str) -> dict | None:
     """This camera kind's settings, or None when it isn't tuned (budget off)."""
     s = {**DEFAULTS, **{k: v for k, v in cfg.items() if k in DEFAULTS}}
     own = {str(k).strip().lower(): v for k, v in (cfg.get("cameras") or {}).items()}
-    s["budget"] = (own.get(str(camera).strip().lower()) or {}).get(mode, s["budget"])
+    mine = (own.get(str(camera).strip().lower()) or {})
+    if mode == "motion" and mode not in mine:
+        return None
+    b = mine.get(mode, s["budget"])
+    s |= b if isinstance(b, dict) else {"budget": b}
     return s if s["budget"] else None
 
 
@@ -135,7 +145,11 @@ def month(m: dict, now: str) -> int:
 
 
 def verdict_for(mode: str, seen: dict) -> str | None:
-    """'real', 'false' or None from what Gemini saw: {'person'|'vehicle'|'animal': 'yes'|'no'|None}."""
+    """'real', 'false' or None from what Gemini saw: {'person'|'vehicle'|'animal': 'yes'|'no'|None}.
+    A motion is real if anything was seen, false only if Gemini is sure of nothing at all."""
+    if mode == "motion":
+        got = [seen.get(k) for k in SEEN]
+        return "real" if "yes" in got else "false" if all(v == "no" for v in got) else None
     return {"yes": "real", "no": "false"}.get(seen.get(mode))
 
 
@@ -179,14 +193,19 @@ def async_setup_tuning(hass) -> None:
         return get_host(hass, entries[0].entry_id)  # one NVR, as card_api
 
     def _supported(api, ch: int, mode: str) -> bool:
+        if mode == "motion":
+            return api.supported(ch, "md_sensitivity")
         return api.supported(ch, "ai_sensitivity") and api.ai_supported(ch, AI_TYPE[mode])
 
-    def _current(api, ch: int, mode: str) -> int:
-        return api.ai_sensitivity(ch, AI_TYPE[mode])
+    def _current(api, ch: int, mode: str) -> int:  # motion's 1-50 as a percent, so step and floor read the same
+        return api.md_sensitivity(ch) * 2 if mode == "motion" else api.ai_sensitivity(ch, AI_TYPE[mode])
 
     async def _set(api, ch: int, mode: str, pct: int, why: str) -> None:
         try:
-            await api.set_ai_sensitivity(ch, int(pct), AI_TYPE[mode])
+            if mode == "motion":
+                await api.set_md_sensitivity(ch, max(1, round(pct / 2)))
+            else:
+                await api.set_ai_sensitivity(ch, int(pct), AI_TYPE[mode])
             log.info("Tuning %s %s: sensitivity now %s%% (%s)", api.camera_name(ch), mode, pct, why)
         except Exception as err:  # noqa: BLE001 - the next change retries
             log.warning("Tuning %s %s: could not set %s%%: %s", api.camera_name(ch), mode, pct, err)
@@ -208,7 +227,7 @@ def async_setup_tuning(hass) -> None:
         """Before describing (`judge` for detections nobody is alerted to) and after, with what Gemini saw."""
         ch, mode = call.data["channel"], call.data["trigger"].lower()
         mode = {"pet": "animal"}.get(mode, mode)
-        seen = {k: v if (v := call.data.get(k)) in ("yes", "no") else None for k in MODES}
+        seen = {k: v if (v := call.data.get(k)) in ("yes", "no") else None for k in SEEN}
         try:
             api = _host().api
         except web.HTTPServiceUnavailable:
@@ -219,7 +238,10 @@ def async_setup_tuning(hass) -> None:
             async with lock:
                 st = await _state()
                 if any(seen.values()):
-                    pct = record(st, ch, mode, verdict_for(mode, seen), s, _now(), _current(api, ch, mode))
+                    verdict = verdict_for(mode, seen)
+                    if verdict == "false" and call.data.get("flip"):
+                        verdict = None  # the camera turning day or night: known, not the camera's mistake (#63)
+                    pct = record(st, ch, mode, verdict, s, _now(), _current(api, ch, mode))
                 elif call.data.get("judge"):
                     spend = judge(st, ch, mode, s, _now())
                 await store.async_save(st)
@@ -236,6 +258,7 @@ def async_setup_tuning(hass) -> None:
             probatio.Required("channel"): cv.positive_int,
             probatio.Required("trigger"): cv.string,
             probatio.Optional("judge"): cv.boolean,
+            probatio.Optional("flip"): cv.boolean,
             probatio.Optional("person"): cv.string,
             probatio.Optional("vehicle"): cv.string,
             probatio.Optional("animal"): cv.string,
@@ -318,6 +341,17 @@ if __name__ == "__main__":  # python3 tuning.py
     # hand-set below the floor: nothing steps it lower
     assert [record(st, 2, "animal", "false", s, T.format(f"0{i}T00:00"), 30) for i in (1, 2, 3, 4)] == [None] * 4
 
+    # motion (#63): only where named, judged on anything seen, with a floor of its own
+    cfg = {"cameras": {"Attic": {"motion": {"budget": 10, "floor": 70}}}}
+    assert settings(cfg, "Garage", "motion") is None and settings(cfg, "attic", "motion") | {} == {**DEFAULTS, "budget": 10, "floor": 70}
+    assert verdict_for("motion", {"person": "no", "vehicle": "no", "animal": "yes"}) == "real"
+    assert verdict_for("motion", {"person": "no", "vehicle": "no", "animal": "no"}) == "false"
+    assert verdict_for("motion", {"person": "no", "vehicle": None, "animal": "no"}) is None
+    s70, st = {**settings(cfg, "attic", "motion"), "budget": 2}, {}
+    assert [record(st, 4, "motion", "false", s70, T.format(f"0{i}T00:00"), 74) for i in (1, 2)] == [None, 70]
+    assert record(st, 4, "motion", "false", s70, T.format("04T00:00"), 70) is None, "at its own floor"
+    assert errors(cfg, {"attic": 4}) == [] and errors({"cameras": {"Attic": {"motion": {"floor": 200}}}}, {"attic": 4})
+
     # budgets of their own, and off
     cfg = {"budget": 4, "cameras": {"Backyard": {"person": 8}, "crawl space": {"animal": 10}, "Doorbell": {"vehicle": False}}}
     assert settings(cfg, "backyard", "person")["budget"] == 8 and settings(cfg, "Backyard", "animal")["budget"] == 4
@@ -328,7 +362,7 @@ if __name__ == "__main__":  # python3 tuning.py
         "tuning: start is not a tuning setting (typo, or from before tuning was standing?)",
         "tuning: budget is false alarms a month (more than 0), or off",
         "tuning: no camera called Porch",
-        "tuning: Porch is budgets for person, vehicle or animal, like {person: 8}, or off"]
+        "tuning: Porch is budgets for person, vehicle, animal or motion, like {person: 8}, {motion: {budget: 10, floor: 70}}, or off"]
 
     # extra calls: capped per kind and in all; none inside a burst
     st, s2 = {}, settings({"cap_each": 2}, "Doorbell", "vehicle")
