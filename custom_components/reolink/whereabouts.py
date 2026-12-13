@@ -308,11 +308,12 @@ async def async_whereabouts_sensors(hass, config_entry, settings: dict, facts: s
     import logging
 
     from homeassistant.components.sensor import SensorEntity
-    from homeassistant.const import EVENT_CALL_SERVICE, EVENT_HOMEASSISTANT_STARTED
-    from homeassistant.core import CoreState, callback
+    from homeassistant.const import EVENT_CALL_SERVICE
+    from homeassistant.core import callback
     from homeassistant.helpers import entity_registry as er
     from homeassistant.helpers.event import async_track_state_change_event, async_track_time_change
     from homeassistant.helpers.restore_state import RestoreEntity
+    from homeassistant.helpers.start import async_at_started
     from homeassistant.util import dt as dt_util
 
     log = logging.getLogger(__name__)
@@ -365,13 +366,11 @@ async def async_whereabouts_sensors(hass, config_entry, settings: dict, facts: s
                 hass, self._tick, minute=list(range(0, 60, TICK_MINUTES)), second=0))
             for ent in self.entities:  # the restored values: feeding writes only what changes
                 ent.async_write_ha_state()
-            if hass.state is CoreState.running:
-                self.feed({"start": True})
-            else:
-                config_entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, self._started))
+            # not bus.async_listen_once: unloading after it fired logs "Unable to remove unknown job listener" (#62)
+            config_entry.async_on_unload(async_at_started(hass, self._started))
 
         @callback
-        def _started(self, _event) -> None:
+        def _started(self, _hass) -> None:
             self.feed({"start": True})
 
         @callback
