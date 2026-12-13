@@ -40,7 +40,7 @@ DEFAULTS = {"priority": 0, "cooldown": 60}  # each person paces their own phone 
 # What the card's Describing tab (#46) changes: top-level lines, so the rest of the file stays as written
 HOUSE = {"describing": True, "daily_limit": 500, "cooldown": 60, "price_per_million": 0.10}
 DESCRIBE_TIMEOUT = 60
-PICTURES = "alert-pictures"  # under www/, so served at /local/alert-pictures/
+PICTURES = "alert-pictures"  # under the config folder, served only to those logged in (#58): not www/
 FRAMES = "camera-alert-frames"  # under the config folder: a view's pictures from its latest watch
 KEEP_PICTURES = 2 * 86400
 
@@ -447,8 +447,8 @@ def async_setup_pushes(hass, config_entry) -> None:
         if snapshot:
             name = f"{e['key']}-{int(at.timestamp())}.jpg"
             try:
-                await hass.async_add_executor_job(keep_picture, snapshot, Path(hass.config.path("www", PICTURES)), name)
-                image = f"/local/{PICTURES}/{name}"
+                await hass.async_add_executor_job(keep_picture, snapshot, Path(hass.config.path(PICTURES)), name)
+                image = f"/api/reolink/alert-picture/{name}"
             except OSError as err:
                 log.warning("Alert %s: no picture for the app: %s", e["key"], err)
         for svc in targets:
@@ -693,9 +693,9 @@ if __name__ == "__main__":  # python3 pushes.py
     assert verdict_data(3, "Person", None)["person"] == ""
 
     side = found[2]
-    a = app_notification(side, "Someone was spotted.", "/local/alert-pictures/side_yard-1.jpg", "/cams/0?live=camera.side_yard_fluent")
+    a = app_notification(side, "Someone was spotted.", "/api/reolink/alert-picture/side_yard-1.jpg", "/cams/0?live=camera.side_yard_fluent")
     assert a == {"title": "Side yard", "message": "Someone was spotted.",
-                 "data": {"image": "/local/alert-pictures/side_yard-1.jpg", "url": "/cams/0?live=camera.side_yard_fluent",
+                 "data": {"image": "/api/reolink/alert-picture/side_yard-1.jpg", "url": "/cams/0?live=camera.side_yard_fluent",
                           "clickAction": "/cams/0?live=camera.side_yard_fluent", "push": {"interruption-level": "time-sensitive"}}}
     assert app_notification(side | {"priority": -1}, "x", None, None)["data"] == {"push": {"interruption-level": "passive"}}
     assert app_notification(found[0], "Someone rang.", None, None)["data"] == {"push": {"interruption-level": "time-sensitive"}}
@@ -704,7 +704,7 @@ if __name__ == "__main__":  # python3 pushes.py
     import tempfile
 
     with tempfile.TemporaryDirectory() as d:
-        src, pics = Path(d, "latest.jpg"), Path(d, "www", PICTURES)
+        src, pics = Path(d, "latest.jpg"), Path(d, PICTURES)
         src.write_bytes(b"one")
         keep_picture(str(src), pics, "yard-1.jpg")
         os.utime(pics / "yard-1.jpg", (1, 1))  # long ago

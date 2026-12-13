@@ -6,6 +6,7 @@ fetches them with the logged-in user's token. Recordings play through the media 
 import asyncio
 import datetime as dt
 import os
+import re
 import tempfile
 import threading
 from http import HTTPStatus
@@ -21,6 +22,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
+from .pushes import PICTURES
 from .descriptions import FILE as SAID_FILE, notes
 from .util import get_host
 
@@ -214,6 +216,25 @@ class LatestView(HomeAssistantView):
                 return web.Response(status=HTTPStatus.NOT_FOUND, text="no recent picture held")
             made, jpg = self._recent[channel, small] = (time.time(), got[1])
         return web.Response(body=jpg, content_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+class AlertPictureView(HomeAssistantView):
+    """GET /api/reolink/alert-picture/{name}: an alert's picture, for the phone app, which logs in to fetch it (#58)."""
+
+    requires_auth = True
+    url = "/api/reolink/alert-picture/{name}"
+    name = "api:reolink_alert_picture"
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        self.hass = hass
+
+    async def get(self, request: web.Request, name: str) -> web.StreamResponse:
+        if not re.fullmatch(r"[a-z0-9_]+-\d+\.jpg", name):  # as pushes names them: the URL never reaches the filesystem raw
+            return web.Response(status=HTTPStatus.NOT_FOUND)
+        path = Path(self.hass.config.path(PICTURES, name))
+        if not await self.hass.async_add_executor_job(path.is_file):
+            return web.Response(status=HTTPStatus.NOT_FOUND)
+        return web.FileResponse(path, headers={"Cache-Control": "private, max-age=86400"})
 
 
 class StillView(HomeAssistantView):
