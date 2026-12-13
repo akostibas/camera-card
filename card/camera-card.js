@@ -378,8 +378,8 @@ function viewsFor(server, chs, nameOf) {
 // A clip's kinds are its camera's own view's; a box's event (#47), "view.event", is that boxed view's.
 const viewOf = (vs, ch, k) => (k.includes('.') ? vs.find((v) => v.key === k.split('.')[0])
   : vs.find((v) => v.ch === ch && !v.box && v.kinds.includes(k)) || vs.find((v) => v.ch === ch && !v.box));
-// What a view offers to pick: a boxed view its events, any other the camera's kinds
-const offers = (v) => (v.box ? (v.events || []).map((x) => x.id) : v.kinds);
+// What a view offers to pick: a boxed view its events, any other the camera's kinds and its own (#44)
+const offers = (v) => [...v.box ? [] : v.kinds, ...(v.events || []).map((x) => x.id)];
 // Saved groups, minus views that are gone. A view can be in several groups (#37); nothing saved yet is one
 // group with every view, and a view in no group shows and pushes nothing (the palette marks it).
 function groupsFor(prefs, vs) {
@@ -401,7 +401,8 @@ function feedOf(gs) {
 }
 // The box events a clip is in this feed for, and their view: the clip is named and worded as those (#47)
 const boxOf = (e, feed, vs, asked = new Set()) => {
-  const evs = e.events.filter((k) => (asked.size ? asked.has(k) : feed.get(k.split('.')[0])?.has(k)));
+  const evs = e.events.filter((k) => vs.find((v) => v.key === k.split('.')[0])?.box
+    && (asked.size ? asked.has(k) : feed.get(k.split('.')[0])?.has(k)));
   return evs.length ? { view: viewOf(vs, e.cam, evs[0]), events: evs } : null;
 };
 // One row per thing that happened in a recording (#48): its camera's detections of a kind, any within GAP of
@@ -474,6 +475,10 @@ function whyLines(notes, events, vs) {
       if (w.to?.length) add(`Alerted ${w.to.join(', ')}`);
     } else {
       add(ALERTED[w.alert]?.(w, vn));
+      if (w.checked) {  // the view's own kinds (#44), asked along with the description
+        const saw = events.filter((x) => w.checked.includes(x)).map((x) => EVN.get(x) || x);
+        add(`AI was asked about ${w.checked.map((x) => EVN.get(x) || x).join(', ')}: ${saw.length ? `saw ${saw.join(', ')}` : 'none of them'}`);
+      }
       // one describing line a view: a described detection beats the moment's others
       const look = LOOKED[w.look], had = lines.findIndex((l) => Object.values(LOOKED).includes(l));
       if (had < 0) add(look);
@@ -1296,10 +1301,11 @@ function mount(host, config) {
     const alerts = !v.push ? 'Not set up to send alerts yet.'
       : v.look === 'plain' ? 'In plain words, like “Person detected”.' : 'Described by AI: who or what, doing what.';
     // a box's events: each happens when the camera sees its kind and the outlined part changes, plus a yes if it asks
-    const evs = (v.events || []).map((x) => `<li><b>${esc(x.name)}</b>: ${x.ask ? `and AI answers yes to “${esc(x.ask)}”` : 'nothing more to check'}</li>`).join('');
+    const evs = (v.events || []).map((x) => `<li><b>${esc(x.name)}</b>: ${x.ask ? `${v.box ? 'and ' : ''}AI answers yes to “${esc(x.ask)}”` : 'nothing more to check'}</li>`).join('');
     $('#vdl').innerHTML = v.box
       ? `<dt>Events</dt><dd>When the camera sees ${seen.toLowerCase()} and something in the outlined part changes:<ul>${evs}</ul></dd>`
-      : `<dt>Listens for</dt><dd>${seen}</dd><dt>Alerts</dt><dd>${alerts}</dd>`;
+      : `<dt>Listens for</dt><dd>${seen}</dd><dt>Alerts</dt><dd>${alerts}</dd>`
+        + (evs ? `<dt>Its own kinds</dt><dd>When the camera sees ${(v.events || []).map((x) => KINDS[x.from === 'visitor' ? 'doorbell' : x.from]?.toLowerCase()).filter((x, i, a) => a.indexOf(x) === i).join(' or ')}:<ul>${evs}</ul></dd>` : '');
     const b = v.box;
     vbox.hidden = !b;
     if (b) Object.assign(vbox.style, { left: `${b[0] * 100}%`, top: `${b[1] * 100}%`, width: `${(b[2] - b[0]) * 100}%`, height: `${(b[3] - b[1]) * 100}%` });

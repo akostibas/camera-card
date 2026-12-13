@@ -49,7 +49,7 @@ KEEP_PICTURES = 2 * 86400
 VIEW_KEYS = ("camera", "channel", "name", "title", "watch", "captions", "look", "box", "ask_box", "events", "ask", "priority", "cooldown",
              "push", "scene", "actions_list", "tally", "max_actions", "action_min", "animals_list", "vehicles_list",
              "vehicle_actions_list", "car_names", "door_check", "fallback", "state")
-EVENT_KEYS = ("name", "ask", "emoji")
+EVENT_KEYS = ("name", "ask", "emoji", "from")
 
 
 def unknown(where: str, cfg: dict, known: tuple, errors: list[str]) -> None:
@@ -128,8 +128,8 @@ def views(settings: dict, names: dict | None = None, able: dict | None = None) -
         cfg = cfg or {}
         if not old:
             unknown(key, cfg, VIEW_KEYS, errors)
-            if "box" not in cfg and ("events" in cfg or "ask" in cfg or "ask_box" in cfg):
-                errors.append(f"{key}: events and ask only work on a view with a box")
+            if "box" not in cfg and ("ask" in cfg or "ask_box" in cfg):
+                errors.append(f"{key}: ask and ask_box only work on a view with a box")
         if "push" in cfg:  # COMPAT: remove after 2027-01-02 (push lists, before each person picked in Settings)
             errors.append(f"{key}: push does nothing now: each person picks what reaches their phone in the card's Settings")
         ch = channel_of(cfg, names)
@@ -169,6 +169,10 @@ def views(settings: dict, names: dict | None = None, able: dict | None = None) -
               "title": cfg.get("name") or cfg.get("title") or key.replace("_", " ").capitalize()}
         if box is not None:
             e |= {"box": box, "events": events, "captions": {}}  # the camera's own view captions
+            if any("from" in v for v in events):
+                errors.append(f"{key}: from is for a view without a box: a box's events come from what it watches")
+        elif "events" in cfg and not old:
+            e["events"] = box_events(key, cfg, e["title"], errors)
         for k, sec in (watch or {}).items():
             if able is not None and k not in able.get(ch, ()):
                 errors.append(f"{key}: its camera can't detect {k}")
@@ -194,6 +198,11 @@ def views(settings: dict, names: dict | None = None, able: dict | None = None) -
         e["kinds"] = list(e["watch"])
         if off := [k for k in e["captions"] if k not in e["kinds"]]:
             errors.append(f"{e['key']}: captions {', '.join(off)}, which it doesn't watch")
+        if "box" not in e and "events" in e:  # its own kinds (#44), each asked of the model when its detection comes
+            bad = [v for v in e["events"] if v.get("from") not in e["kinds"] or not v["ask"]]
+            for v in bad:
+                errors.append(f"{e['key']}: event {v['key']} needs from (one of {', '.join(e['kinds'])}) and an ask")
+            e["events"] = [v for v in e["events"] if v not in bad]
     return found, errors
 
 
@@ -202,7 +211,8 @@ EMOJI_MAX = 8  # code points: a family or flag emoji is several
 
 
 def box_events(key: str, cfg: dict, title: str, errors: list[str]) -> list[dict]:
-    """A boxed view's events (#47), in the order written: each {key, id, name, ask, emoji?}; ask None is free."""
+    """A view's events (#47, #44), in the order written: each {key, id, name, ask, emoji?, from?}; ask None is free.
+    A boxed view's come from its box changing; another's from its camera's detection `from`."""
     raw = cfg.get("events")
     if raw is None:  # COMPAT: a lone `ask`, one event named for the view, until 2027-01-04
         ask = str(cfg.get("ask") or "").strip()
@@ -221,11 +231,27 @@ def box_events(key: str, cfg: dict, title: str, errors: list[str]) -> list[dict]
             unknown(f"{key}: event {k}", ev, EVENT_KEYS, errors)
             ask = str(ev.get("ask") or "").strip()
             emoji = str(ev.get("emoji") or "").strip()
+            src = {"from": str(ev["from"]).strip().lower()} if ev.get("from") else {}
             if len(emoji) > EMOJI_MAX:
                 errors.append(f"{key}: event {k}: emoji is one emoji, not {emoji}")
                 emoji = ""
             out.append({"key": str(k), "id": f"{key}.{k}", "name": str(ev["name"]).strip(), "ask": ask or None}
-                       | ({"emoji": emoji} if emoji else {}))
+                       | ({"emoji": emoji} if emoji else {}) | src)
+    return out
+
+
+def event_labels(wanted: list[dict], chance: dict, t: dict) -> list[tuple[dict, str]]:
+    """(event, what its push says) for each the model said yes to: "Rat", or "Maybe a rat" when it's less sure (#44)."""
+    out = []
+    for v in wanted:
+        p = chance.get(v["key"])
+        if p is None:
+            continue
+        if p >= t.get("sure", 0.5):
+            out.append((v, v["name"]))
+        elif p >= t.get("maybe", 0.3):
+            name = v["name"][:1].lower() + v["name"][1:]
+            out.append((v, f"Maybe {'an' if name[:1] in 'aeiou' else 'a'} {name}"))
     return out
 
 
@@ -324,8 +350,9 @@ def async_setup_pushes(hass, config_entry) -> None:
         except FileNotFoundError:
             return {}
 
-    async def _describe(describer: str, e: dict, trigger: str, files: list[str]) -> dict | None:
-        return await _script(e, describer, "--json", path, e["key"], trigger, *files)
+    async def _describe(describer: str, e: dict, trigger: str, files: list[str], events=()) -> dict | None:
+        ask = [f"--events={','.join(events)}"] if events else []
+        return await _script(e, describer, "--json", *ask, path, e["key"], trigger, *files)
 
     async def _script(e: dict, script: str, *args: str) -> dict | None:
         """A script's JSON answer, or None (logged) if it fails or is slow."""
@@ -524,8 +551,10 @@ def async_setup_pushes(hass, config_entry) -> None:
         finally:
             busy.discard(e["key"])
 
-    async def _alert(settings: dict, e: dict, trigger: str, at, camera: str | None, who: dict, cool: bool = False) -> None:
-        kind = KIND_OF[trigger]
+    async def _alert(settings: dict, e: dict, trigger: str, at, camera: str | None, who: dict, cool: bool = False,
+                     wanted: list | None = None, who_by: dict | None = None) -> None:
+        """Describe and push a detection; `wanted` are the view's own events (#44) someone picked, asked in the same call."""
+        kind, wanted, who_by = KIND_OF[trigger], wanted or [], who_by or {}
         # motion is never described, for now: the owner's call (2026-12-02), as it is mostly noise
         plain = trigger == "Motion" or e["look"] == "plain" or settings.get("describing") is False or cool
         frames = await _watch(e, 0 if plain else e["watch"].get(kind, 0))
@@ -533,26 +562,44 @@ def async_setup_pushes(hass, config_entry) -> None:
         files = [] if plain else frames
         describer = script(settings)
         # With no files (plain, or the camera not answering) this still runs, and words it without the model.
-        out = await _describe(describer, e, trigger, files)
+        out = await _describe(describer, e, trigger, files, [v["key"] for v in wanted] if files else ())
         text = said(out, e["title"])
+        happened = event_labels(wanted, (out or {}).get("events") or {}, settings.get("thresholds") or {}) if files else []
         # Unseen motion has nothing to judge, and one picture can't show a car moving (the street's questions
         # ask that): a verdict on either would count a real one as a false alarm (seen 2026-12-03).
         if not (plain or (trigger == "Vehicle" and len(files) < 2)):
             await _service(DOMAIN, "tuning_verdict", verdict_data(e["channel"], trigger, out), response=True)
-        to = pace.take(who)
-        targets = prefs.phones(hass, to)
-        if not targets:
+        taken, to, sent = set(), set(), False
+        for v, label in happened:  # each person gets the first of theirs: an event they picked before the kind
+            mine = {u: g for u, g in who_by.get(v["id"], {}).items() if u not in taken}
+            taken |= set(mine)
+            if mine and (targets := prefs.phones(hass, got := pace.take(mine))):
+                to |= got
+                log.info("Alert %s (%s): %s", e["key"], trigger, label)
+                await _send(settings, e, trigger, at, camera, targets, f"{label}. {text}", snapshot)
+                sent = True
+        rest = {u: g for u, g in who.items() if u not in taken}
+        got = pace.take(rest)
+        targets = prefs.phones(hass, got)
+        if rest and not targets:
             log.info("Alert %s (%s): not pushed, everyone's quiet in this burst: %s", e["key"], trigger, text)
         if targets:
+            to |= got
             log.info("Alert %s (%s): %s", e["key"], trigger, text)
             await _send(settings, e, trigger, at, camera, targets, text, snapshot)
+            sent = True
+        for v, _ in happened:
+            await _service(DOMAIN, "keep_description", {"channel": e["channel"], "time": at.isoformat(), "text": "", "event": v["id"]})
         # After the push, so it never delays it: the card shows the same words on this recording, and why (#24).
         look = ("motion" if trigger == "Motion" else "plain" if e["look"] == "plain" else "off" if settings.get("describing") is False
                 else "cooldown" if cool else (out or {}).get("how", "described" if out else "failed"))
+        pushed = rest or any(who_by.get(v["id"]) for v, _ in happened)
         why = {"view": e["key"], "kind": prefs.CARD_KIND[trigger], "look": look, "to": await prefs.async_names(hass, to),
-               "alert": "sent" if targets else "burst"}
+               "alert": "sent" if sent else "burst" if pushed else await prefs.async_quiet(hass, e, prefs.CARD_KIND[trigger])}
+        if wanted:
+            why["checked"] = [v["id"] for v in wanted]
         await _service(DOMAIN, "keep_description", {"channel": e["channel"], "time": at.isoformat(), "text": text, "why": why})
-        if targets and files:  # cooldown caps paid looks; one nobody got doesn't hold back the next
+        if sent and files:  # cooldown caps paid looks; one nobody got doesn't hold back the next
             cooling[e["key"]] = time.time() + e["cooldown"]
 
     async def _run(settings: dict, e: dict, trigger: str, at, camera: str | None) -> None:
@@ -561,17 +608,20 @@ def async_setup_pushes(hass, config_entry) -> None:
             return await _run_box(settings, e, trigger, at, camera)
         try:
             who = await prefs.async_pushers(hass, e, prefs.CARD_KIND[trigger], at)
+            who_by, wanted = await prefs.async_event_wants(hass, e, KIND_OF[trigger], at)
         except Exception as err:  # noqa: BLE001
             log.warning("Alert %s: couldn't tell whose phones want it: %s", e["key"], err)
             return
-        if not who:
+        if not who and not wanted:
             return
-        pace.heard(who, time.time())  # while busy too: a burst goes on as long as the detections do
+        for w in (who, *who_by.values()):
+            if w:
+                pace.heard(w, time.time())  # while busy too: a burst goes on as long as the detections do
         if e["key"] in busy:
             return
         busy.add(e["key"])
         try:
-            await _alert(settings, e, trigger, at, camera, who, time.time() < cooling.get(e["key"], 0))
+            await _alert(settings, e, trigger, at, camera, who, time.time() < cooling.get(e["key"], 0), wanted, who_by)
         finally:
             busy.discard(e["key"])
 
@@ -734,6 +784,21 @@ if __name__ == "__main__":  # python3 pushes.py
     assert "box" not in found[0] and route(found, 5, "vehicle")["key"] == "street"
     assert route([found[1]], 5, "vehicle") is None, "a box alone holds no recordings"
     assert [e.split(":")[0] for e in errors] == ["no_ask", "no_watch", "backwards"], errors
+
+    # A whole camera's own kinds (#44): each from one of its detections, always asked
+    found, errors = views({"views": {"garage": {"camera": 0, "watch": ["animal", "person"], "events": {
+        "rat": {"name": "Rat", "from": "Animal", "ask": "A rat?", "emoji": "🐀"}, "kid": {"name": "Kid", "from": "vehicle", "ask": "?"},
+        "free": {"name": "Free", "from": "person"}}}}})
+    assert found[0]["events"] == [{"key": "rat", "id": "garage.rat", "name": "Rat", "ask": "A rat?", "emoji": "🐀", "from": "animal"}]
+    assert errors == ["garage: event kid needs from (one of person, animal) and an ask",
+                      "garage: event free needs from (one of person, animal) and an ask"], errors
+    assert views({"views": {"spot": {"camera": 0, "box": [0, 0, 1, 1], "watch": ["person"],
+                                     "events": {"a": {"name": "A", "from": "person"}}}}})[1] == \
+        ["spot: from is for a view without a box: a box's events come from what it watches"]
+    rat = found[0]["events"]
+    assert event_labels(rat, {"rat": 0.6}, {}) == [(rat[0], "Rat")] and event_labels(rat, {"rat": None}, {}) == []
+    assert [x for _, x in event_labels(rat, {"rat": 0.35}, {"sure": 0.5, "maybe": 0.3})] == ["Maybe a rat"]
+    assert event_labels(rat, {"rat": 0.2}, {}) == [] and event_labels([{"key": "o", "name": "Owl"}], {"o": 0.4}, {})[0][1] == "Maybe an owl"
 
     # A box's own events (#47): what people pick; one without a question is free
     found, errors = views({"views": {"mail": {"camera": 5, "name": "Mail", "box": [0, 0, 1, 1], "watch": ["person"], "events": {

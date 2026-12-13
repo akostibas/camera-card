@@ -215,6 +215,15 @@ def demo():
 
     # One picture is a snapshot; several are footage, and the model is told they are in order.
     assert questions(CAMERAS[door], ["a.jpg"])[-1] == CAMERAS[door]["scene"]
+    # a view's own kinds (camera-card#44): only those asked for, in the same call, as a chance of yes
+    own = {**CAMERAS[crawl], "events": {"rat": {"name": "Rat", "from": "animal", "ask": "A rat?"}, "bug": {"ask": "A bug?"}}}
+    assert "ev_rat=A rat?" in questions(own | {"ask_events": ["rat"]}, ["a.jpg"]) and not any(
+        x.startswith("ev_") for x in questions(own, ["a.jpg"])), "asked only when someone picked it"
+    pets = {**EXAMPLE, "views": {**EXAMPLE["views"], crawl: own}}
+    got = describe(pets, crawl, "Animal", ["a.jpg"], ask=lambda cfg, files: pest | {"ev_rat": {"noul": 0.8, "answer": "yes", "confidence": 0.8}}
+                   if cfg.get("ask_events") == ["rat"] else {}, events=["rat"])
+    assert got[3] == {"rat": 0.8}, got
+    assert describe(pets, crawl, "Animal", ["a.jpg"], ask=fail, events=["rat"])[3] == {"rat": None}, "unanswered: not a no"
     assert questions(CAMERAS[crawl], ["a.jpg", "b.jpg"])[-1].endswith(" Images are in time order.")
 
     # The request is what `ask-gemini decide` sent: pictures first, then the scene, one question per key.

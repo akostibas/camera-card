@@ -265,3 +265,8 @@ views:
     scene: Security camera in a dark crawl space under a house, often in infrared black and white.
     actions_list: [working on equipment or wiring, looking around, in the crawl space]
     animals_list: [rat, mouse, cat, opossum, other]
+    # Kinds of its own (#44), for people to pick like People or Animals. Each starts from one of the camera's
+    # detections (from) and is asked in the same paid call that describes it, only when someone picked it.
+    # A yes pushes its name, a weaker yes (thresholds' maybe) "Maybe a rat"; a no leaves it an animal.
+    events:
+      rat: {name: Rat, from: animal, ask: "Is a rat or mouse visible in any image?", emoji: 🐀}

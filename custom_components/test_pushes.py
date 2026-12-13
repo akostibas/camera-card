@@ -26,13 +26,20 @@ views:
   yard: {{camera: Yard, watch: {{person: 1, vehicle: 1, motion: 0}}, cooldown: 1}}
   spot: {{camera: Doorbell, name: Our spot, box: [0, 0.5, 0.5, 1], watch: {{vehicle: 1}}, cooldown: 0, events: {{
     moved: {{name: Something moved in our spot}}, parks: {{name: A car parks in our spot, ask: "Parking here?"}}}}}}
+  pets: {{camera: Yard, watch: {{animal: 1}}, cooldown: 0, events: {{rat: {{name: Rat, from: animal, ask: "A rat?"}}}}}}
+thresholds: {{sure: 0.5, maybe: 0.3}}
 """
 BOX = """import json, pathlib, sys
 yes = pathlib.Path(sys.argv[0]).with_name("answer").read_text() == "yes"
 print(json.dumps({"yes": {"parks": yes}, "p": {"parks": 0.9 if yes else 0.1}}))
 """
-DESCRIBER = """import json, sys
-print(json.dumps({"text": "A man is " + sys.argv[4] + " here.", "seen": {"person": "yes"}}))
+DESCRIBER = """import json, pathlib, sys
+ev = [a.split("=")[1].split(",") for a in sys.argv if a.startswith("--events=")]
+args = [a for a in sys.argv if not a.startswith("--events=")]
+rat = float(pathlib.Path(sys.argv[0]).with_name("rat").read_text())
+pathlib.Path(sys.argv[0]).with_name("asked").write_text(",".join(ev[0] if ev else []))
+print(json.dumps({"text": "A man is " + args[4] + " here.", "seen": {"person": "yes"}}
+                 | ({"events": {k: rat for k in ev[0]}} if ev else {})))
 """
 
 
@@ -41,6 +48,7 @@ async def main() -> None:
         Path(d, "describe.py").write_text(DESCRIBER)
         Path(d, "box.py").write_text(BOX)
         Path(d, "answer").write_text("no")
+        Path(d, "rat").write_text("0")
         Path(d, "camera_alerts.yaml").write_text(SETTINGS.format(describer=Path(d, "describe.py")))
         hass = HomeAssistant(d)
         snaps: list = []
@@ -62,6 +70,7 @@ async def main() -> None:
                ("binary_sensor", "NVR_UID1_person"): "binary_sensor.yard_person",
                ("binary_sensor", "NVR_UID1_vehicle"): "binary_sensor.yard_vehicle",
                ("binary_sensor", "NVR_UID1_motion"): "binary_sensor.yard_motion",
+               ("binary_sensor", "NVR_UID1_pet"): "binary_sensor.yard_animal",
                ("camera", "NVR_UID1_sub"): "camera.yard_fluent"}
         er.async_get = lambda hass: SimpleNamespace(async_get_entity_id=lambda dom, plat, uid: ids.get((dom, uid)))
 
@@ -99,7 +108,7 @@ async def main() -> None:
         async def targets(hass, view, kind, at):  # someone ticked the bell, people, motion and street cars; not yard cars
             asked.append((view["key"], kind))
             me = {"me": [(0, mine["pace"])]}
-            if view["key"] == "spot":
+            if view["key"] in ("spot", "pets"):
                 return me if kind in spot["picked"] else {}
             return {} if (view["key"], kind) == ("yard", "vehicle") else me
         prefs.async_pushers = targets
@@ -110,8 +119,12 @@ async def main() -> None:
         prefs.async_names = names
 
         async def shown(hass, view):
-            return spot["shown"] if view["key"] == "spot" else set()
+            return spot["shown"] if view["key"] in ("spot", "pets") else set()
         prefs.async_shown = shown
+
+        async def quiet(hass, view, kind):
+            return "nobody"
+        prefs.async_quiet = quiet
         pushes.async_setup_pushes(hass, entry)
         for _ in range(100):  # setup is a background task, which async_block_till_done doesn't wait for
             if hass.bus.async_listeners().get("state_changed"):
@@ -202,6 +215,38 @@ async def main() -> None:
         assert await box_run("yes") == ([], []), "nothing changed in the box: not even asked"
         assert box_why()["box"] == "unchanged"
         spot["picked"] = set()
+
+        # A whole camera's own kinds (#44): asked with the description, pushed to whoever picked them
+        async def pets_run(rat, picked, shown=()):
+            spot["picked"], spot["shown"] = set(picked), set(shown)
+            Path(d, "rat").write_text(str(rat))
+            Path(d, "asked").write_text("-")
+            calls.clear()
+            hass.states.async_set("binary_sensor.yard_animal", "off")
+            await hass.async_block_till_done()
+            hass.states.async_set("binary_sensor.yard_animal", "on")
+            for _ in range(300):
+                if any(n == "keep" and "why" in c for n, c in calls) or (not picked and not shown and asked[-1][0] == "pets"):
+                    break
+                await asyncio.sleep(0.05)
+            await asyncio.sleep(0.1)
+            why = next((c["why"] for n, c in calls if n == "keep" and "why" in c), None)
+            return ([c["message"] for n, c in calls if n == "app"], [c["event"] for n, c in calls if n == "keep" and "event" in c],
+                    why, Path(d, "asked").read_text())
+
+        texts, evs, why, q = await pets_run(0.9, {"pets.rat"})
+        assert (texts, evs, q) == (["Rat. A man is Animal here."], ["pets.rat"], "rat"), (texts, evs, q)
+        assert why["checked"] == ["pets.rat"] and why["alert"] == "sent" and why["to"] == ["me"], why
+        assert (await pets_run(0.4, {"pets.rat"}))[:2] == (["Maybe a rat. A man is Animal here."], ["pets.rat"]), "less sure"
+        texts, evs, why, _ = await pets_run(0.1, {"pets.rat"})
+        assert (texts, evs, why["alert"]) == ([], [], "nobody"), ("not a rat: no push to those who picked only rats", why)
+        assert (await pets_run(0.1, {"pets.rat", "animal"}))[:2] == (["A man is Animal here."], []), "an animal still is one"
+        assert (await pets_run(0.9, {"pets.rat", "animal"}))[:2] == (["Rat. A man is Animal here."], ["pets.rat"]), "one push"
+        texts, evs, why, q = await pets_run(0.9, set(), {"pets.rat"})
+        assert (texts, evs, q, why["alert"]) == ([], ["pets.rat"], "rat", "nobody"), "in a feed only: asked and kept, not pushed"
+        assert (await pets_run(0.9, {"animal"}))[3] == "", "nobody picked rats: the describer isn't asked about them"
+        assert (await pets_run(0.9, set()))[3] == "-" and not calls, "nobody picked anything: left to unpushed.py"
+        spot["picked"], spot["shown"] = set(), set()
 
         got = await fire("binary_sensor.yard_person", 15)
         assert [n for n, _ in got] == ["verdict", "app", "keep"], got
