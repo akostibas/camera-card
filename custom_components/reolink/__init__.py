@@ -52,14 +52,15 @@ from .exceptions import (
     ReolinkSetupException,
     UserNotAdmin,
 )
+from .hls import async_remove_leftover_hls_files
 from .host import ReolinkHost
 from .pushes import async_setup_pushes
 from .states import async_setup_states
 from .services import async_setup_services
 from .util import ReolinkConfigEntry, ReolinkData, get_device_uid_and_ch, get_store
 from .card_api import AlertPictureView, LatestView, RecordingsView, StillView
-from .hls import HlsView, PlayView
-from .views import PlaybackProxyView
+from .card_hls import HlsView, PlayView
+from .views import PlaybackProxyView, ThumbnailView
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -85,6 +86,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up Reolink shared code."""
 
     async_setup_services(hass)
+    await async_remove_leftover_hls_files(hass)
     # camera-card: warm the recording lists at startup. HA only loads the media
     # source platform on the first media browse, and our card's endpoints never browse.
     from .media_source import ReolinkVODMediaSource  # media_source imports views; avoid a cycle
@@ -275,6 +277,7 @@ async def async_setup_entry(
     migrate_entity_ids(hass, config_entry.entry_id, host)
 
     hass.http.register_view(PlaybackProxyView(hass))
+    hass.http.register_view(ThumbnailView(hass))
     hass.http.register_view(RecordingsView(hass))  # camera-card: our camera card
     hass.http.register_view(StillView(hass))
     hass.http.register_view(AlertPictureView(hass))
