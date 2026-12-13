@@ -259,21 +259,23 @@ async def main() -> None:
         async def attic_run(eid, seen, picked, flip=False):
             spot["picked"] = set(picked)
             Path(d, "seen").write_text(json.dumps(seen))
-            if flip:
-                hass.states.async_set("sensor.attic_day_night_state", "night" if hass.states.get("sensor.attic_day_night_state")
-                                      and hass.states.get("sensor.attic_day_night_state").state == "day" else "day")
             calls.clear()
             hass.states.async_set(eid, "off")
             await hass.async_block_till_done()
             hass.states.async_set(eid, "on")
+            if flip:  # after the motion, like a light going off as someone leaves
+                await asyncio.sleep(0.2)
+                dn = hass.states.get("sensor.attic_day_night_state")
+                hass.states.async_set("sensor.attic_day_night_state", "night" if dn and dn.state == "day" else "day")
             for _ in range(300):
-                if any(n == "keep" and "why" in c for n, c in calls):
+                if any(n == "keep" and "why" in c for n, c in calls) and any(n == "verdict" for n, _ in calls):
                     break
                 await asyncio.sleep(0.05)
             why = next(c["why"] for n, c in calls if n == "keep" and "why" in c)
             verdict = next((c for n, c in calls if n == "verdict"), None)
             return [c["message"] for n, c in calls if n == "app"], why, verdict
 
+        pushes.FLIP = 0.5
         rat, empty = {"person": "no", "vehicle": "no", "animal": "yes"}, {"person": "no", "vehicle": "no", "animal": "no"}
         texts, why, verdict = await attic_run("binary_sensor.attic_motion", rat, {"animal"})
         assert texts == ["A man is Motion here."] and why["saw"] == ["animal"] and why["look"] == "described", why
@@ -286,6 +288,8 @@ async def main() -> None:
         texts, why, _ = await attic_run("binary_sensor.attic_motion", rat, set())
         assert texts == [] and why["saw"] == ["animal"], "nobody picks anything: still looked at, for the feed"
         assert (await attic_run("binary_sensor.attic_motion", empty, set(), flip=True))[2]["flip"] is True, "turned day or night"
+        await asyncio.sleep(0.6)
+        assert "flip" not in (await attic_run("binary_sensor.attic_motion", empty, set()))[2], "the switch was long before"
         spot["picked"] = set()
         Path(d, "seen").unlink()
 

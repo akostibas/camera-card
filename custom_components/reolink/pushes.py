@@ -43,7 +43,7 @@ DESCRIBE_TIMEOUT = 60
 PICTURES = "alert-pictures"  # under the config folder, served only to those logged in (#58): not www/
 FRAMES = "camera-alert-frames"  # under the config folder: a view's pictures from its latest watch
 KEEP_PICTURES = 2 * 86400
-FLIP = 30  # seconds: a motion this near the camera turning day or night is likely that (attic, 2026-12: 10 of 15)
+FLIP = 60  # seconds either side: a motion this near the camera turning day or night is likely that (#63)
 VIEW_CARD = {"visitor": "doorbell"}  # a view's kind -> the card's
 
 
@@ -585,9 +585,11 @@ def async_setup_pushes(hass, config_entry) -> None:
         # Unseen motion has nothing to judge, and one picture can't show a car moving (the street's questions
         # ask that): a verdict on either would count a real one as a false alarm (seen 2026-12-03).
         if not (plain or (trigger == "Vehicle" and len(files) < 2)):
-            flip = trigger == "Motion" and _flipped(e["channel"], at)
-            await _service(DOMAIN, "tuning_verdict", verdict_data(e["channel"], trigger, out) | ({"flip": True} if flip else {}),
-                           response=True)
+            data = verdict_data(e["channel"], trigger, out)
+            if trigger == "Motion":  # a light going off as someone leaves switches after the motion (seen 2026-12-12)
+                config_entry.async_create_background_task(hass, _late_verdict(e["channel"], at, data), "reolink motion verdict")
+            else:
+                await _service(DOMAIN, "tuning_verdict", data, response=True)
         taken, to, sent = set(), set(), False
         for v, label in happened:  # each person gets the first of theirs: an event they picked before the kind
             mine = {u: g for u, g in who_by.get(v["id"], {}).items() if u not in taken}
@@ -670,10 +672,12 @@ def async_setup_pushes(hass, config_entry) -> None:
         finally:
             busy.discard(e["key"])
 
-    def _flipped(ch: int, at) -> bool:
-        """Whether the camera turned day or night within FLIP seconds of this moment (#63)."""
+    async def _late_verdict(ch: int, at, data: dict) -> None:
+        """Judge a motion once FLIP seconds have passed: one the camera turned day or night around isn't counted (#63)."""
+        await asyncio.sleep(max(0.0, FLIP - (dt_util.utcnow() - at).total_seconds()))
         st = hass.states.get(day_night.get(ch) or "")
-        return bool(st and abs((st.last_changed - at).total_seconds()) <= FLIP)
+        flip = bool(st and abs((st.last_changed - at).total_seconds()) <= FLIP)
+        await _service(DOMAIN, "tuning_verdict", data | ({"flip": True} if flip else {}), response=True)
 
     async def _start() -> None:
         settings = await hass.async_add_executor_job(_read)
