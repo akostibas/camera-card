@@ -55,7 +55,7 @@ async def main() -> None:
             if eid.removeprefix("binary_sensor.") in uids else None)
 
         calls: list = []
-        tuning = {"tuning_mode": False, "judge": True}
+        tuning = {"tuned": False, "judge": True}
 
         def service(name, reply=None):
             def handle(call):
@@ -94,7 +94,7 @@ async def main() -> None:
                        ("keep", f"--unpushed street Person {d}/5.jpg")], "the street view's, once inside the same footage"
         assert calls[-1][1]["why"] == {"view": "street", "kind": "person", "alert": "nobody", "look": "caption"}, "why (#24)"
 
-        tuning["tuning_mode"] = True
+        tuning["tuned"] = True
         got = await fire("shed_pet")
         assert got == [("verdict", None), ("frames", "binary_sensor.shed_pet"), ("verdict", True),
                        ("verdict", "yes"), ("keep", f"--unpushed --anyway shed Animal {d}/3.jpg")], got
@@ -105,7 +105,7 @@ async def main() -> None:
         assert got == [("verdict", None), ("frames", "binary_sensor.shed_pet"), ("verdict", True), ("keep", None)], got
         assert calls[-1][1]["why"] == {"view": "shed", "kind": "animal", "alert": "hours", "look": "none"}, "not described, and why"
 
-        tuning.update(tuning_mode=False)
+        tuning.update(tuned=False)
         Path(d, "camera_alerts.yaml").write_text(SETTINGS.format(describer=Path(d, "describe.py")).replace(
             "  shed:", "  limit: {camera: Limit, captions: {motion: 1}}\n  shed:"))
         api.channels.append(9)

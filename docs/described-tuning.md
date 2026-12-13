@@ -28,7 +28,7 @@ Start with what stands out:
 
 - **A high false-alarm share** (say over half) means the camera's own detection fires on things that
   aren't there: shadows, rain, headlights, plants. Describing can't fix that. Lower the camera's
-  sensitivity for that kind, or let auto-tune do it (the card's Tuning view).
+  sensitivity for that kind, or give that camera kind a tighter auto-tune budget (`tuning: cameras:`).
 - **Lots of plain "Person detected."** means the model wasn't asked or didn't answer: no pictures
   (no recording yet), the daily limit, or the model timing out.
 - **The same vague sentence over and over** ("standing or working in the yard") means the view's

@@ -3,7 +3,7 @@
 Not part of upstream HA: added by camera-card (#2). Who gets what is each person's pick in the card's
 Settings (prefs.py, #34); how an alert is worded comes from its view, an entry in /config/camera_alerts.yaml
 (see alerts/example.yaml, #35), read at startup. Each alert: watch the live picture for as long as the view
-says (#38), have the describer word it, let Auto-Tune decide whether to push, push to those phones, keep the
+says (#38), have the describer word it (and tell Auto-Tune what it saw), push to those phones, keep the
 words for the card, then cool down.
 """
 import difflib
@@ -252,7 +252,7 @@ def verdict_data(channel: int, trigger: str, out: dict | None) -> dict:
     return {"channel": channel, "trigger": trigger} | {k: seen.get(k) or "" for k in ("person", "vehicle", "animal")}
 
 
-def app_notification(e: dict, text: str, tune: dict | None, image: str | None, page: str | None) -> dict:
+def app_notification(e: dict, text: str, image: str | None, page: str | None) -> dict:
     """The same alert for the Home Assistant app (#33): picture, a tap opens the live view, priority as iOS levels."""
     data: dict = {}
     if image:
@@ -261,7 +261,7 @@ def app_notification(e: dict, text: str, tune: dict | None, image: str | None, p
         data |= {"url": page, "clickAction": page}  # iOS reads url, Android clickAction
     # As Pushover shows them: time-sensitive (through Focus), and Pushover's quiet priorities as passive
     data["push"] = {"interruption-level": "time-sensitive" if e["priority"] >= 0 else "passive"}
-    return {"title": e["title"], "message": ("[TUNING] " if tune and tune.get("tuning") else "") + text, "data": data}
+    return {"title": e["title"], "message": text, "data": data}
 
 
 KIND_OF = {trigger: kind for kind, (_, trigger) in KINDS.items()}
@@ -440,7 +440,7 @@ def async_setup_pushes(hass, config_entry) -> None:
                 await asyncio.sleep(10)
         return got
 
-    async def _send(settings, e, trigger, at, camera, targets, text, tune, snapshot) -> None:
+    async def _send(settings, e, trigger, at, camera, targets, text, snapshot) -> None:
         dash = settings.get("dashboard")
         page = f"/{dash.strip('/')}?live={camera}" if dash and camera else None
         image = None
@@ -452,7 +452,7 @@ def async_setup_pushes(hass, config_entry) -> None:
             except OSError as err:
                 log.warning("Alert %s: no picture for the app: %s", e["key"], err)
         for svc in targets:
-            sent = await _service("notify", svc, app_notification(e, text, tune, image, page))
+            sent = await _service("notify", svc, app_notification(e, text, image, page))
             log.info("Alert %s (%s) %s notify.%s", e["key"], trigger, "sent through" if sent else "NOT sent through", svc)
 
     async def _box_alert(settings: dict, e: dict, trigger: str, at, camera: str | None, who_by: dict,
@@ -494,7 +494,7 @@ def async_setup_pushes(hass, config_entry) -> None:
             if who and (targets := prefs.phones(hass, got_it := pace.take(who))):
                 alerted |= got_it
                 log.info("Alert %s (%s): %s", e["key"], trigger, v["name"])
-                await _send(settings, e, trigger, at, camera, targets, v["name"], None, got["best"])
+                await _send(settings, e, trigger, at, camera, targets, v["name"], got["best"])
                 sent = True
         for v in happened:
             await _service(DOMAIN, "keep_description", {"channel": e["channel"], "time": at.isoformat(), "text": "", "event": v["id"]})
@@ -537,24 +537,22 @@ def async_setup_pushes(hass, config_entry) -> None:
         text = said(out, e["title"])
         # Unseen motion has nothing to judge, and one picture can't show a car moving (the street's questions
         # ask that): a verdict on either would count a real one as a false alarm (seen 2026-12-03).
-        tune = None if plain or (trigger == "Vehicle" and len(files) < 2) else await _service(DOMAIN, "tuning_verdict", verdict_data(e["channel"], trigger, out), response=True)
-        push = tune.get("push", True) if tune else True
-        to = pace.take(who) if push else set()
+        if not (plain or (trigger == "Vehicle" and len(files) < 2)):
+            await _service(DOMAIN, "tuning_verdict", verdict_data(e["channel"], trigger, out), response=True)
+        to = pace.take(who)
         targets = prefs.phones(hass, to)
-        if push and not targets:
+        if not targets:
             log.info("Alert %s (%s): not pushed, everyone's quiet in this burst: %s", e["key"], trigger, text)
         if targets:
             log.info("Alert %s (%s): %s", e["key"], trigger, text)
-            await _send(settings, e, trigger, at, camera, targets, text, tune, snapshot)
-        elif not push:
-            log.info("Alert %s (%s): not pushed, Auto-Tune calls it a false alarm: %s", e["key"], trigger, text)
+            await _send(settings, e, trigger, at, camera, targets, text, snapshot)
         # After the push, so it never delays it: the card shows the same words on this recording, and why (#24).
         look = ("motion" if trigger == "Motion" else "plain" if e["look"] == "plain" else "off" if settings.get("describing") is False
                 else "cooldown" if cool else (out or {}).get("how", "described" if out else "failed"))
         why = {"view": e["key"], "kind": prefs.CARD_KIND[trigger], "look": look, "to": await prefs.async_names(hass, to),
-               "alert": "sent" if targets else "burst" if push else "false_alarm"}
+               "alert": "sent" if targets else "burst"}
         await _service(DOMAIN, "keep_description", {"channel": e["channel"], "time": at.isoformat(), "text": text, "why": why})
-        if targets and files:  # cooldown caps paid looks; a silent false alarm doesn't hold back the next
+        if targets and files:  # cooldown caps paid looks; one nobody got doesn't hold back the next
             cooling[e["key"]] = time.time() + e["cooldown"]
 
     async def _run(settings: dict, e: dict, trigger: str, at, camera: str | None) -> None:
@@ -695,12 +693,12 @@ if __name__ == "__main__":  # python3 pushes.py
     assert verdict_data(3, "Person", None)["person"] == ""
 
     side = found[2]
-    a = app_notification(side, "Someone was spotted.", None, "/local/alert-pictures/side_yard-1.jpg", "/cams/0?live=camera.side_yard_fluent")
+    a = app_notification(side, "Someone was spotted.", "/local/alert-pictures/side_yard-1.jpg", "/cams/0?live=camera.side_yard_fluent")
     assert a == {"title": "Side yard", "message": "Someone was spotted.",
                  "data": {"image": "/local/alert-pictures/side_yard-1.jpg", "url": "/cams/0?live=camera.side_yard_fluent",
                           "clickAction": "/cams/0?live=camera.side_yard_fluent", "push": {"interruption-level": "time-sensitive"}}}
-    assert app_notification(side | {"priority": -1}, "x", None, None, None)["data"] == {"push": {"interruption-level": "passive"}}
-    assert app_notification(found[0], "Someone rang.", None, None, None)["data"] == {"push": {"interruption-level": "time-sensitive"}}
+    assert app_notification(side | {"priority": -1}, "x", None, None)["data"] == {"push": {"interruption-level": "passive"}}
+    assert app_notification(found[0], "Someone rang.", None, None)["data"] == {"push": {"interruption-level": "time-sensitive"}}
 
     import os
     import tempfile

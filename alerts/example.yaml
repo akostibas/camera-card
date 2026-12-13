@@ -30,24 +30,23 @@ price_per_million: 0.10
 dashboard: dashboard-cameras/0
 # describer: /config/my-describer/describe.py   # optional: a describe.py to use instead of the integration's own
 
-# Auto-tuning (the camera card's Tuning view, admins only). Each chosen kind starts at `start`%
-# sensitivity. A false alarm adds 1 to a bucket that drains `per_week` a week and `real_credit` per real
-# detection; one arriving with the bucket over `allow` lowers sensitivity by `step`, never below `floor`
-# (stopping there usually means something in view needs fixing instead). False alarms within `burst`
-# minutes count once. Done after `days` without a step down. Detections that don't alert cost an extra
-# Gemini call each: at most `cap` a day in all and `cap_each` per camera kind.
-# Read when tuning starts, so changes apply to the next run.
+# Auto-tuning (camera-card#19): every camera keeps its person, vehicle and animal sensitivity where
+# false alarms (Gemini sees nobody) stay within `budget` a month; ones within `burst` minutes count once.
+# Ahead of budget by half a month's worth: down `step`%, never below `floor`. `quiet` days since the
+# last change, under the budget's pace: up `step`%, to 100. False alarms are still sent, worded so.
+# Detections nobody is alerted to cost a Gemini call each: at most `cap` a day in all, `cap_each` per
+# camera kind. `cameras` gives a camera budgets of its own; `off` leaves that kind alone.
 tuning:
-  start: 100
+  budget: 4
   step: 5
   floor: 30
-  allow: 1
-  per_week: 1
-  real_credit: 0.05
+  quiet: 7
   burst: 15
-  days: 2
-  cap: 150
-  cap_each: 25
+  cap: 60
+  cap_each: 10
+  cameras:
+    Side Yard: {person: 8}  # plants moving in the wind look like people at night
+    Crawl Space: {animal: 10}  # stays sensitive for a rare visitor
 
 # Captions for the feed are written by the Reolink integration too. A limit warning goes to the
 # `notify` service if one is set, else to admins' phones.
