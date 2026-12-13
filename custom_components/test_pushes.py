@@ -135,7 +135,8 @@ async def main() -> None:
         assert [n for n, _ in got] == ["verdict", "app", "keep"] and snaps == [(5, "main")], ("watch 0: one picture, at once", got, snaps)
         app = got[1][1]
         assert asked[-1] == ("door", "doorbell") and app["title"] == "Door" and app["message"] == "A man is Visitor here.", app
-        assert app["data"]["image"].startswith("/local/alert-pictures/door-") and "url" not in app["data"], app  # no live page here
+        assert app["data"]["image"].startswith("/api/reolink/alert-picture/door-") and "url" not in app["data"], app  # no live page here
+        assert Path(hass.config.path("alert-pictures", app["data"]["image"].rsplit("/", 1)[1])).is_file(), "kept outside www (#58)"
         assert got[2][1]["why"] == {"view": "door", "kind": "doorbell", "look": "described", "to": ["me"], "alert": "sent"}, \
             "the card can tell why (#24)"
 
