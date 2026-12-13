@@ -9,6 +9,9 @@ if the model fails or is slow, it prints the plain wording and costs nothing.
 --json prints {"text": ..., "seen": {"person"|"vehicle"|"animal": "yes"|"no"|null}} instead, so
 auto-tuning (camera-card#3) can tell a false alarm. seen is all null when the model wasn't asked.
 
+--events=KEY,... also asks those of the view's own events (camera-card#44), in the same call: --json then
+adds "events": {KEY: how likely the answer is yes, or null when not asked}.
+
 --unpushed is for an event nobody is being alerted about, described only so it can be shown
 later. It prints nothing unless the view's `captions` has the event and the model had something to
 say. --anyway describes it whatever `captions` says: auto-tuning is paying for the call.
@@ -146,10 +149,12 @@ def views(settings):
     return settings.get("views") or settings.get("cameras") or {}
 
 
-def _describe(settings, camera, trigger, files, ask, spend):
+def _describe(settings, camera, trigger, files, ask, spend, events=()):
     """(the text, a warning that the day's limit was just reached or '', the model's answers or None, how it went:
     described, no_pictures, limit or failed)."""
     cfg, t = views(settings)[camera], settings["thresholds"]
+    if events:
+        cfg = {**cfg, "ask_events": list(events)}
     # at most 16 pictures, evenly spaced: keyframes come every 1-2s, so a minute of footage has up to 75
     files = files[::(len(files) + 15) // 16 or 1]
     warning, how = "", "no_pictures"
@@ -184,10 +189,11 @@ def covers(describe, trigger):
     return trigger.lower() in [str(k).lower() for k in kinds]
 
 
-def describe(settings, camera, trigger, files, ask=ask, spend=None):
-    """(the text of a pushed alert, what the model saw, how describing went)."""
-    text, warning, answers, how = _describe(settings, camera, trigger, files, ask, spend)
-    return " ".join(filter(None, (text, warning))), seen(answers, settings["thresholds"]), how
+def describe(settings, camera, trigger, files, ask=ask, spend=None, events=()):
+    """(the text of a pushed alert, what the model saw, how describing went, each event's chance of yes or None)."""
+    text, warning, answers, how = _describe(settings, camera, trigger, files, ask, spend, events)
+    chance = {k: ((answers or {}).get(f"ev_{k}") or {}).get("noul") for k in events}
+    return " ".join(filter(None, (text, warning))), seen(answers, settings["thresholds"]), how, chance
 
 
 def describe_unpushed(settings, camera, trigger, files, ask=ask, spend=None, anyway=False):
@@ -210,6 +216,8 @@ def describe_unpushed(settings, camera, trigger, files, ask=ask, spend=None, any
 
 if __name__ == "__main__":
     args = sys.argv[1:]
+    events = next((a.split("=", 1)[1].split(",") for a in args[:4] if a.startswith("--events=")), [])
+    args = [a for a in args if not a.startswith("--events=")]
     flags = ("--unpushed", "--anyway", "--json")
     unpushed, anyway, as_json = (f in args[:3] for f in flags)
     args = [a for a in args[:3] if a not in flags] + args[3:]
@@ -224,6 +232,6 @@ if __name__ == "__main__":
     if unpushed:
         text, status, saw, how = describe_unpushed(settings, args[1], args[2], args[3:], spend=spend, anyway=anyway)
     else:
-        (text, saw, how), status = describe(settings, args[1], args[2], args[3:], spend=spend), 0
-    print(json.dumps({"text": text, "seen": saw, "how": how}) if as_json else text)
+        (text, saw, how, chance), status = describe(settings, args[1], args[2], args[3:], spend=spend, events=events), 0
+    print(json.dumps({"text": text, "seen": saw, "how": how} | ({"events": chance} if events else {})) if as_json else text)
     sys.exit(status)

@@ -141,7 +141,8 @@ def card_views(found: list[dict]) -> list[dict]:
     """The views (pushes.views) for the card, in its kinds: each can push what it covers."""
     return [{"key": e["key"], "ch": e["channel"], "name": e["title"], "kinds": [VIEW_KIND[k] for k in e["kinds"]],
              "look": e.get("look", "describe")}
-            | ({"box": e["box"], "events": [{k: v[k] for k in ("id", "name", "ask", "emoji") if k in v} for v in e["events"]]} if "box" in e else {})
+            | ({"box": e["box"]} if "box" in e else {})
+            | ({"events": [{k: v[k] for k in ("id", "name", "ask", "emoji", "from") if k in v} for v in e["events"]]} if "events" in e else {})
             for e in found]
 
 
@@ -168,6 +169,16 @@ async def async_pushers(hass, view: dict, kind: str, at=None) -> dict[str, list[
     local = dt_util.as_local(at) if at else None
     users = await _store(hass).async_load() or {}
     return {uid: g for uid, p in users.items() if (g := pushing(p, view, kind, local))}
+
+
+async def async_event_wants(hass, view: dict, kind: str, at=None) -> tuple[dict, list[dict]]:
+    """A view's own events from this detection kind (#44): (event id -> who pushes it, those anyone pushes or shows)."""
+    evs = [v for v in view.get("events") or [] if v.get("from") == kind and "box" not in view]
+    if not evs:
+        return {}, []
+    who_by = {v["id"]: await async_pushers(hass, view, v["id"], at) for v in evs}
+    shown = await async_shown(hass, view)
+    return who_by, [v for v in evs if who_by[v["id"]] or v["id"] in shown]
 
 
 async def async_quiet(hass, view: dict, kind: str) -> str:

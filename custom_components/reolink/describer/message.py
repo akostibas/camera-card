@@ -55,6 +55,8 @@ def questions(cfg, files):
         args += ["--yesno", "animal=Is an animal visible in any image?"]
     if not cfg.get("vehicles_list"):
         args += ["--yesno", "vmove=Is a vehicle of any kind moving at any point in these images?"]
+    for k in cfg.get("ask_events") or []:  # a view's own kinds that someone picked (camera-card#44)
+        args += ["--yesno", f"ev_{k}={cfg['events'][k]['ask']}"]
     return args + [cfg["scene"] + (" Images are in time order." if len(files) > 1 else "")]
 
 
