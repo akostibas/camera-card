@@ -5,6 +5,7 @@
 A real bus runs a handler not marked @callback in a worker thread: a fake one hid that, and no alert went out.
 """
 import asyncio
+import json
 import sys
 import tempfile
 from pathlib import Path
@@ -27,6 +28,7 @@ views:
   spot: {{camera: Doorbell, name: Our spot, box: [0, 0.5, 0.5, 1], watch: {{vehicle: 1}}, cooldown: 0, events: {{
     moved: {{name: Something moved in our spot}}, parks: {{name: A car parks in our spot, ask: "Parking here?"}}}}}}
   pets: {{camera: Yard, watch: {{animal: 1}}, cooldown: 0, events: {{rat: {{name: Rat, from: animal, ask: "A rat?"}}}}}}
+  attic: {{camera: Attic, watch: {{person: 2, animal: 2, motion: 2}}, cooldown: 0, every_motion: true}}
 thresholds: {{sure: 0.5, maybe: 0.3}}
 """
 BOX = """import json, pathlib, sys
@@ -38,7 +40,8 @@ ev = [a.split("=")[1].split(",") for a in sys.argv if a.startswith("--events=")]
 args = [a for a in sys.argv if not a.startswith("--events=")]
 rat = float(pathlib.Path(sys.argv[0]).with_name("rat").read_text())
 pathlib.Path(sys.argv[0]).with_name("asked").write_text(",".join(ev[0] if ev else []))
-print(json.dumps({"text": "A man is " + args[4] + " here.", "seen": {"person": "yes"}}
+seen = pathlib.Path(sys.argv[0]).with_name("seen")
+print(json.dumps({"text": "A man is " + args[4] + " here.", "seen": json.loads(seen.read_text()) if seen.exists() else {"person": "yes"}}
                  | ({"events": {k: rat for k in ev[0]}} if ev else {})))
 """
 
@@ -59,8 +62,8 @@ async def main() -> None:
                 await asyncio.sleep(camera["slow"])
                 snaps.append((ch, stream))
             return b"jpeg"
-        api = SimpleNamespace(channels=[1, 5], is_nvr=True, supported=lambda ch, f: True, camera_uid=lambda ch: f"UID{ch}",
-                              camera_name=lambda ch: {1: "Yard", 5: "Doorbell"}[ch], get_snapshot=snapshot,
+        api = SimpleNamespace(channels=[1, 2, 5], is_nvr=True, supported=lambda ch, f: True, camera_uid=lambda ch: f"UID{ch}",
+                              camera_name=lambda ch: {1: "Yard", 2: "Attic", 5: "Doorbell"}[ch], get_snapshot=snapshot,
                               ai_supported=lambda ch, t: True, is_doorbell=lambda ch: ch == 5)
         entry = SimpleNamespace(runtime_data=SimpleNamespace(host=SimpleNamespace(unique_id="NVR", api=api)),
                                 async_create_background_task=lambda hass, coro, name: hass.async_create_background_task(coro, name),
@@ -71,6 +74,10 @@ async def main() -> None:
                ("binary_sensor", "NVR_UID1_vehicle"): "binary_sensor.yard_vehicle",
                ("binary_sensor", "NVR_UID1_motion"): "binary_sensor.yard_motion",
                ("binary_sensor", "NVR_UID1_pet"): "binary_sensor.yard_animal",
+               ("binary_sensor", "NVR_UID2_motion"): "binary_sensor.attic_motion",
+               ("binary_sensor", "NVR_UID2_pet"): "binary_sensor.attic_animal",
+               ("binary_sensor", "NVR_UID2_person"): "binary_sensor.attic_person",
+               ("sensor", "NVR_UID2_day_night_state"): "sensor.attic_day_night_state",
                ("camera", "NVR_UID1_sub"): "camera.yard_fluent"}
         er.async_get = lambda hass: SimpleNamespace(async_get_entity_id=lambda dom, plat, uid: ids.get((dom, uid)))
 
@@ -108,7 +115,7 @@ async def main() -> None:
         async def targets(hass, view, kind, at):  # someone ticked the bell, people, motion and street cars; not yard cars
             asked.append((view["key"], kind))
             me = {"me": [(0, mine["pace"])]}
-            if view["key"] in ("spot", "pets"):
+            if view["key"] in ("spot", "pets", "attic"):
                 return me if kind in spot["picked"] else {}
             return {} if (view["key"], kind) == ("yard", "vehicle") else me
         prefs.async_pushers = targets
@@ -247,6 +254,40 @@ async def main() -> None:
         assert (await pets_run(0.9, {"animal"}))[3] == "", "nobody picked rats: the describer isn't asked about them"
         assert (await pets_run(0.9, set()))[3] == "-" and not calls, "nobody picked anything: left to unpushed.py"
         spot["picked"], spot["shown"] = set(), set()
+
+        # Every motion looked at (#63): the AI's answer, not the camera's tag, decides who is pushed
+        async def attic_run(eid, seen, picked, flip=False):
+            spot["picked"] = set(picked)
+            Path(d, "seen").write_text(json.dumps(seen))
+            if flip:
+                hass.states.async_set("sensor.attic_day_night_state", "night" if hass.states.get("sensor.attic_day_night_state")
+                                      and hass.states.get("sensor.attic_day_night_state").state == "day" else "day")
+            calls.clear()
+            hass.states.async_set(eid, "off")
+            await hass.async_block_till_done()
+            hass.states.async_set(eid, "on")
+            for _ in range(300):
+                if any(n == "keep" and "why" in c for n, c in calls):
+                    break
+                await asyncio.sleep(0.05)
+            why = next(c["why"] for n, c in calls if n == "keep" and "why" in c)
+            verdict = next((c for n, c in calls if n == "verdict"), None)
+            return [c["message"] for n, c in calls if n == "app"], why, verdict
+
+        rat, empty = {"person": "no", "vehicle": "no", "animal": "yes"}, {"person": "no", "vehicle": "no", "animal": "no"}
+        texts, why, verdict = await attic_run("binary_sensor.attic_motion", rat, {"animal"})
+        assert texts == ["A man is Motion here."] and why["saw"] == ["animal"] and why["look"] == "described", why
+        assert verdict["trigger"] == "Motion" and "flip" not in verdict, verdict
+        texts, why, _ = await attic_run("binary_sensor.attic_motion", empty, {"animal"})
+        assert (texts, why["saw"], why["alert"]) == ([], [], "nobody"), "nothing seen: no animal alert"
+        texts, why, _ = await attic_run("binary_sensor.attic_person", rat, {"animal"})
+        assert texts and why["saw"] == ["animal"], "the camera's person tag was wrong: still an animal alert"
+        assert (await attic_run("binary_sensor.attic_motion", empty, {"motion"}))[0], "nothing seen: those who pick motion get it"
+        texts, why, _ = await attic_run("binary_sensor.attic_motion", rat, set())
+        assert texts == [] and why["saw"] == ["animal"], "nobody picks anything: still looked at, for the feed"
+        assert (await attic_run("binary_sensor.attic_motion", empty, set(), flip=True))[2]["flip"] is True, "turned day or night"
+        spot["picked"] = set()
+        Path(d, "seen").unlink()
 
         got = await fire("binary_sensor.yard_person", 15)
         assert [n for n, _ in got] == ["verdict", "app", "keep"], got

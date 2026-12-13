@@ -409,6 +409,8 @@ const boxOf = (e, feed, vs, asked = new Set()) => {
 // the last together (a street's cars would chain a person in). A note goes to the latest moment begun by its
 // time: alerts keep theirs at the detection. No detection: one row, as before.
 const GAP = 45000, NOTE_LEAD = 3000;
+// What the AI saw where it looks at every motion (#63): a clip is filed under that too, whatever set the camera off
+const sawOf = (notes) => notes.flatMap((n) => n.why?.saw || []);
 function moments(e, dets) {
   const ms = [], last = {};
   for (const d of dets.filter((x) => x.ch === e.cam && x.start < e.end && x.end > e.start)) {
@@ -424,7 +426,7 @@ function moments(e, dets) {
   }
   return ms.map((m) => {
     const { notes } = m;
-    return { ...e, key: `${e.cam}:${m.at}:${m.kind}`, at: m.at, until: Math.min(m.until, e.end), split: true, tags: [m.kind], notes,
+    return { ...e, key: `${e.cam}:${m.at}:${m.kind}`, at: m.at, until: Math.min(m.until, e.end), split: true, tags: [...new Set([m.kind, ...sawOf(notes)])].sort(), notes,
       said: [...new Set(notes.filter((n) => n.text).map((n) => n.text))], events: [...new Set(notes.filter((n) => n.event).map((n) => n.event))] };
   });
 }
@@ -515,7 +517,7 @@ function mount(host, config) {
   // ---- data
   const toRec = (r) => {
     const notes = (r.notes || []).map((n) => ({ ...n, t: n.t * 1000 }));
-    return { id: r.id, cam: r.ch, start: Date.parse(r.start), end: Date.parse(r.end), tags: [...r.tags].sort(), untagged: r.untagged, notes,
+    return { id: r.id, cam: r.ch, start: Date.parse(r.start), end: Date.parse(r.end), tags: [...new Set([...r.tags, ...sawOf(notes)])].sort(), untagged: r.untagged, notes,
       said: [...new Set(notes.filter((n) => n.text).map((n) => n.text))], events: [...new Set(notes.filter((n) => n.event).map((n) => n.event))] };
   };
   // Home Assistant's history of each camera's detections (#48), kept as far back as its recorder keeps them
@@ -1299,7 +1301,9 @@ function mount(host, config) {
     $('#vcamline').innerHTML = `<i style="background:${camDot(v.ch)}"></i>${esc(c.name)} camera · ${v.box ? 'part of its picture, outlined' : 'its whole picture'}`;
     const seen = v.kinds.map((k) => `${KEMOJI[k] ? `${KEMOJI[k]} ` : ''}${KINDS[k]}`).join(', ');
     const alerts = !v.push ? 'Not set up to send alerts yet.'
-      : v.look === 'plain' ? 'In plain words, like “Person detected”.' : 'Described by AI: who or what, doing what.';
+      : v.look === 'plain' ? 'In plain words, like “Person detected”.' : v.every_motion
+        ? 'AI looks at every motion and says who or what it sees; that decides the alert, not the camera’s own guess.'
+        : 'Described by AI: who or what, doing what.';
     // a box's events: each happens when the camera sees its kind and the outlined part changes, plus a yes if it asks
     const evs = (v.events || []).map((x) => `<li><b>${esc(x.name)}</b>: ${x.ask ? `${v.box ? 'and ' : ''}AI answers yes to “${esc(x.ask)}”` : 'nothing more to check'}</li>`).join('');
     $('#vdl').innerHTML = v.box
@@ -1388,7 +1392,7 @@ function mount(host, config) {
 
   // ---- auto-tune (#3, standing since #19): admins only; the integration refuses everyone else too
   const tlist = $('#tlist');
-  const TMODES = { person: 'People', vehicle: 'Cars', animal: 'Animals' };
+  const TMODES = { person: 'People', vehicle: 'Cars', animal: 'Animals', motion: 'Motion' };
   const T = { cams: [], timer: null };
   const WHY = { over: 'false alarms over budget', quiet: 'a quiet week' };
   const tstat = (m) => {
@@ -1398,7 +1402,7 @@ function mount(host, config) {
   };
   function drawTune() {
     tlist.innerHTML = T.cams.map((c) => `<div class="tc"><h3>${esc(c.name)}</h3>`
-      + Object.entries(c.modes).map(([k, m]) => `<div class="tm"><span class="nm">${TMODES[k]}</span><span class="st">${esc(tstat(m))}</span></div>`).join('')
+      + Object.entries(c.modes).filter(([k, m]) => k !== 'motion' || m.budget != null).map(([k, m]) => `<div class="tm"><span class="nm">${TMODES[k]}</span><span class="st">${esc(tstat(m))}</span></div>`).join('')
       + '</div>').join('') || '<div class="end">No camera here can be tuned.</div>';
   }
   async function loadTune() {

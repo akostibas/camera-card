@@ -140,7 +140,7 @@ class Pace:
 def card_views(found: list[dict]) -> list[dict]:
     """The views (pushes.views) for the card, in its kinds: each can push what it covers."""
     return [{"key": e["key"], "ch": e["channel"], "name": e["title"], "kinds": [VIEW_KIND[k] for k in e["kinds"]],
-             "look": e.get("look", "describe")}
+             "look": e.get("look", "describe")} | ({"every_motion": True} if e.get("every_motion") else {})
             | ({"box": e["box"]} if "box" in e else {})
             | ({"events": [{k: v[k] for k in ("id", "name", "ask", "emoji", "from") if k in v} for v in e["events"]]} if "events" in e else {})
             for e in found]

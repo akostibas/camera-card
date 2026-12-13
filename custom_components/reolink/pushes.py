@@ -43,12 +43,14 @@ DESCRIBE_TIMEOUT = 60
 PICTURES = "alert-pictures"  # under the config folder, served only to those logged in (#58): not www/
 FRAMES = "camera-alert-frames"  # under the config folder: a view's pictures from its latest watch
 KEEP_PICTURES = 2 * 86400
+FLIP = 30  # seconds: a motion this near the camera turning day or night is likely that (attic, 2026-12: 10 of 15)
+VIEW_CARD = {"visitor": "doorbell"}  # a view's kind -> the card's
 
 
 # Every setting a view and its events can have: Save refuses others, so add new ones here (#56)
 VIEW_KEYS = ("camera", "channel", "name", "title", "watch", "captions", "look", "box", "ask_box", "events", "ask", "priority", "cooldown",
              "push", "scene", "actions_list", "tally", "max_actions", "action_min", "animals_list", "vehicles_list",
-             "vehicle_actions_list", "car_names", "door_check", "fallback", "state")
+             "vehicle_actions_list", "car_names", "door_check", "fallback", "state", "every_motion")
 EVENT_KEYS = ("name", "ask", "emoji", "from")
 
 
@@ -196,6 +198,11 @@ def views(settings: dict, names: dict | None = None, able: dict | None = None) -
     for e in found:
         e["watch"] = {k: e["watch"][k] for k in KINDS if k in e["watch"]}
         e["kinds"] = list(e["watch"])
+        if (section(settings).get(e["key"]) or {}).get("every_motion"):  # #63: the AI looks at every motion, not the camera's tags
+            if "box" in e or e["watch"].get("motion", 0) < 2:
+                errors.append(f"{e['key']}: every_motion needs a whole camera that watches motion for 2 seconds or more")
+            else:
+                e["every_motion"] = True
         if off := [k for k in e["captions"] if k not in e["kinds"]]:
             errors.append(f"{e['key']}: captions {', '.join(off)}, which it doesn't watch")
         if "box" not in e and "events" in e:  # its own kinds (#44), each asked of the model when its detection comes
@@ -342,6 +349,7 @@ def async_setup_pushes(hass, config_entry) -> None:
     busy: set[str] = set()  # one alert per view at a time; triggers meanwhile are the same moment, dropped
     cooling: dict[str, float] = {}  # view -> until when its alerts go out undescribed (#46)
     hosts: dict = {}  # the NVR, once set up
+    day_night: dict[int, str] = {}  # channel -> its day/night sensor
 
     def _read() -> dict:
         try:
@@ -552,11 +560,14 @@ def async_setup_pushes(hass, config_entry) -> None:
             busy.discard(e["key"])
 
     async def _alert(settings: dict, e: dict, trigger: str, at, camera: str | None, who: dict, cool: bool = False,
-                     wanted: list | None = None, who_by: dict | None = None) -> None:
-        """Describe and push a detection; `wanted` are the view's own events (#44) someone picked, asked in the same call."""
+                     wanted: list | None = None, who_by: dict | None = None, who_saw: dict | None = None) -> None:
+        """Describe and push a detection; `wanted` are the view's own events (#44) someone picked, asked in the same call.
+        who_saw (every_motion, #63): who picks each card kind; those pushed are picked by what the AI saw."""
         kind, wanted, who_by = KIND_OF[trigger], wanted or [], who_by or {}
-        # motion is never described, for now: the owner's call (2026-12-02), as it is mostly noise
-        plain = trigger == "Motion" or e["look"] == "plain" or settings.get("describing") is False or cool
+        # motion is described only where every motion is looked at (#63): elsewhere it is mostly noise (owner, 2026-12-02)
+        plain = (trigger == "Motion" and not who_saw) or e["look"] == "plain" or settings.get("describing") is False or cool
+        if who_saw is not None and plain:
+            who = who_saw.get(prefs.CARD_KIND[trigger], {})
         frames = await _watch(e, 0 if plain else e["watch"].get(kind, 0))
         snapshot = frames[0] if frames else None
         files = [] if plain else frames
@@ -564,11 +575,19 @@ def async_setup_pushes(hass, config_entry) -> None:
         # With no files (plain, or the camera not answering) this still runs, and words it without the model.
         out = await _describe(describer, e, trigger, files, [v["key"] for v in wanted] if files else ())
         text = said(out, e["title"])
+        saw = [k for k in ("person", "vehicle", "animal") if ((out or {}).get("seen") or {}).get(k) == "yes"]
+        if who_saw is not None and not plain:  # what the AI saw, else what set the camera off
+            who = {}
+            for k in saw or [prefs.CARD_KIND[trigger]]:
+                for u, g in who_saw.get(k, {}).items():
+                    who[u] = who.get(u, []) + g
         happened = event_labels(wanted, (out or {}).get("events") or {}, settings.get("thresholds") or {}) if files else []
         # Unseen motion has nothing to judge, and one picture can't show a car moving (the street's questions
         # ask that): a verdict on either would count a real one as a false alarm (seen 2026-12-03).
         if not (plain or (trigger == "Vehicle" and len(files) < 2)):
-            await _service(DOMAIN, "tuning_verdict", verdict_data(e["channel"], trigger, out), response=True)
+            flip = trigger == "Motion" and _flipped(e["channel"], at)
+            await _service(DOMAIN, "tuning_verdict", verdict_data(e["channel"], trigger, out) | ({"flip": True} if flip else {}),
+                           response=True)
         taken, to, sent = set(), set(), False
         for v, label in happened:  # each person gets the first of theirs: an event they picked before the kind
             mine = {u: g for u, g in who_by.get(v["id"], {}).items() if u not in taken}
@@ -591,13 +610,15 @@ def async_setup_pushes(hass, config_entry) -> None:
         for v, _ in happened:
             await _service(DOMAIN, "keep_description", {"channel": e["channel"], "time": at.isoformat(), "text": "", "event": v["id"]})
         # After the push, so it never delays it: the card shows the same words on this recording, and why (#24).
-        look = ("motion" if trigger == "Motion" else "plain" if e["look"] == "plain" else "off" if settings.get("describing") is False
+        look = ("motion" if trigger == "Motion" and who_saw is None else "plain" if e["look"] == "plain" else "off" if settings.get("describing") is False
                 else "cooldown" if cool else (out or {}).get("how", "described" if out else "failed"))
         pushed = rest or any(who_by.get(v["id"]) for v, _ in happened)
         why = {"view": e["key"], "kind": prefs.CARD_KIND[trigger], "look": look, "to": await prefs.async_names(hass, to),
                "alert": "sent" if sent else "burst" if pushed else await prefs.async_quiet(hass, e, prefs.CARD_KIND[trigger])}
         if wanted:
             why["checked"] = [v["id"] for v in wanted]
+        if who_saw is not None and not plain:
+            why["saw"] = saw  # the card files the clip under these (#63)
         await _service(DOMAIN, "keep_description", {"channel": e["channel"], "time": at.isoformat(), "text": text, "why": why})
         if sent and files:  # cooldown caps paid looks; one nobody got doesn't hold back the next
             cooling[e["key"]] = time.time() + e["cooldown"]
@@ -606,6 +627,8 @@ def async_setup_pushes(hass, config_entry) -> None:
         """Alert if anyone pushes this; otherwise unpushed.py, asking the same question, describes it for the card."""
         if "box" in e:
             return await _run_box(settings, e, trigger, at, camera)
+        if e.get("every_motion"):
+            return await _run_every(settings, e, trigger, at, camera)
         try:
             who = await prefs.async_pushers(hass, e, prefs.CARD_KIND[trigger], at)
             who_by, wanted = await prefs.async_event_wants(hass, e, KIND_OF[trigger], at)
@@ -624,6 +647,33 @@ def async_setup_pushes(hass, config_entry) -> None:
             await _alert(settings, e, trigger, at, camera, who, time.time() < cooling.get(e["key"], 0), wanted, who_by)
         finally:
             busy.discard(e["key"])
+
+    async def _run_every(settings: dict, e: dict, trigger: str, at, camera: str | None) -> None:
+        """Every motion, and the camera's own tags, described (#63), whoever picks what: the AI decides what it was."""
+        try:
+            who_saw = {VIEW_CARD.get(k, k): await prefs.async_pushers(hass, e, VIEW_CARD.get(k, k), at) for k in e["kinds"]}
+            who_by, wanted = {}, []
+            for k in {"person", "vehicle", "animal"} & set(e["kinds"]):
+                b, w = await prefs.async_event_wants(hass, e, k, at)
+                who_by, wanted = who_by | b, wanted + w
+        except Exception as err:  # noqa: BLE001
+            log.warning("Alert %s: couldn't tell whose phones want it: %s", e["key"], err)
+            return
+        for w in (*who_saw.values(), *who_by.values()):
+            if w:
+                pace.heard(w, time.time())
+        if e["key"] in busy:
+            return  # the same moment: the camera's motion and its tags come together
+        busy.add(e["key"])
+        try:
+            await _alert(settings, e, trigger, at, camera, {}, time.time() < cooling.get(e["key"], 0), wanted, who_by, who_saw)
+        finally:
+            busy.discard(e["key"])
+
+    def _flipped(ch: int, at) -> bool:
+        """Whether the camera turned day or night within FLIP seconds of this moment (#63)."""
+        st = hass.states.get(day_night.get(ch) or "")
+        return bool(st and abs((st.last_changed - at).total_seconds()) <= FLIP)
 
     async def _start() -> None:
         settings = await hass.async_add_executor_job(_read)
@@ -646,6 +696,8 @@ def async_setup_pushes(hass, config_entry) -> None:
                 log.error("%s: %s: the NVR has no channel %s", SETTINGS_FILE, e["key"], e["channel"])
                 continue
             camera = _entity("camera", e["channel"], "sub") or _entity("camera", e["channel"], "main")
+            if dn := _entity("sensor", e["channel"], "day_night_state"):
+                day_night[e["channel"]] = dn
             sensors = {}
             for kind in e["kinds"]:
                 if sensor := _entity("binary_sensor", e["channel"], KINDS[kind][0]):

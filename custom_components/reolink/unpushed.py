@@ -21,7 +21,7 @@ def plan(view: dict | None, trigger: str, tuning: bool, alerted: bool) -> tuple[
 
     view: the one this detection belongs to (pushes.views), if any. alerted: someone pushes it, so the alert
     describes and judges it."""
-    if alerted or not view:
+    if alerted or not view or view.get("every_motion"):  # every_motion: pushes.py describes all of it (#63)
         return None
     kind = trigger.lower()
     if kind in view["captions"]:
@@ -105,7 +105,7 @@ def async_setup_unpushed(hass) -> None:
         api = get_host(hass, hass.config_entries.async_loaded_entries(DOMAIN)[0].entry_id).api
         view = route(views(settings, camera_names(api), detects(api))[0], ch, trigger.lower())
         try:  # the same question pushes.py asks, so exactly one of them describes it
-            alerted = bool(view and (await prefs.async_push_targets(hass, view, prefs.CARD_KIND[trigger], at=at)
+            alerted = bool(view and (view.get("every_motion") or await prefs.async_push_targets(hass, view, prefs.CARD_KIND[trigger], at=at)
                                      or (await prefs.async_event_wants(hass, view, trigger.lower(), at))[1]))
         except Exception as err:  # noqa: BLE001 - then pushes.py doesn't alert either
             log.warning("Unpushed ch %s %s: couldn't tell who pushes it: %s", ch, trigger, err)
