@@ -1,6 +1,6 @@
 """Described alerts on a real Home Assistant event bus, with the NVR, keyframes, model and phones faked. Free.
 
-  uv run --no-project --python 3.14 --with homeassistant==2026.11.3 --with reolink-aio==0.23.0 \
+  uv run --no-project --python 3.14 --with homeassistant==2026.12.2 --with reolink-aio==0.23.3 \
       --with numpy --with av --with PyTurboJPEG --with ha-ffmpeg python custom_components/test_pushes.py
 A real bus runs a handler not marked @callback in a worker thread: a fake one hid that, and no alert went out.
 """
@@ -27,7 +27,8 @@ views:
   yard: {{camera: Yard, watch: {{person: 1, vehicle: 1, motion: 0}}, cooldown: 1}}
   spot: {{camera: Doorbell, name: Our spot, box: [0, 0.5, 0.5, 1], watch: {{vehicle: 1}}, cooldown: 0, events: {{
     moved: {{name: Something moved in our spot}}, parks: {{name: A car parks in our spot, ask: "Parking here?"}}}}}}
-  pets: {{camera: Yard, watch: {{animal: 1}}, cooldown: 0, events: {{rat: {{name: Rat, from: animal, ask: "A rat?"}}}}}}
+  pets: {{camera: Yard, watch: {{animal: 1}}, cooldown: 0, events: {{rat: {{name: Rat, from: animal, ask: "A rat?"}},
+    bug: {{name: Bugs, from: animal, ask: "A bug?", silence: true}}}}}}
   attic: {{camera: Attic, watch: {{person: 2, animal: 2, motion: 2}}, cooldown: 0, every_motion: true}}
 thresholds: {{sure: 0.5, maybe: 0.3}}
 """
@@ -128,6 +129,8 @@ async def main() -> None:
         async def shown(hass, view):
             return spot["shown"] if view["key"] in ("spot", "pets") else set()
         prefs.async_shown = shown
+        stored = {}  # each person's saved groups, as far as silencing (bugs) goes
+        prefs._store = lambda hass: SimpleNamespace(async_load=lambda: asyncio.sleep(0, stored))
 
         async def quiet(hass, view, kind):
             return "nobody"
@@ -253,6 +256,15 @@ async def main() -> None:
         assert (texts, evs, q, why["alert"]) == ([], ["pets.rat"], "rat", "nobody"), "in a feed only: asked and kept, not pushed"
         assert (await pets_run(0.9, {"animal"}))[3] == "", "nobody picked rats: the describer isn't asked about them"
         assert (await pets_run(0.9, set()))[3] == "-" and not calls, "nobody picked anything: left to unpushed.py"
+
+        # A kind people silence (bugs): a sure yes takes it out of Animals for those groups only
+        stored["me"] = {"groups": [{"name": "G", "views": ["pets"], "feed": [], "push": ["animal"], "silence": ["pets.bug"]}]}
+        texts, evs, why, q = await pets_run(0.9, {"animal"})
+        assert (texts, evs, q, why["alert"], why["silenced"]) == ([], ["pets.bug"], "bug", "silenced", ["pets.bug"]), why
+        assert (await pets_run(0.4, {"animal"}))[:2] == (["A man is Animal here."], []), "a maybe bug is still an animal"
+        stored.clear()
+        texts, evs, _, q = await pets_run(0.9, {"animal"})
+        assert (texts, evs, q) == (["A man is Animal here."], [], ""), "nobody silences bugs: not asked, an animal"
         spot["picked"], spot["shown"] = set(), set()
 
         # Every motion looked at (#63): the AI's answer, not the camera's tag, decides who is pushed
