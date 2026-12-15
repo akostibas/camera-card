@@ -277,4 +277,4 @@ views:
     # neither pushed nor in their feed. Asked only when someone silences it.
     events:
       rat: {name: Rat, from: animal, ask: "Is a rat or mouse visible in any image?", emoji: 🐀}
-      bug: {name: Bugs, from: animal, silence: true, emoji: 🐛, ask: "Is what moves only an insect or moth near the lens: a small bright or blurry blob, not an animal on the ground?"}
+      bug: {name: Bugs, from: animal, silence: true, emoji: 🐛, ask: "Is the only thing moving a bright, shapeless, out-of-focus blob flying close in front of the lens, like an insect lit up by the camera's light, with no animal walking anywhere in the picture?"}
