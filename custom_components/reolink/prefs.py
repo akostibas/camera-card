@@ -76,9 +76,10 @@ def clean(body) -> dict:
         pace = g.get("pace") or "all"
         if pace not in PACES:
             raise ValueError(f"pace: one of {', '.join(PACES)}")
+        silence = _kinds(g.get("silence"), ())
         out.append({"name": str(g["name"]).strip()[:NAME_MAX] or "Cameras", "views": views,
                     "feed": _kinds(g["feed"], KINDS), "push": _kinds(g.get("push"), PUSH_KINDS)}
-                   | ({"when": when} if when else {}) | ({"pace": pace} if pace != "all" else {}) | ({"cams": cams} if cams else {}))
+                   | ({"silence": silence} if silence else {}) | ({"when": when} if when else {}) | ({"pace": pace} if pace != "all" else {}) | ({"cams": cams} if cams else {}))
     return {"groups": out}
 
 
@@ -102,6 +103,17 @@ def pushing(prefs: dict, view: dict, kind: str, at=None) -> list[tuple[int, str]
     return [(i, g.get("pace", "all")) for i, g in enumerate((prefs or {}).get("groups") or [])
             if kind in g.get("push", []) and in_when(upgrade(g).get("when"), at)
             and (view["key"] in g.get("views", []) or view["channel"] in g.get("cams", []))]  # COMPAT: cams, as clean's
+
+
+def silencing(prefs: dict, view: dict, event: str) -> set[int]:
+    """Each group holding this view that silences this event (a bug): a sure yes takes it out of the group's kind."""
+    return {i for i, g in enumerate((prefs or {}).get("groups") or [])
+            if event in g.get("silence", []) and view["key"] in g.get("views", [])}
+
+
+def unsilenced(who: dict, hush: dict) -> dict:
+    """who ({user: [(group, pace)]}) without the groups hush ({user: groups}) silences."""
+    return {u: k for u, gs in who.items() if (k := [x for x in gs if x[0] not in hush.get(u, ())])}
 
 
 def wants_push(prefs: dict, view: dict, kind: str, at=None) -> bool:
@@ -142,7 +154,7 @@ def card_views(found: list[dict]) -> list[dict]:
     return [{"key": e["key"], "ch": e["channel"], "name": e["title"], "kinds": [VIEW_KIND[k] for k in e["kinds"]],
              "look": e.get("look", "describe")} | ({"every_motion": True} if e.get("every_motion") else {})
             | ({"box": e["box"]} if "box" in e else {})
-            | ({"events": [{k: v[k] for k in ("id", "name", "ask", "emoji", "from") if k in v} for v in e["events"]]} if "events" in e else {})
+            | ({"events": [{k: v[k] for k in ("id", "name", "ask", "emoji", "from", "silence") if k in v} for v in e["events"]]} if "events" in e else {})
             for e in found]
 
 
@@ -171,14 +183,18 @@ async def async_pushers(hass, view: dict, kind: str, at=None) -> dict[str, list[
     return {uid: g for uid, p in users.items() if (g := pushing(p, view, kind, local))}
 
 
-async def async_event_wants(hass, view: dict, kind: str, at=None) -> tuple[dict, list[dict]]:
-    """A view's own events from this detection kind (#44): (event id -> who pushes it, those anyone pushes or shows)."""
+async def async_event_wants(hass, view: dict, kind: str, at=None) -> tuple[dict, list[dict], dict]:
+    """A view's own events from this detection kind (#44): (event id -> who pushes it, those anyone pushes, shows
+    or silences, event id -> {user: groups that silence it})."""
     evs = [v for v in view.get("events") or [] if v.get("from") == kind and "box" not in view]
     if not evs:
-        return {}, []
+        return {}, [], {}
     who_by = {v["id"]: await async_pushers(hass, view, v["id"], at) for v in evs}
     shown = await async_shown(hass, view)
-    return who_by, [v for v in evs if who_by[v["id"]] or v["id"] in shown]
+    users = await _store(hass).async_load() or {}
+    hush = {v["id"]: h for v in evs if v.get("silence")
+            and (h := {u: s for u, p in users.items() if (s := silencing(p, view, v["id"]))})}
+    return who_by, [v for v in evs if who_by[v["id"]] or v["id"] in shown or v["id"] in hush], hush
 
 
 async def async_quiet(hass, view: dict, kind: str) -> str:
@@ -360,5 +376,12 @@ if __name__ == "__main__":  # python3 prefs.py
     p = clean({"groups": [{"name": "Mail", "views": ["mail"], "feed": ["mail.opened", "person", "nope", "mail.Bad"], "push": ["mail.opened"]}]})
     assert p["groups"][0]["feed"] == ["person", "mail.opened"] and p["groups"][0]["push"] == ["mail.opened"], p
     assert pushing(p, {"key": "mail", "channel": 5}, "mail.opened") == [(0, "all")]
+    p = clean({"groups": [{"name": "G", "views": ["garage"], "feed": ["animal"], "push": ["animal"], "silence": ["garage.bug", "nope"]},
+                          {"name": "H", "views": ["garage"], "feed": [], "push": ["animal"]}]})
+    assert p["groups"][0]["silence"] == ["garage.bug"] and "silence" not in p["groups"][1], p
+    garage = {"key": "garage", "channel": 0}
+    assert silencing(p, garage, "garage.bug") == {0} and silencing(p, yard, "garage.bug") == set()
+    assert unsilenced({"me": [(0, "all"), (1, "all")], "you": [(0, "fewer")]}, {"me": {0}, "you": {0}}) == {"me": [(1, "all")]}, \
+        "a group that silences bugs drops out; my other group still pushes the animal"
     assert set(CARD_KIND.values()) == set(VIEW_KIND.values()) == set(PUSH_KINDS)
     print("ok")

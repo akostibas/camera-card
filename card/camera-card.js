@@ -224,6 +224,8 @@ svg.f{fill:currentColor;stroke:none}
 .pk td{padding:3px 4px;border-top:.5px solid var(--sep)}
 .pk td+td{text-align:center}
 .pnote{font-size:12px;color:var(--mut);padding:6px 4px 0}
+.phush{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:0 8px;margin-top:10px;font-size:14px;cursor:pointer}
+.phush small{grid-column:2;font-size:12px;color:var(--mut)}
 .ck{width:24px;height:24px;border-radius:6px;border:2px solid var(--mut);display:inline-grid;place-items:center;vertical-align:middle}
 .ck[aria-pressed=true]{background:var(--acc);border-color:var(--acc)}
 .ck[aria-pressed=true]::after{content:"";width:10px;height:5px;border:2px solid #fff;border-top:0;border-right:0;transform:translateY(-1px) rotate(-45deg)}
@@ -378,18 +380,19 @@ function viewsFor(server, chs, nameOf) {
 // A clip's kinds are its camera's own view's; a box's event (#47), "view.event", is that boxed view's.
 const viewOf = (vs, ch, k) => (k.includes('.') ? vs.find((v) => v.key === k.split('.')[0])
   : vs.find((v) => v.ch === ch && !v.box && v.kinds.includes(k)) || vs.find((v) => v.ch === ch && !v.box));
-// What a view offers to pick: a boxed view its events, any other the camera's kinds and its own (#44)
-const offers = (v) => [...v.box ? [] : v.kinds, ...(v.events || []).map((x) => x.id)];
+// What a view offers to pick: a boxed view its events, any other the camera's kinds and its own (#44).
+// A kind people only silence (bugs) isn't one: it's a group's checkbox instead.
+const offers = (v) => [...v.box ? [] : v.kinds, ...(v.events || []).filter((x) => !x.silence).map((x) => x.id)];
 // Saved groups, minus views that are gone. A view can be in several groups (#37); nothing saved yet is one
 // group with every view, and a view in no group shows and pushes nothing (the palette marks it).
 function groupsFor(prefs, vs) {
   const keys = vs.map((v) => v.key), saved = prefs?.groups || [];
-  if (!saved.length) return [{ name: 'All cameras', feed: [...FEED_DEFAULT], push: [], views: [...keys] }];
+  if (!saved.length) return [{ name: 'All cameras', feed: [...FEED_DEFAULT], push: [], silence: [], views: [...keys] }];
   return saved.map((g) => {
     const views = (g.views || []).filter((k) => keys.includes(k));
     // COMPAT: remove after 2027-01-03 (groups of cameras, saved before views): each takes its cameras' views
     for (const v of vs) if ((g.cams || []).includes(v.ch) && !views.includes(v.key)) views.push(v.key);
-    return { name: g.name, feed: [...g.feed], push: [...g.push || []], views, pace: g.pace || 'all', ...g.when ? { when: copyWhen(g.when) } : {} };
+    return { name: g.name, feed: [...g.feed], push: [...g.push || []], silence: [...g.silence || []], views, pace: g.pace || 'all', ...g.when ? { when: copyWhen(g.when) } : {} };
   });
 }
 const copyWhen = (w) => w.map((r) => ({ days: [...r.days], ...r.hours ? { hours: [...r.hours] } : {} }));
@@ -397,6 +400,20 @@ const copyWhen = (w) => w.map((r) => ({ days: [...r.days], ...r.hours ? { hours:
 function feedOf(gs) {
   const m = new Map();
   for (const g of gs) for (const v of g.views) m.set(v, new Set([...m.get(v) || [], ...g.feed]));
+  return m;
+}
+// The kinds people only silence (bugs) a group's views offer, by name: one checkbox each, covering every view's.
+// A view added later to a group that silences them is silenced too.
+function hushes(g, vs) {
+  const m = new Map();
+  for (const v of vs) if (g.views.includes(v.key)) for (const x of v.events || []) if (x.silence) m.set(x.name, [...m.get(x.name) || [], x]);
+  return [...m].map(([name, evs]) => ({ name, emoji: evs.find((x) => x.emoji)?.emoji || '', ids: evs.map((x) => x.id), on: evs.some((x) => (g.silence || []).includes(x.id)) }));
+}
+const withHush = (g, vs) => ({ ...g, silence: hushes(g, vs).filter((h) => h.on).flatMap((h) => h.ids) });
+// Each view's silenced kinds (bugs): those every one of its groups silences, as any other group still shows them
+function hushOf(gs) {
+  const m = new Map();
+  for (const g of gs) for (const v of g.views) m.set(v, m.has(v) ? new Set([...m.get(v)].filter((x) => (g.silence || []).includes(x))) : new Set(g.silence || []));
   return m;
 }
 // The box events a clip is in this feed for, and their view: the clip is named and worded as those (#47)
@@ -440,6 +457,7 @@ const ALERTED = {
   hours: (w, vn) => `Not alerted: no one gets ${ONE[w.kind] || w.kind} alerts from ${vn} at this day and time (Settings › My feed)`,
   nobody: (w, vn) => `Not alerted: no one gets ${ONE[w.kind] || w.kind} alerts from ${vn} (Settings › My feed)`,
   no_view: (w) => `Not alerted: no view watches for a ${ONE[w.kind] || w.kind} on this camera`,
+  silenced: (w) => `Not alerted: AI saw ${(w.silenced || []).map((x) => (EVN.get(x) || x).toLowerCase()).join(', ')}, which everyone who gets these silences (Settings › My feed)`,
 };
 const LOOKED = {
   described: 'Described by AI',
@@ -490,7 +508,8 @@ function whyLines(notes, events, vs) {
   return [...by].map(([view, lines]) => ({ view, lines }));
 }
 // A camera no view knows yet still shows, rather than be lost
-const shown = (e, feed, vs) => kindsOf(e).some((k) => { const v = viewOf(vs, e.cam, k); return v ? !!feed.get(v.key)?.has(k) : true; });
+const shown = (e, feed, vs, hush = new Map()) => !(e.events || []).some((x) => hush.get(x.split('.')[0])?.has(x))
+  && kindsOf(e).some((k) => { const v = viewOf(vs, e.cam, k); return v ? !!feed.get(v.key)?.has(k) : true; });
 
 class CameraCard extends HTMLElement {
   setConfig(config) { this._config = config || {}; }
@@ -541,10 +560,10 @@ function mount(host, config) {
       .flatMap((e) => moments(e, dets)).sort((a, b) => a.at - b.at);
     S.byId = new Map(events.map((e) => [e.key, e]));
     // A kind chip asks for those clips, so it overrides the settings; otherwise the settings hide what they hide.
-    const fd = feedOf(S.groups);
+    const fd = feedOf(S.groups), hush = hushOf(S.groups);
     for (const e of events) e.box = boxOf(e, fd, S.views, S.tags);
-    S.hidden = !S.tags.size && !S.showHidden ? events.filter((e) => !shown(e, fd, S.views)) : [];
-    S.all = events.filter((e) => S.tags.size ? [...e.tags, ...e.events].some((k) => S.tags.has(k)) : S.showHidden || shown(e, fd, S.views));
+    S.hidden = !S.tags.size && !S.showHidden ? events.filter((e) => !shown(e, fd, S.views, hush)) : [];
+    S.all = events.filter((e) => S.tags.size ? [...e.tags, ...e.events].some((k) => S.tags.has(k)) : S.showHidden || shown(e, fd, S.views, hush));
   }
   // The integration hands out recordings in 5-minute slices; the NVR's own files are what count.
   // A motion file is one event: merge its slices and their tags. An always-save file (about an hour,
@@ -1175,7 +1194,7 @@ function mount(host, config) {
   tabsEl.addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) showTab(b.dataset.tab); });
   $('#bset').innerHTML = svg('tune'); $('#sclose').innerHTML = svg('x');
   $('#bset').addEventListener('click', () => {
-    draft = S.groups.map((g) => ({ ...g, views: [...g.views], feed: [...g.feed], push: [...g.push], ...g.when ? { when: copyWhen(g.when) } : {} }));
+    draft = S.groups.map((g) => ({ ...g, views: [...g.views], feed: [...g.feed], push: [...g.push], silence: [...g.silence], ...g.when ? { when: copyWhen(g.when) } : {} }));
     drawPrefs(); setEl.hidden = false; showTab('prefs');
   });
   $('#sclose').addEventListener('click', () => { closeInfo(); setEl.hidden = true; showTab('prefs'); });
@@ -1211,6 +1230,8 @@ function mount(host, config) {
           + `<td><button class="ck" data-col="push" data-kind="${esc(k)}" aria-pressed="${g.push.includes(k)}" aria-label="Push ${esc(kname(k))} to my phone"`
           + `${canPush(g).has(k) ? '' : ' disabled'}></button></td></tr>`).join('')
         + '</tbody></table>' : '')
+      + hushes(g, S.views).map((h) => `<label class="phush"><button class="ck" data-hush="${esc(h.name)}" aria-pressed="${h.on}"></button>`
+        + `Silence ${esc(h.name.toLowerCase())}${h.emoji ? ` ${esc(h.emoji)}` : ''}<small>When AI is sure it saw one, it doesn't alert or show in the feed</small></label>`).join('')
       + (canPush(g).size ? when(g) : '')
       + (rows(g).some((k) => k !== 'sched' && !canPush(g).has(k)) ? '<div class="pnote">Greyed out: a view here isn\'t set up to send alerts yet.</div>' : '')
       + '</div>').join('')
@@ -1248,11 +1269,11 @@ function mount(host, config) {
   });
   // Names are typed into inputs that aren't redrawn: read them back before anything redraws.
   const keepNames = () => plist.querySelectorAll('.pg header input').forEach((x, i) => { draft[i].name = x.value; });
-  const newGroup = (views = []) => { draft.push({ name: `Group ${draft.length + 1}`, views, feed: [...FEED_DEFAULT], push: [], pace: 'all' }); };
+  const newGroup = (views = []) => { draft.push({ name: `Group ${draft.length + 1}`, views, feed: [...FEED_DEFAULT], push: [], silence: [], pace: 'all' }); };
   // A view alerts on what it covers, once the household's alert settings word it (the integration's views).
   const canPush = (g) => new Set(S.views.filter((v) => v.push && g.views.includes(v.key)).flatMap(offers));
   plist.addEventListener('click', (e) => {
-    const k = e.target.closest('[data-kind]'), d = e.target.closest('[data-del]'), r = e.target.closest('[data-rm]');
+    const k = e.target.closest('[data-kind]'), d = e.target.closest('[data-del]'), r = e.target.closest('[data-rm]'), hb = e.target.closest('[data-hush]');
     const day = e.target.closest('[data-day]'), unline = e.target.closest('[data-unline]'), add = e.target.closest('[data-addline]');
     const sg = draft[+e.target.closest('.pg')?.dataset.g], at = +e.target.closest('.pline')?.dataset.r;
     if (day) {
@@ -1274,6 +1295,10 @@ function mount(host, config) {
       const g = draft[+r.closest('.pg').dataset.g];
       g.views = g.views.filter((x) => x !== r.dataset.rm);
       drawPrefs();
+    } else if (hb) {
+      const h = hushes(sg, S.views).find((x) => x.name === hb.dataset.hush);
+      sg.silence = h.on ? sg.silence.filter((x) => !h.ids.includes(x)) : [...sg.silence, ...h.ids];
+      hb.setAttribute('aria-pressed', !h.on);
     } else if (k) {
       const f = draft[+k.closest('.pg').dataset.g][k.dataset.col], x = k.dataset.kind;
       f.includes(x) ? f.splice(f.indexOf(x), 1) : f.push(x);
@@ -1382,7 +1407,7 @@ function mount(host, config) {
     keepNames();
     const b = $('#psave'); b.disabled = true;
     try {
-      S.prefs = await host.hass.callApi('POST', 'reolink/prefs', { groups: draft });
+      S.prefs = await host.hass.callApi('POST', 'reolink/prefs', { groups: draft.map((g) => withHush(g, S.views)) });
       S.groups = groupsFor(S.prefs, S.views);
       setEl.hidden = true; S.showHidden = false;
       await rebuild();

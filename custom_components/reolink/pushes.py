@@ -51,7 +51,7 @@ VIEW_CARD = {"visitor": "doorbell"}  # a view's kind -> the card's
 VIEW_KEYS = ("camera", "channel", "name", "title", "watch", "captions", "look", "box", "ask_box", "events", "ask", "priority", "cooldown",
              "push", "scene", "actions_list", "tally", "max_actions", "action_min", "animals_list", "vehicles_list",
              "vehicle_actions_list", "car_names", "door_check", "fallback", "state", "every_motion")
-EVENT_KEYS = ("name", "ask", "emoji", "from")
+EVENT_KEYS = ("name", "ask", "emoji", "from", "silence")
 
 
 def unknown(where: str, cfg: dict, known: tuple, errors: list[str]) -> None:
@@ -173,6 +173,8 @@ def views(settings: dict, names: dict | None = None, able: dict | None = None) -
             e |= {"box": box, "events": events, "captions": {}}  # the camera's own view captions
             if any("from" in v for v in events):
                 errors.append(f"{key}: from is for a view without a box: a box's events come from what it watches")
+            if any(v.get("silence") for v in events):
+                errors.append(f"{key}: silence is for a view without a box: it takes a detection out of its kind")
         elif "events" in cfg and not old:
             e["events"] = box_events(key, cfg, e["title"], errors)
         for k, sec in (watch or {}).items():
@@ -243,12 +245,13 @@ def box_events(key: str, cfg: dict, title: str, errors: list[str]) -> list[dict]
                 errors.append(f"{key}: event {k}: emoji is one emoji, not {emoji}")
                 emoji = ""
             out.append({"key": str(k), "id": f"{key}.{k}", "name": str(ev["name"]).strip(), "ask": ask or None}
-                       | ({"emoji": emoji} if emoji else {}) | src)
+                       | ({"emoji": emoji} if emoji else {}) | src | ({"silence": True} if ev.get("silence") else {}))
     return out
 
 
 def event_labels(wanted: list[dict], chance: dict, t: dict) -> list[tuple[dict, str]]:
-    """(event, what its push says) for each the model said yes to: "Rat", or "Maybe a rat" when it's less sure (#44)."""
+    """(event, what its push says) for each the model said yes to: "Rat", or "Maybe a rat" when it's less sure (#44).
+    One people silence (a bug) needs a sure yes: a maybe stays its kind, so a real animal isn't lost."""
     out = []
     for v in wanted:
         p = chance.get(v["key"])
@@ -256,7 +259,7 @@ def event_labels(wanted: list[dict], chance: dict, t: dict) -> list[tuple[dict, 
             continue
         if p >= t.get("sure", 0.5):
             out.append((v, v["name"]))
-        elif p >= t.get("maybe", 0.3):
+        elif p >= t.get("maybe", 0.3) and not v.get("silence"):
             name = v["name"][:1].lower() + v["name"][1:]
             out.append((v, f"Maybe {'an' if name[:1] in 'aeiou' else 'a'} {name}"))
     return out
@@ -560,10 +563,11 @@ def async_setup_pushes(hass, config_entry) -> None:
             busy.discard(e["key"])
 
     async def _alert(settings: dict, e: dict, trigger: str, at, camera: str | None, who: dict, cool: bool = False,
-                     wanted: list | None = None, who_by: dict | None = None, who_saw: dict | None = None) -> None:
+                     wanted: list | None = None, who_by: dict | None = None, who_saw: dict | None = None, hush: dict | None = None) -> None:
         """Describe and push a detection; `wanted` are the view's own events (#44) someone picked, asked in the same call.
-        who_saw (every_motion, #63): who picks each card kind; those pushed are picked by what the AI saw."""
-        kind, wanted, who_by = KIND_OF[trigger], wanted or [], who_by or {}
+        who_saw (every_motion, #63): who picks each card kind; those pushed are picked by what the AI saw.
+        hush: event id -> {user: groups} that silence it; a sure yes takes it out of those groups' push."""
+        kind, wanted, who_by, hush = KIND_OF[trigger], wanted or [], who_by or {}, hush or {}
         # motion is described only where every motion is looked at (#63): elsewhere it is mostly noise (owner, 2026-12-02)
         plain = (trigger == "Motion" and not who_saw) or e["look"] == "plain" or settings.get("describing") is False or cool
         if who_saw is not None and plain:
@@ -576,12 +580,23 @@ def async_setup_pushes(hass, config_entry) -> None:
         out = await _describe(describer, e, trigger, files, [v["key"] for v in wanted] if files else ())
         text = said(out, e["title"])
         saw = [k for k in ("person", "vehicle", "animal") if ((out or {}).get("seen") or {}).get(k) == "yes"]
-        if who_saw is not None and not plain:  # what the AI saw, else what set the camera off
-            who = {}
-            for k in saw or [prefs.CARD_KIND[trigger]]:
-                for u, g in who_saw.get(k, {}).items():
-                    who[u] = who.get(u, []) + g
         happened = event_labels(wanted, (out or {}).get("events") or {}, settings.get("thresholds") or {}) if files else []
+        silenced = [v for v, _ in happened if v["id"] in hush]
+
+        def unheard(w: dict, k: str) -> dict:  # a bug silences its kind (animal) only, not a person seen with it
+            for v in silenced:
+                w = prefs.unsilenced(w, hush[v["id"]]) if VIEW_CARD.get(v["from"], v["from"]) == k else w
+            return w
+
+        heard = who
+        if who_saw is not None and not plain:  # what the AI saw, else what set the camera off
+            heard, who = {}, {}
+            for k in saw or [prefs.CARD_KIND[trigger]]:
+                for w, into in ((who_saw.get(k, {}), heard), (unheard(who_saw.get(k, {}), k), who)):
+                    for u, g in w.items():
+                        into[u] = into.get(u, []) + g
+        else:
+            who = unheard(who, prefs.CARD_KIND[trigger])
         # Unseen motion has nothing to judge, and one picture can't show a car moving (the street's questions
         # ask that): a verdict on either would count a real one as a false alarm (seen 2026-12-03).
         if not (plain or (trigger == "Vehicle" and len(files) < 2)):
@@ -616,7 +631,10 @@ def async_setup_pushes(hass, config_entry) -> None:
                 else "cooldown" if cool else (out or {}).get("how", "described" if out else "failed"))
         pushed = rest or any(who_by.get(v["id"]) for v, _ in happened)
         why = {"view": e["key"], "kind": prefs.CARD_KIND[trigger], "look": look, "to": await prefs.async_names(hass, to),
-               "alert": "sent" if sent else "burst" if pushed else await prefs.async_quiet(hass, e, prefs.CARD_KIND[trigger])}
+               "alert": "sent" if sent else "burst" if pushed else "silenced" if heard and not who
+               else await prefs.async_quiet(hass, e, prefs.CARD_KIND[trigger])}
+        if silenced:
+            why["silenced"] = [v["id"] for v in silenced]
         if wanted:
             why["checked"] = [v["id"] for v in wanted]
         if who_saw is not None and not plain:
@@ -633,7 +651,7 @@ def async_setup_pushes(hass, config_entry) -> None:
             return await _run_every(settings, e, trigger, at, camera)
         try:
             who = await prefs.async_pushers(hass, e, prefs.CARD_KIND[trigger], at)
-            who_by, wanted = await prefs.async_event_wants(hass, e, KIND_OF[trigger], at)
+            who_by, wanted, hush = await prefs.async_event_wants(hass, e, KIND_OF[trigger], at)
         except Exception as err:  # noqa: BLE001
             log.warning("Alert %s: couldn't tell whose phones want it: %s", e["key"], err)
             return
@@ -646,7 +664,7 @@ def async_setup_pushes(hass, config_entry) -> None:
             return
         busy.add(e["key"])
         try:
-            await _alert(settings, e, trigger, at, camera, who, time.time() < cooling.get(e["key"], 0), wanted, who_by)
+            await _alert(settings, e, trigger, at, camera, who, time.time() < cooling.get(e["key"], 0), wanted, who_by, hush=hush)
         finally:
             busy.discard(e["key"])
 
@@ -654,10 +672,10 @@ def async_setup_pushes(hass, config_entry) -> None:
         """Every motion, and the camera's own tags, described (#63), whoever picks what: the AI decides what it was."""
         try:
             who_saw = {VIEW_CARD.get(k, k): await prefs.async_pushers(hass, e, VIEW_CARD.get(k, k), at) for k in e["kinds"]}
-            who_by, wanted = {}, []
+            who_by, wanted, hush = {}, [], {}
             for k in {"person", "vehicle", "animal"} & set(e["kinds"]):
-                b, w = await prefs.async_event_wants(hass, e, k, at)
-                who_by, wanted = who_by | b, wanted + w
+                b, w, h = await prefs.async_event_wants(hass, e, k, at)
+                who_by, wanted, hush = who_by | b, wanted + w, hush | h
         except Exception as err:  # noqa: BLE001
             log.warning("Alert %s: couldn't tell whose phones want it: %s", e["key"], err)
             return
@@ -668,7 +686,7 @@ def async_setup_pushes(hass, config_entry) -> None:
             return  # the same moment: the camera's motion and its tags come together
         busy.add(e["key"])
         try:
-            await _alert(settings, e, trigger, at, camera, {}, time.time() < cooling.get(e["key"], 0), wanted, who_by, who_saw)
+            await _alert(settings, e, trigger, at, camera, {}, time.time() < cooling.get(e["key"], 0), wanted, who_by, who_saw, hush)
         finally:
             busy.discard(e["key"])
 
@@ -855,6 +873,15 @@ if __name__ == "__main__":  # python3 pushes.py
     assert event_labels(rat, {"rat": 0.6}, {}) == [(rat[0], "Rat")] and event_labels(rat, {"rat": None}, {}) == []
     assert [x for _, x in event_labels(rat, {"rat": 0.35}, {"sure": 0.5, "maybe": 0.3})] == ["Maybe a rat"]
     assert event_labels(rat, {"rat": 0.2}, {}) == [] and event_labels([{"key": "o", "name": "Owl"}], {"o": 0.4}, {})[0][1] == "Maybe an owl"
+    found, errors = views({"views": {"garage": {"camera": 0, "watch": ["animal"], "events": {
+        "bug": {"name": "Bugs", "from": "animal", "ask": "A bug?", "silence": True}}}}})
+    bug = found[0]["events"]
+    assert bug[0]["silence"] and not errors, (bug, errors)
+    assert event_labels(bug, {"bug": 0.4}, {"sure": 0.5, "maybe": 0.3}) == [], "silenced on a sure yes only: a maybe stays an animal"
+    assert event_labels(bug, {"bug": 0.6}, {"sure": 0.5}) == [(bug[0], "Bugs")]
+    assert views({"views": {"spot": {"camera": 0, "box": [0, 0, 1, 1], "watch": ["person"],
+                                     "events": {"a": {"name": "A", "silence": True}}}}})[1] == \
+        ["spot: silence is for a view without a box: it takes a detection out of its kind"]
 
     # A box's own events (#47): what people pick; one without a question is free
     found, errors = views({"views": {"mail": {"camera": 5, "name": "Mail", "box": [0, 0, 1, 1], "watch": ["person"], "events": {

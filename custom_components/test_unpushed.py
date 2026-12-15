@@ -1,6 +1,6 @@
 """Unpushed detections on a real Home Assistant event bus, with the NVR, keyframes and model faked. Free.
 
-  uv run --no-project --python 3.14 --with homeassistant==2026.11.3 --with reolink-aio==0.23.0 \
+  uv run --no-project --python 3.14 --with homeassistant==2026.12.2 --with reolink-aio==0.23.3 \
       --with numpy --with av --with PyTurboJPEG --with ha-ffmpeg python custom_components/test_unpushed.py
 (the versions in reolink/manifest.json). Slow to install the first time, so not a pre-commit hook.
 """

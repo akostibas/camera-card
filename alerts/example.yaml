@@ -273,5 +273,8 @@ views:
     # Kinds of its own (#44), for people to pick like People or Animals. Each starts from one of the camera's
     # detections (from) and is asked in the same paid call that describes it, only when someone picked it.
     # A yes pushes its name, a weaker yes (thresholds' maybe) "Maybe a rat"; a no leaves it an animal.
+    # silence: true is a kind people can only silence, per group: a sure yes is then not an animal for them,
+    # neither pushed nor in their feed. Asked only when someone silences it.
     events:
       rat: {name: Rat, from: animal, ask: "Is a rat or mouse visible in any image?", emoji: 🐀}
+      bug: {name: Bugs, from: animal, silence: true, emoji: 🐛, ask: "Is the only thing moving a bright, shapeless, out-of-focus blob flying close in front of the lens, like an insect lit up by the camera's light, with no animal walking anywhere in the picture?"}

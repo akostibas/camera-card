@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 
 const src = readFileSync(new URL('camera-card.js', import.meta.url), 'utf8');
 const helpers = src.slice(src.indexOf('// ---- feed settings'), src.indexOf('class CameraCard'));
-const { groupsFor, feedOf, shown, kindsOf, viewsFor, viewOf, offers, EVN, boxOf, moments, whyLines } = new Function(`${helpers}; return { groupsFor, feedOf, shown, kindsOf, viewsFor, viewOf, offers, EVN, boxOf, moments, whyLines };`)();
+const { groupsFor, feedOf, hushOf, hushes, withHush, shown, kindsOf, viewsFor, viewOf, offers, EVN, boxOf, moments, whyLines } = new Function(`${helpers}; return { groupsFor, feedOf, hushOf, hushes, withHush, shown, kindsOf, viewsFor, viewOf, offers, EVN, boxOf, moments, whyLines };`)();
 
 const clip = (cam, tags, sched = false) => ({ cam, tags, sched });
 // The integration's views: the doorbell (5) seen as its step and the street; the yard (1) as one view
@@ -121,5 +121,21 @@ assert.deepEqual(whyLines([{ t: 1, text: 'no why' }], [], gate), []);
 why = whyLines([{ why: { ...quiet, look: 'no_footage' } }, { why: { ...quiet, look: 'caption' } }, { why: quiet }], [], gate);
 assert.equal(why[0].lines.filter((l) => /described/i.test(l)).length, 1, 'one describing line');
 assert.match(why[0].lines[1], /^Described by AI for the feed/);
+
+// Silenced kinds (bugs): one checkbox per group for every view's, and a sure bug drops out of the feed
+const bugs = viewsFor([{ key: 'garage', ch: 0, name: 'Garage', kinds: ['animal'], events: [{ id: 'garage.rat', name: 'Rat', from: 'animal' },
+  { id: 'garage.bug', name: 'Bugs', from: 'animal', silence: true, emoji: '🐛' }] },
+{ key: 'crawl', ch: 2, name: 'Crawl', kinds: ['animal'], events: [{ id: 'crawl.bug', name: 'Bugs', from: 'animal', silence: true }] }], [0, 2]);
+assert.deepEqual(offers(bugs[0]), ['animal', 'garage.rat'], 'bugs are silenced, never picked');
+const bugGroup = { name: 'G', views: ['garage', 'crawl'], feed: ['animal'], push: [], silence: ['garage.bug'] };
+assert.deepEqual(hushes(bugGroup, bugs), [{ name: 'Bugs', emoji: '🐛', ids: ['garage.bug', 'crawl.bug'], on: true }]);
+assert.deepEqual(withHush(bugGroup, bugs).silence, ['garage.bug', 'crawl.bug'], 'a view added later is silenced too');
+const bugClip = { cam: 0, tags: ['animal'], events: ['garage.bug'] }, ratClip = { cam: 0, tags: ['animal'], events: ['garage.rat'] };
+let hg = groupsFor({ groups: [withHush(bugGroup, bugs)] }, bugs);
+assert.ok(!shown(bugClip, feedOf(hg), bugs, hushOf(hg)) && shown(ratClip, feedOf(hg), bugs, hushOf(hg)));
+hg = groupsFor({ groups: [withHush(bugGroup, bugs), { name: 'H', views: ['garage'], feed: ['animal'] }] }, bugs);
+assert.ok(shown(bugClip, feedOf(hg), bugs, hushOf(hg)), 'another group with the garage still shows its bugs');
+why = whyLines([{ why: { view: 'garage', kind: 'animal', alert: 'silenced', silenced: ['garage.bug'], look: 'described' } }], ['garage.bug'], bugs);
+assert.match(why[0].lines[0], /^Not alerted: AI saw bugs, which everyone who gets these silences/);
 
 console.log('feed settings: ok');
