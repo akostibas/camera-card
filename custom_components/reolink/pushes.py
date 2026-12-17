@@ -4,7 +4,7 @@ Not part of upstream HA: added by camera-card (#2). Who gets what is each person
 Settings (prefs.py, #34); how an alert is worded comes from its view, an entry in /config/camera_alerts.yaml
 (see alerts/example.yaml, #35), read at startup. Each alert: watch the live picture for as long as the view
 says (#38), have the describer word it (and tell Auto-Tune what it saw), push to those phones, keep the
-words for the card, then cool down.
+words for the card. Detections that follow within the house's cooldown are the same visit: no second alert (#65).
 """
 import difflib
 import re
@@ -36,9 +36,11 @@ LAG = 22  # seconds the NVR's recording runs behind live (~20, measured 2026-12-
 TRIES = 7  # 10s apart: a recording that just began wasn't listed until ~75s after the detection (2026-12-03)
 SETTLE = 3  # seconds a box stays still after it changed before it's asked about: the hand is gone  # pictures from a watch, all in one call
 LOOKS = ("describe", "plain")
-DEFAULTS = {"priority": 0, "cooldown": 60}  # each person paces their own phone (#34): this caps describing
-# What the card's Describing tab (#46) changes: top-level lines, so the rest of the file stays as written
+DEFAULTS = {"priority": 0}
+# What the card's Describing tab (#46) changes: top-level lines, so the rest of the file stays as written.
+# cooldown: quiet seconds before a camera's next detection of a kind is a new visit (#65)
 HOUSE = {"describing": True, "daily_limit": 500, "cooldown": 60, "price_per_million": 0.10}
+CRITICAL = {"name": "default", "critical": 1, "volume": 1.0}  # iOS: sounds through silent and Focus
 DESCRIBE_TIMEOUT = 60
 PICTURES = "alert-pictures"  # under the config folder, served only to those logged in (#58): not www/
 FRAMES = "camera-alert-frames"  # under the config folder: a view's pictures from its latest watch
@@ -166,7 +168,9 @@ def views(settings: dict, names: dict | None = None, able: dict | None = None) -
             if watch is None:
                 errors.append(f"{key}: a box needs watch: what it alerts on")
                 continue
-        e = {**DEFAULTS, "cooldown": settings.get("cooldown", DEFAULTS["cooldown"]), **{k: cfg[k] for k in DEFAULTS if k in cfg}}
+        if "cooldown" in cfg:  # COMPAT: remove after 2027-01-17 (each view's own, before #65); unknown() then says it
+            errors.append(f"{key}: cooldown is one setting for the whole house now, at the top of the file")
+        e = {**DEFAULTS, **{k: cfg[k] for k in DEFAULTS if k in cfg}}
         e |= {"key": key, "channel": ch, "look": look, "watch": {}, "captions": captions if look == "describe" else {},
               "title": cfg.get("name") or cfg.get("title") or key.replace("_", " ").capitalize()}
         if box is not None:
@@ -295,12 +299,33 @@ def app_notification(e: dict, text: str, image: str | None, page: str | None) ->
         data["image"] = image
     if page:
         data |= {"url": page, "clickAction": page}  # iOS reads url, Android clickAction
-    # As Pushover shows them: time-sensitive (through Focus), and Pushover's quiet priorities as passive
-    data["push"] = {"interruption-level": "time-sensitive" if e["priority"] >= 0 else "passive"}
+    # Pushover's quiet priorities as passive; its emergency one (1 and up) as critical
+    level = "critical" if e["priority"] >= 1 else "time-sensitive" if e["priority"] >= 0 else "passive"
+    data["push"] = {"interruption-level": level} | ({"sound": CRITICAL} if level == "critical" else {})
     return {"title": e["title"], "message": text, "data": data}
 
 
 KIND_OF = {trigger: kind for kind, (_, trigger) in KINDS.items()}
+
+
+class Visits:
+    """One visit, one alert (#65): a detection within `lull` seconds of the last on its clock is part of that visit.
+
+    A clock is a view and a kind, or a whole every_motion view. One opens at an alert; each detection then keeps it open."""
+
+    def __init__(self, lull: float) -> None:
+        self.lull = lull
+        self._last: dict[tuple[str, str], float] = {}
+
+    def same(self, clock: tuple[str, str], t: float) -> bool:
+        last = self._last.get(clock)
+        if last is None or t - last >= self.lull:
+            return False
+        self._last[clock] = max(last, t)
+        return True
+
+    def begin(self, clock: tuple[str, str], t: float) -> None:
+        self._last[clock] = max(self._last.get(clock, t), t)
 
 
 def detects(api) -> dict[int, set[str]]:
@@ -350,7 +375,7 @@ def async_setup_pushes(hass, config_entry) -> None:
     path = hass.config.path(SETTINGS_FILE)
     pace = prefs.Pace()
     busy: set[str] = set()  # one alert per view at a time; triggers meanwhile are the same moment, dropped
-    cooling: dict[str, float] = {}  # view -> until when its alerts go out undescribed (#46)
+    visits = Visits(HOUSE["cooldown"])
     hosts: dict = {}  # the NVR, once set up
     day_night: dict[int, str] = {}  # channel -> its day/night sensor
 
@@ -494,7 +519,7 @@ def async_setup_pushes(hass, config_entry) -> None:
             log.info("Alert %s (%s) %s notify.%s", e["key"], trigger, "sent through" if sent else "NOT sent through", svc)
 
     async def _box_alert(settings: dict, e: dict, trigger: str, at, camera: str | None, who_by: dict,
-                         wanted: set[str], cool: bool) -> None:
+                         wanted: set[str]) -> None:
         """A boxed view's events (#47): free ones happen when its box changed; the rest are asked, in one paid call.
         Kept on the moment for the feed; each person is pushed the first event they pick, asked ones first."""
         why = {"view": e["key"], "kind": prefs.CARD_KIND[trigger]}
@@ -508,14 +533,13 @@ def async_setup_pushes(hass, config_entry) -> None:
             return await _why(box="unchanged")
         happened = [v for v in e["events"] if v["ask"] is None and v["id"] in wanted]
         asks = [v for v in e["events"] if v["ask"] and v["id"] in wanted]
-        paid, asked = False, None
-        if asks and (settings.get("describing") is False or cool):  # only a paid look can answer them
-            log.info("Alert %s (%s): not asked, %s", e["key"], trigger, "cooling down" if cool else "describing is off")
-            asked = "cooldown" if cool else "off"
+        asked = None
+        if asks and settings.get("describing") is False:  # only a paid look can answer them
+            log.info("Alert %s (%s): not asked, describing is off", e["key"], trigger)
+            asked = "off"
         elif asks:
             out = await _script(e, script(settings, "box.py"), path, e["key"], *got["files"])
-            paid = out is not None
-            asked = "asked" if paid else "failed"
+            asked = "asked" if out is not None else "failed"
             yes = (out or {}).get("yes") or {}
             log.info("Alert %s (%s): asked, %s", e["key"], trigger, (out or {}).get("p"))
             happened = [v for v in asks if yes.get(v["key"]) is True] + happened
@@ -523,7 +547,7 @@ def async_setup_pushes(hass, config_entry) -> None:
         if not happened:
             log.info("Alert %s (%s): none of its events", e["key"], trigger)
             return await _why(**box)
-        sent = False
+        visits.begin((e["key"], trigger), time.time())  # its visit opens at an event, not at the first passer-by
         taken: set[str] = set()
         alerted: set[str] = set()
         for v in happened:
@@ -533,12 +557,9 @@ def async_setup_pushes(hass, config_entry) -> None:
                 alerted |= got_it
                 log.info("Alert %s (%s): %s", e["key"], trigger, v["name"])
                 await _send(settings, e, trigger, at, camera, targets, v["name"], got["best"])
-                sent = True
         for v in happened:
             await _service(DOMAIN, "keep_description", {"channel": e["channel"], "time": at.isoformat(), "text": "", "event": v["id"]})
         await _why(**box, to=await prefs.async_names(hass, alerted))
-        if paid and sent:
-            cooling[e["key"]] = time.time() + e["cooldown"]
 
     async def _run_box(settings: dict, e: dict, trigger: str, at, camera: str | None) -> None:
         """Look in the box when anyone picks one of its events, to push or to see in their feed."""
@@ -554,22 +575,22 @@ def async_setup_pushes(hass, config_entry) -> None:
         for who in who_by.values():
             if who:
                 pace.heard(who, time.time())
-        if e["key"] in busy:
+        if e["key"] in busy or visits.same((e["key"], trigger), at.timestamp()):
             return
         busy.add(e["key"])
         try:
-            await _box_alert(settings, e, trigger, at, camera, who_by, wanted, time.time() < cooling.get(e["key"], 0))
+            await _box_alert(settings, e, trigger, at, camera, who_by, wanted)
         finally:
             busy.discard(e["key"])
 
-    async def _alert(settings: dict, e: dict, trigger: str, at, camera: str | None, who: dict, cool: bool = False,
+    async def _alert(settings: dict, e: dict, trigger: str, at, camera: str | None, who: dict,
                      wanted: list | None = None, who_by: dict | None = None, who_saw: dict | None = None, hush: dict | None = None) -> None:
         """Describe and push a detection; `wanted` are the view's own events (#44) someone picked, asked in the same call.
         who_saw (every_motion, #63): who picks each card kind; those pushed are picked by what the AI saw.
         hush: event id -> {user: groups} that silence it; a sure yes takes it out of those groups' push."""
         kind, wanted, who_by, hush = KIND_OF[trigger], wanted or [], who_by or {}, hush or {}
         # motion is described only where every motion is looked at (#63): elsewhere it is mostly noise (owner, 2026-12-02)
-        plain = (trigger == "Motion" and not who_saw) or e["look"] == "plain" or settings.get("describing") is False or cool
+        plain = (trigger == "Motion" and not who_saw) or e["look"] == "plain" or settings.get("describing") is False
         if who_saw is not None and plain:
             who = who_saw.get(prefs.CARD_KIND[trigger], {})
         frames = await _watch(e, 0 if plain else e["watch"].get(kind, 0))
@@ -628,7 +649,7 @@ def async_setup_pushes(hass, config_entry) -> None:
             await _service(DOMAIN, "keep_description", {"channel": e["channel"], "time": at.isoformat(), "text": "", "event": v["id"]})
         # After the push, so it never delays it: the card shows the same words on this recording, and why (#24).
         look = ("motion" if trigger == "Motion" and who_saw is None else "plain" if e["look"] == "plain" else "off" if settings.get("describing") is False
-                else "cooldown" if cool else (out or {}).get("how", "described" if out else "failed"))
+                else (out or {}).get("how", "described" if out else "failed"))
         pushed = rest or any(who_by.get(v["id"]) for v, _ in happened)
         why = {"view": e["key"], "kind": prefs.CARD_KIND[trigger], "look": look, "to": await prefs.async_names(hass, to),
                "alert": "sent" if sent else "burst" if pushed else "silenced" if heard and not who
@@ -640,8 +661,16 @@ def async_setup_pushes(hass, config_entry) -> None:
         if who_saw is not None and not plain:
             why["saw"] = saw  # the card files the clip under these (#63)
         await _service(DOMAIN, "keep_description", {"channel": e["channel"], "time": at.isoformat(), "text": text, "why": why})
-        if sent and files:  # cooldown caps paid looks; one nobody got doesn't hold back the next
-            cooling[e["key"]] = time.time() + e["cooldown"]
+
+    def _same_visit(e: dict, trigger: str, clock: tuple[str, str], at) -> bool:
+        """Part of the visit its last alert told of (#65): no alert. Otherwise this one opens a visit."""
+        if trigger == "Visitor":  # every ring is someone at the door now
+            return False
+        if visits.same(clock, at.timestamp()):
+            log.info("Alert %s (%s): the same visit as its last alert", e["key"], trigger)
+            return True
+        visits.begin(clock, at.timestamp())
+        return False
 
     async def _run(settings: dict, e: dict, trigger: str, at, camera: str | None) -> None:
         """Alert if anyone pushes this; otherwise unpushed.py, asking the same question, describes it for the card."""
@@ -660,11 +689,11 @@ def async_setup_pushes(hass, config_entry) -> None:
         for w in (who, *who_by.values()):
             if w:
                 pace.heard(w, time.time())  # while busy too: a burst goes on as long as the detections do
-        if e["key"] in busy:
+        if _same_visit(e, trigger, (e["key"], trigger), at) or e["key"] in busy:
             return
         busy.add(e["key"])
         try:
-            await _alert(settings, e, trigger, at, camera, who, time.time() < cooling.get(e["key"], 0), wanted, who_by, hush=hush)
+            await _alert(settings, e, trigger, at, camera, who, wanted, who_by, hush=hush)
         finally:
             busy.discard(e["key"])
 
@@ -682,11 +711,12 @@ def async_setup_pushes(hass, config_entry) -> None:
         for w in (*who_saw.values(), *who_by.values()):
             if w:
                 pace.heard(w, time.time())
-        if e["key"] in busy:
-            return  # the same moment: the camera's motion and its tags come together
+        # one clock: the camera's motion and its tags come together, and the AI says what it was
+        if _same_visit(e, trigger, (e["key"], "*"), at) or e["key"] in busy:
+            return
         busy.add(e["key"])
         try:
-            await _alert(settings, e, trigger, at, camera, {}, time.time() < cooling.get(e["key"], 0), wanted, who_by, who_saw, hush)
+            await _alert(settings, e, trigger, at, camera, {}, wanted, who_by, who_saw, hush)
         finally:
             busy.discard(e["key"])
 
@@ -699,6 +729,7 @@ def async_setup_pushes(hass, config_entry) -> None:
 
     async def _start() -> None:
         settings = await hass.async_add_executor_job(_read)
+        visits.lull = settings.get("cooldown", HOUSE["cooldown"])
         host = hosts["host"] = config_entry.runtime_data.host
         found, errors = views(settings, camera_names(host.api), detects(host.api))
         for err in errors:
@@ -767,7 +798,7 @@ if __name__ == "__main__":  # python3 pushes.py
 
     names = {"doorbell": 5, "side yard": 3}
     found, errors = views({"views": {
-        "front_door": {"camera": "Doorbell", "name": "Front door", "watch": {"visitor": 0, "animal": 3}, "priority": 1, "cooldown": 0},
+        "front_door": {"camera": "Doorbell", "name": "Front door", "watch": {"visitor": 0, "animal": 3}, "priority": 1},
         "street": {"camera": "doorbell", "watch": ["Person", "vehicle"], "captions": {"person": 130}},
         "side_yard": {"camera": "Side Yard", "push": ["person"], "look": "plain"},
         "attic": {"camera": "Attic"},
@@ -775,10 +806,10 @@ if __name__ == "__main__":  # python3 pushes.py
     }}, names)
     assert [e["key"] for e in found] == ["front_door", "street", "side_yard"]
     assert found[0] == {"key": "front_door", "channel": 5, "kinds": ["animal", "visitor"], "watch": {"animal": 3, "visitor": 0},
-                        "captions": {}, "look": "describe", "title": "Front door", "priority": 1, "cooldown": 0}
+                        "captions": {}, "look": "describe", "title": "Front door", "priority": 1}
     assert found[1]["watch"] == {"person": 5, "vehicle": 10} and found[1]["captions"] == {"person": 130}, "default seconds"
     assert found[2]["kinds"] == list(KINDS) and found[2]["look"] == "plain", "a view without watch takes the rest"
-    assert found[2]["title"] == "Side yard" and found[2]["cooldown"] == 60
+    assert found[2]["title"] == "Side yard"
     assert errors == ["side_yard: push does nothing now: each person picks what reaches their phone in the card's Settings",
                       "attic: no camera called Attic (the NVR has doorbell, side yard)"], errors
     assert route(found, 5, "vehicle")["key"] == "street" and route(found, 5, "visitor")["key"] == "front_door"
@@ -797,7 +828,7 @@ if __name__ == "__main__":  # python3 pushes.py
 
     # COMPAT: remove after 2027-01-03 (views written under cameras: before #38)
     old, errs = views({"cameras": {
-        "doorbell": {"channel": 5, "title": "Front door", "clip": False, "priority": 1, "cooldown": 0},
+        "doorbell": {"channel": 5, "title": "Front door", "clip": False, "priority": 1},
         "street": {"channel": 5, "kinds": ["person", "vehicle"], "clip": False, "clip_seconds": 130, "describe": ["person"]},
         "garage": {"channel": 0, "clip_seconds": 60, "describe": "event"},
     }})
@@ -822,7 +853,18 @@ if __name__ == "__main__":  # python3 pushes.py
                  "data": {"image": "/api/reolink/alert-picture/side_yard-1.jpg", "url": "/cams/0?live=camera.side_yard_fluent",
                           "clickAction": "/cams/0?live=camera.side_yard_fluent", "push": {"interruption-level": "time-sensitive"}}}
     assert app_notification(side | {"priority": -1}, "x", None, None)["data"] == {"push": {"interruption-level": "passive"}}
-    assert app_notification(found[0], "Someone rang.", None, None)["data"] == {"push": {"interruption-level": "time-sensitive"}}
+    assert app_notification(found[0], "Someone rang.", None, None)["data"] == {"push": {"interruption-level": "critical", "sound": CRITICAL}}
+    assert views({"views": {"a": {"camera": 1, "cooldown": 0}}})[1] == ["a: cooldown is one setting for the whole house now, at the top of the file"]
+
+    v = Visits(60)
+    assert not v.same(("yard", "Person"), 100), "nothing open yet"
+    v.begin(("yard", "Person"), 100)
+    assert v.same(("yard", "Person"), 103) and v.same(("yard", "Person"), 160), "each detection keeps the visit going"
+    assert not v.same(("yard", "Vehicle"), 161), "each kind its own clock"
+    assert not v.same(("yard", "Person"), 220), "a quiet minute: a new visit"
+    v.lull = 0
+    v.begin(("yard", "Person"), 300)
+    assert not v.same(("yard", "Person"), 300), "0: every detection alerts"
 
     import os
     import tempfile

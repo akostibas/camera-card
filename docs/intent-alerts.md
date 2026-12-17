@@ -11,6 +11,8 @@ opening anything.
 
 - **Fewer pushes about nothing.** Less of what arrives turns out to be
   shadows, traffic, or an empty frame.
+- **One push a visit.** Someone lingering, or a camera flickering, is told
+  about once, not once per detection.
 - **Less missed.** Fewer real visitors, pests, or open doors that never reach
   the phone.
 - **More said in the push.** More often, reading the alert is enough and the
@@ -30,6 +32,7 @@ A change that breaks one of these is a regression, whatever else it improves:
 
 - If the model is down or slow, a plain alert still arrives.
 - Someone at the door is never kept waiting while footage is examined.
+- Every doorbell ring reaches the phone, and is heard even when it's muted.
 - Nothing is stated as fact below its confidence bar.
 
 ## Not progress

@@ -16,8 +16,9 @@ thresholds:
 daily_limit: 500
 
 # The card's Describing tab (admins) changes these lines and daily_limit. describing: false pays for
-# nothing: alerts are worded plainly, boxed views stay quiet and auto-tune waits. cooldown is each view's
-# default (below): alerts within it still push, undescribed. price_per_million (dollars per million tokens) turns the tokens counted in
+# nothing: alerts are worded plainly, boxed views stay quiet and auto-tune waits. cooldown is how many quiet
+# seconds a view waits before its next detection of a kind is a new visit, and alerts again: until then the
+# camera's flickers and follow-up tags are the same visit (a ring always alerts). price_per_million (dollars per million tokens) turns the tokens counted in
 # camera_alerts.yaml.usage into a monthly estimate.
 describing: true
 cooldown: 60
@@ -95,8 +96,8 @@ state_checks:
 #   look           describe (default): the model words it; plain: no model, "Person detected"
 #   captions       detections it describes in the card's feed when they don't alert anyone, and how many
 #                  seconds of their recording to describe, e.g. {person: 130}. Each one costs a model call
-#   priority       below 0: the alert arrives quietly, without breaking through Focus (default 0)
-#   cooldown       seconds after a described alert that this view's alerts go out undescribed (default: cooldown above)
+#   priority       0 (default): breaks through Focus, but not a muted phone. 1: a critical alert, at full volume
+#                  through mute and Focus (iPhone asks each person to allow these once). Below 0: arrives quietly
 #
 # How to describe it:
 #   scene          one-line description of the view, sent with the pictures
@@ -153,7 +154,6 @@ views:
     name: Front step
     watch: {visitor: 0, animal: 3, motion: 0}  # someone is waiting at the door: alert at once
     priority: 1
-    cooldown: 0
     scene: Doorbell camera looking out from the front door.
     actions_list:
       - delivering a package
