@@ -21,15 +21,16 @@ from custom_components.reolink import alert_frames, prefs, pushes  # noqa: E402
 SETTINGS = """
 dashboard: cams/0
 describer: {describer}
+cooldown: 0
 views:
-  door: {{camera: Doorbell, watch: [visitor], priority: 1, cooldown: 0}}
-  street: {{camera: doorbell, watch: {{vehicle: 1}}, cooldown: 0}}
-  yard: {{camera: Yard, watch: {{person: 1, vehicle: 1, motion: 0}}, cooldown: 1}}
-  spot: {{camera: Doorbell, name: Our spot, box: [0, 0.5, 0.5, 1], watch: {{vehicle: 1}}, cooldown: 0, events: {{
+  door: {{camera: Doorbell, watch: [visitor], priority: 1}}
+  street: {{camera: doorbell, watch: {{vehicle: 1}}}}
+  yard: {{camera: Yard, watch: {{person: 1, vehicle: 1, motion: 0}}}}
+  spot: {{camera: Doorbell, name: Our spot, box: [0, 0.5, 0.5, 1], watch: {{vehicle: 1}}, events: {{
     moved: {{name: Something moved in our spot}}, parks: {{name: A car parks in our spot, ask: "Parking here?"}}}}}}
-  pets: {{camera: Yard, watch: {{animal: 1}}, cooldown: 0, events: {{rat: {{name: Rat, from: animal, ask: "A rat?"}},
+  pets: {{camera: Yard, watch: {{animal: 1}}, events: {{rat: {{name: Rat, from: animal, ask: "A rat?"}},
     bug: {{name: Bugs, from: animal, ask: "A bug?", silence: true}}}}}}
-  attic: {{camera: Attic, watch: {{person: 2, animal: 2, motion: 2}}, cooldown: 0, every_motion: true}}
+  attic: {{camera: Attic, watch: {{person: 2, animal: 2, motion: 2}}, every_motion: true}}
 thresholds: {{sure: 0.5, maybe: 0.3}}
 """
 BOX = """import json, pathlib, sys
@@ -135,6 +136,9 @@ async def main() -> None:
         async def quiet(hass, view, kind):
             return "nobody"
         prefs.async_quiet = quiet
+        clocks = []  # the visits' clocks (#65): set to 0 above, so each detection alerts until the end
+        real = pushes.Visits
+        pushes.Visits = lambda lull: clocks.append(real(lull)) or clocks[-1]
         pushes.async_setup_pushes(hass, entry)
         for _ in range(100):  # setup is a background task, which async_block_till_done doesn't wait for
             if hass.bus.async_listeners().get("state_changed"):
@@ -305,15 +309,29 @@ async def main() -> None:
         spot["picked"] = set()
         Path(d, "seen").unlink()
 
+        # One visit, one alert (#65): a view's kind alerts again only after 3 quiet seconds here
+        assert clocks[0].lull == 0, "the house's cooldown, from the settings"
+        clocks[0].lull = 3
         got = await fire("binary_sensor.yard_person", 15)
         assert [n for n, _ in got] == ["verdict", "app", "keep"], got
         assert got[1][1]["data"]["url"] == "/cams/0?live=camera.yard_fluent"
-        # inside the cooldown (#46): still pushed, but undescribed, so nothing to judge
-        assert [n for n, _ in await fire("binary_sensor.yard_person", 15)] == ["app", "keep"], "inside the cooldown: plain"
-        assert [n for n, _ in await fire("binary_sensor.yard_motion", 15)] == ["app", "keep"]
-        await asyncio.sleep(1.2)  # the cooldown is over
-        assert [n for n, _ in await fire("binary_sensor.yard_person", 15)] == ["verdict", "app", "keep"], "described again"
-        await asyncio.sleep(1.2)
+        assert await fire("binary_sensor.yard_person", 0.5) == [], "the person flickered: the same visit"
+        assert await fire("binary_sensor.yard_person", 0.5) == [], "and again: it keeps the visit going"
+        got = await fire("binary_sensor.yard_motion", 15)
+        assert [n for n, _ in got] == ["app", "keep"], ("another kind: its own clock", got)
+        await asyncio.sleep(3.2)  # quiet
+        assert [n for n, _ in await fire("binary_sensor.yard_person", 15)] == ["verdict", "app", "keep"], "a new visit, described"
+        rings = [[n for n, _ in await fire("binary_sensor.door_visitor", 15)] for _ in range(2)]
+        assert rings == [["verdict", "app", "keep"]] * 2, ("every ring alerts", rings)
+        assert (await attic_run("binary_sensor.attic_motion", rat, {"animal"}))[0], "every motion: the first alerts"
+        assert await fire("binary_sensor.attic_person", 0.5) == [], "the camera's person tag after it: the same visit"
+        Path(d, "seen").unlink()
+        spot["picked"], recorded = {"spot.parks"}, {"files": [str(Path(d, "r1.jpg"))], "best": None, "scores": [0.2], "times": [1.0]}
+        assert await box_run("yes") == (["A car parks in our spot"], ["spot.parks"])
+        assert await box_run("yes") == ([], []), "a box's event: the next detection is the same visit"
+        spot["picked"] = set()
+        await asyncio.sleep(3.2)
+        clocks[0].lull = 0
 
         got = await fire("binary_sensor.yard_motion", 15)
         assert [n for n, _ in got] == ["app", "keep"] and len(snaps) == 1, "motion: a picture for the phone, no model, no verdict"

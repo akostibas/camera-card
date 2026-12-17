@@ -1436,7 +1436,7 @@ function mount(host, config) {
   }
   // Describing (#46): the house's switch, caps and price, as lines in the same settings file
   const dbody = $('#dbody'), D = { v: null };
-  const EVERY = [[0, 'Any time'], [30, '30 seconds'], [60, '1 minute'], [120, '2 minutes'], [300, '5 minutes'], [600, '10 minutes']];
+  const EVERY = [[0, 'No wait'], [30, '30 seconds'], [60, '1 minute'], [120, '2 minutes'], [300, '5 minutes'], [600, '10 minutes']];
   const PRICING = 'https://ai.google.dev/gemini-api/docs/pricing#gemini-decision';
   const money = (x) => `$${x < 10 ? x.toFixed(2) : Math.round(x)}`;
   const dayCost = (d) => (d ? `${money(d.cost)} (${d.calls.toLocaleString()} checks)` : 'not counted');
@@ -1451,8 +1451,8 @@ function mount(host, config) {
       + `<p>${v.describing ? costLine(v.usage) : 'Basic alerts only. Alerts that watch part of a picture, and auto-tune, are paused.'}</p></div>`
       + `<div class="drow${off}"><label><span>Daily description limit</span><input type="number" min="0" step="1" data-k="daily_limit" value="${v.daily_limit}"${dis}></label>`
       + `<p>${v.today} used today. After that, basic alerts until tomorrow.${capLine(v)}</p></div>`
-      + `<div class="drow${off}"><label><span>At most, describe images from each camera every</span><select data-k="cooldown"${dis}>${every.map(([s, t]) => `<option value="${s}"${s === v.cooldown ? ' selected' : ''}>${t}</option>`).join('')}</select></label>`
-      + '<p>Alerts in between still arrive, as basic alerts.</p></div>'
+      + `<div class="drow"><label><span>A camera alerts again after it’s been quiet for</span><select data-k="cooldown">${every.map(([s, t]) => `<option value="${s}"${s === v.cooldown ? ' selected' : ''}>${t}</option>`).join('')}</select></label>`
+      + '<p>Each kind on its own: until then, more people (or cars, or animals) are the same visit, with no new alert. Doorbell rings always alert.</p></div>'
       + `<div class="drow${off}"><label><span>Price per million tokens</span>$<input type="number" min="0" step="0.01" data-k="price_per_million" value="${v.price_per_million}"${dis}></label>`
       + `<p>For the estimate above (<a href="${PRICING}" target="_blank" rel="noopener">check Gemini pricing</a>).</p></div>`;
   }
