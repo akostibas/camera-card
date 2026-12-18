@@ -25,7 +25,7 @@ several stories can label the same pictures. A correction is a later note saying
 
 RESPONSE.json is what reolink.save_keyframes returned when called with `focus` and `pictures` larger
 than the recording (so every keyframe comes back, with `times` and `seen`), plus "start": the ISO time
-it was called with. The host to copy from is HA_SSH in .dev-push.env. The library stops at 250 MB.
+it was called with. The host to copy from is HA_SSH in .dev-push.env. The library stops at 400 MB.
 """
 import argparse
 import importlib.util
@@ -40,7 +40,7 @@ from pathlib import Path
 
 import yaml
 
-LIMIT = 250 * 2**20
+LIMIT = 400 * 2**20
 MAIN = Path(subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
                            capture_output=True, text=True, check=True, cwd=Path(__file__).parent).stdout.strip()).parent
 LIB = MAIN / "testdata"
