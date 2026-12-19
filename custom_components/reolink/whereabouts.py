@@ -1,8 +1,8 @@
 """Where each car is, from camera facts and phone trips (camera-card#15, #50).
 
 Each parking place becomes a spot: one of the household's cars, "A car" (one it can't name), "Empty" or
-"Can't tell". Each car becomes a location: a place's name, "Driving", the town a phone parked it in, or
-"Unknown". `Whereabouts.feed` takes one event at a time, in time order, and returns what changed, so
+"Can't tell"; a car is named in one spot at a time. Each car becomes a location: a place's name,
+"Driving", the town a phone parked it in, or "Unknown". `Whereabouts.feed` takes one event at a time, in time order, and returns what changed, so
 the same rules serve Home Assistant (`async_whereabouts_sensors`) and a replay of recorded history
 (bin/replay). The rules need no Home Assistant; the sensors at the bottom import it.
 
@@ -50,10 +50,12 @@ class Fact:
 
 @dataclass
 class Spot:
-    state: str = "unknown"
+    state: str = "unknown"  # what the camera has named here; `shown` is what the spot says
     changed: float | None = None
     maybe: str = ""  # a car one look named here, waiting for a second (#51)
     maybe_at: float | None = None
+    seen: str = ""  # this look alone, before a named car is held through it
+    shown: str = "unknown"
 
 
 def car_name(car: dict) -> str:
@@ -101,13 +103,33 @@ class Whereabouts:
             s.maybe, s.maybe_at = "", None
         any_ = self.fact(p["car"]).says
         now = named or ("A car" if any_ == "yes" or s.maybe else "Empty" if any_ == "no" else "Can't tell")
+        s.seen = now
         hold = now in ("A car", "Can't tell") or (p.get("hold_after_dark") and now == "Empty" and self.sun_down)
         old = self.spots[p["id"]].state
         return old if hold and old in self.names else now
 
     def _held(self, car):
-        """The first place whose spot names the car."""
-        return next((p["name"] for p in self.places if self.spots[p["id"]].state == car), "")
+        """The place whose spot names the car, if several: one the camera still sees it in, then the
+        latest to name it (#70)."""
+        named = [p for p in self.places if self.spots[p["id"]].state == car]
+        best = max(named, default=None, key=lambda p: (self.fact(p["cars"][car]).says == "yes", self.spots[p["id"]].changed or 0))
+        return best["name"] if best else ""
+
+    def _shown(self, p):
+        """A car is in one place (#70): another spot naming it says what its camera sees instead."""
+        s = self.spots[p["id"]]
+        if s.state not in self.names or self.cars[s.state].state == p["name"]:
+            return s.state
+        return "A car" if s.seen in self.names or not s.seen else s.seen
+
+    def _publish(self):
+        out = []
+        for p in self.places:
+            s = self.spots[p["id"]]
+            if (now := self._shown(p)) != s.shown:
+                s.shown = now
+                out.append(("spot", p["id"], now))
+        return out
 
     def _kept(self, car, was):
         """The place the car is in still sees it: another spot's sighting is a lookalike (#364). Seeing,
@@ -210,7 +232,11 @@ class Whereabouts:
         return out
 
     def feed(self, e):
-        """Apply one event; returns the changes it caused: ("spot", id, state) and (car, place, event)."""
+        """Apply one event; returns the changes it caused: ("spot", id, shown) and (car, place, event)."""
+        out = [c for c in self._feed(e) if c[0] != "spot"]
+        return out + self._publish()
+
+    def _feed(self, e):
         t = e["t"]
         if "init" in e:
             i = e["init"]
@@ -218,6 +244,7 @@ class Whereabouts:
                 self.facts[k] = Fact(**v)
             for k, v in i.get("spots", {}).items():
                 self.spots[k] = Spot(**v)
+                self.spots[k].shown = self.spots[k].state
             for k, v in i.get("cars", {}).items():
                 self.cars[k] = Car(**{f: x for f, x in v.items() if f in Car.__dataclass_fields__})
             self.people |= {k: {"state": v} for k, v in i.get("people", {}).items()}
@@ -473,7 +500,7 @@ async def async_whereabouts_sensors(hass, config_entry, settings: dict, facts: s
 
         @property
         def native_value(self):
-            return self._spot.state if self._spot and self._spot.state not in GONE else None
+            return self._spot.shown if self._spot and self._spot.shown not in GONE else None
 
         @property
         def icon(self):
