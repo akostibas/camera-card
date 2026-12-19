@@ -86,8 +86,26 @@ results.append(check("not sure neither confirms nor cancels: the next yes names 
                      pending and wb.spots["street"].state == "Blue" and wb.cars["Blue"].state == "Street"))
 
 wb = run([home, *seen(1, "garage", "red"), *seen(2 * T, "street", "red"), *look(3 * T + MIN, "garage", "red")])
-results.append(check("a lookalike elsewhere doesn't move a car its spot still sees (#364)",
-                     wb.cars["Red"].state == "Garage" and wb.spots["street"].state == "Red"))
+results.append(check("a lookalike elsewhere doesn't move a car its spot still sees (#364)", wb.cars["Red"].state == "Garage"))
+results.append(check("a car is in one place: the lookalike's spot says a car is there (#70)",
+                     wb.spots["garage"].shown == "Red" and wb.spots["street"].shown == "A car"))
+
+# Three spots name Red; when its own spot loses it, one still seeing it beats a later name held in the dark,
+# and comes after it in the list: certainty over recency (#70).
+THREE = {"places": SETTINGS["places"][:1] + [{"id": "drive", "name": "Drive", "says": "drive", "car": "drive_car",
+                                              "cars": {"Red": "red_drive", "Blue": "blue_drive"}, "hold_after_dark": True}]
+                   + SETTINGS["places"][1:],
+         "cars": SETTINGS["cars"]}
+wb = Whereabouts(THREE)
+wb.feed({"t": 0, "init": {"cars": {"Red": {"state": "Garage", "seen_by": "camera"}}, "sun": "below_horizon",
+                          "spots": {"garage": {"state": "Red", "changed": 0}, "street": {"state": "Red", "changed": 100},
+                                    "drive": {"state": "Red", "changed": 200}},
+                          "facts": {"red_in_garage": {"says": "yes", "checked": 300}, "red_street": {"says": "yes", "checked": 300},
+                                    "red_drive": {"says": "no", "checked": 300}, "drive_car": {"says": "no", "checked": 300}}}})
+for f in ("garage_car", "red_in_garage"):
+    wb.feed({"t": 400, "fact": f, "says": "no"})
+results.append(check("losing a car goes to the spot that still sees it before a later one that can't (#70)",
+                     wb.cars["Red"].state == "Street" and wb.spots["street"].shown == "Red" and wb.spots["drive"].shown == "Empty"))
 
 wb = run([home, *seen(1, "street", "blue"), trip(T + 5 * MIN, "blue", "Driving"),
           *look(2 * T, "street", anything=True),  # someone else's car: a car, not named

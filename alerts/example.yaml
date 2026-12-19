@@ -132,6 +132,7 @@ state_checks:
 #                becomes sensor.<name>: yes, no or not sure
 # Where each car is (camera-card#50): sensor.<place>_spot says which car is in each place, and sensor.<car>
 # where each car is: a place, Driving, the town a phone parked it in, or Unknown. Remove it to keep none.
+# A car is in one place at a time: another spot that sees one like it says "A car" (#70).
 whereabouts:
   # Each place a car parks, with the facts above that say a car is there (car) and which one (cars).
   # hold_after_dark keeps a car named through Empty from sunset to sunrise, for a spot the camera
