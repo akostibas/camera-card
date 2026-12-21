@@ -148,6 +148,9 @@ whereabouts:
   cars:
     - {id: wagon, trip: input_select.wagon_trip, picture: /local/cars/wagon.png}
     - {id: hatchback, trip: input_select.hatchback_trip}
+  # A car a phone took away isn't seen at home, by a camera mistaking a lookalike for it, until its
+  # driver is home again or this many hours pass (#71).
+  trip_hours: 12
 
 views:
   front_step:
