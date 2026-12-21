@@ -132,7 +132,19 @@ results.append(check("one sighting at home doesn't undo a trip that parked the c
 results.append(check("a trip pins the car where the phone was", (wb.cars["Red"].latitude, wb.cars["Red"].longitude) == (1.0, 2.0)))
 
 wb = run([away, parked_away, *seen(T, "street", "red")])
-results.append(check("two looks agreeing do", wb.cars["Red"].state == "Street"))
+results.append(check("nor do two, while the driver is still away: a lookalike (#71)",
+                     wb.cars["Red"].state == "Elsewhere, ST" and wb.spots["street"].shown == "A car"))
+
+wb = run([away, parked_away, *seen(T, "street", "red"), {"t": 3 * T, "person": "person.a", "state": "home"},
+          *look(4 * T, "street", "red")])
+results.append(check("once the driver is home, the camera brings the car home (#71)", wb.cars["Red"].state == "Street"))
+
+H = 3600
+wb = run([away, parked_away, *seen(11 * H, "street", "red"), *seen(12 * H + T, "street", "red")])
+results.append(check("after trip_hours, the camera outranks the phone again (#71)", wb.cars["Red"].state == "Street"))
+
+wb = run([away, trip(1, "red", "Driving"), *seen(T, "street", "red")])
+results.append(check("a car being driven isn't seen at home while its driver is away (#71)", wb.cars["Red"].state == "Driving"))
 
 wb = run([home, *seen(1, "garage", "red"), trip(2 * T, "red", "Driving"), *look(3 * T, "garage", "red", unsure=True),
           *look(4 * T, "garage", "red")])
@@ -168,6 +180,8 @@ results.append(check("a car at home is pinned at home", (wb.cars["Red"].latitude
 facts = {"garage_car", "red_in_garage", "blue_in_garage", "street_car", "red_street", "blue_street"}
 results.append(check("the settings above are fine", errors({"whereabouts": SETTINGS}, facts) == []))
 results.append(check("no whereabouts section is fine", errors({}, facts) == []))
+results.append(check("trip_hours must be a number of hours",
+                     any("trip_hours" in x for x in errors({"whereabouts": SETTINGS | {"trip_hours": "half a day"}}, facts))))
 bad = {"whereabouts": {"places": [{"id": "garage", "name": "Garage", "says": "garage", "car": "garage_car",
                                    "cars": {"Red": "red_in_garage", "Green": "green_in_garage"}, "colour": 1}],
                        "cars": [{"id": "red", "trip": "switch.red"}, {"id": "Blue Car"}]}}

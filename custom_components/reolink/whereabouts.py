@@ -9,6 +9,7 @@ the same rules serve Home Assistant (`async_whereabouts_sensors`) and a replay o
 Settings (`whereabouts` in the settings file; see alerts/example.yaml):
   places: [{id, name, says, car: FACT, cars: {CAR: FACT}, hold_after_dark: bool}]
   cars:   [{id, trip: INPUT_SELECT, picture: URL}]
+  trip_hours: 12   how long a car a phone took away can't be seen at home while its driver is away
 `car` is the fact "some car is parked here"; `cars` names the fact that says it is that car. A car is
 named by its id, capitalised ("leaf" is "Leaf").
 
@@ -28,6 +29,7 @@ from dataclasses import asdict, dataclass, field
 GONE = ("unknown", "unavailable")
 CONFIRM_AFTER = 60  # a look this long after a spot changed is a second look, not the same one
 TICK_MINUTES = 10
+TRIP_HOURS = 12  # how long a phone that took a car away outranks the camera (#71)
 
 
 @dataclass
@@ -77,6 +79,7 @@ class Whereabouts:
         self.trips = {c["trip"]: car_name(c) for c in self.settings["cars"] if c.get("trip")}
         self.says = {p["name"]: p["says"] for p in self.places}
         self.home = self.settings.get("home")  # [lat, lon], where a car at home is pinned on a map
+        self.trip_hours = self.settings.get("trip_hours", TRIP_HOURS)
         for p in self.places:
             self.spots.setdefault(p["id"], Spot())
         for n in self.names:
@@ -137,6 +140,13 @@ class Whereabouts:
         return any(p["name"] == was and self.spots[p["id"]].state == car and self.fact(p["cars"][car]).says == "yes"
                    for p in self.places)
 
+    def _taken(self, car, t):
+        """A phone took the car away and its driver isn't home yet: a camera sighting at home is a
+        lookalike, until the trip is `trip_hours` old (#71)."""
+        c = self.cars[car]
+        return (c.seen_by == "trip" and c.state not in self.says and c.since is not None
+                and t - c.since < self.trip_hours * 3600 and self.people.get(c.person, {}).get("state") != "home")
+
     def _confirmed(self, car):
         """A later look still says yes for the spot holding the car: two looks agree."""
         for p in self.places:
@@ -156,7 +166,7 @@ class Whereabouts:
             if old in GONE or new in GONE:
                 return None
             # The spot named it only once two looks agreed (#51), so this is no lone lookalike sighting.
-            if new == car and was != place and not self._kept(car, was):
+            if new == car and was != place and not self._kept(car, was) and not self._taken(car, t):
                 return place
             if old == car and new != car and was == place:
                 return held or "Unknown"
@@ -167,7 +177,7 @@ class Whereabouts:
             if self.people.get(trip.get("by"), {}).get("state") == "home" and held:
                 return held
             return trip.get("town") or "Unknown"
-        if held and (was in GONE or (was == "Unknown" and c.seen_by == "camera") or (away and self._confirmed(car))):
+        if held and (was in GONE or (was == "Unknown" and c.seen_by == "camera") or (away and self._confirmed(car) and not self._taken(car, t))):
             return held
         return None
 
@@ -319,6 +329,9 @@ def errors(settings: dict, facts: set | None = None) -> list[str]:
         if k in seen:
             out.append(f"whereabouts: {k} is listed twice")
         seen.add(k)
+    th = w.get("trip_hours", TRIP_HOURS)
+    if isinstance(th, bool) or not isinstance(th, (int, float)) or th <= 0:
+        out.append(f"whereabouts: trip_hours is a number of hours, like 12, not {th!r}")
     if len(set(names)) != len(names):
         out.append("whereabouts: a car is listed twice")
     return out
