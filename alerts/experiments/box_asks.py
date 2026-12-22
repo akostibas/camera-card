@@ -14,11 +14,13 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "custom_components/reolink/describer"))
+import describe  # noqa: E402
 from box import check  # noqa: E402
 
 
 def main(settings_path, view, asks_path, moments):
     settings = yaml.safe_load(open(settings_path))
+    describe.MODEL = describe.model(settings)
     asks = yaml.safe_load(open(asks_path))
     if not isinstance(asks, dict) or view not in (settings.get("views") or {}):
         sys.exit(f"box_asks: {asks_path} must be {{name: ask}}, and {settings_path} must have a view {view}")

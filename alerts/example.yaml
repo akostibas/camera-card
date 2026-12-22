@@ -1,6 +1,11 @@
 # Example alert settings for one household. Copy it, describe your own cameras, and keep your copy
 # out of this repo. test_message.py checks the wording rules against this file.
 
+# The Gemini decision model that describes alerts and answers for boxes. Each one spreads its answers differently,
+# so the cutoffs below only fit the model they were tuned on: change both together, after
+# alerts/experiments/compare_models.py on your own recordings.
+model: gemini-decision-2
+
 # How sure the model must be (0 to 1) before something is said.
 thresholds:
   sure: 0.5         # who, how many, that there is an animal, that a door is open
@@ -64,6 +69,7 @@ state_checks:
   gap: 5               # minutes: no extra look within this long of the last one
   sure: 0.7            # a fact says yes at or above this, no at or below 1 - sure, otherwise not sure
   daily_limit: 250
+  model: gemini-decision-1  # better than 2 at a light car from a dark one at night (camera-card#72)
 
 # Views: what the cameras can tell people about (camera-card#35). A view looks through one camera, at all
 # of its picture or a box in it; one camera can have several (the doorbell's step, and the street behind

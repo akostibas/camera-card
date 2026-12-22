@@ -5,6 +5,7 @@
 """The same production questions about the same labelled pictures, asked of several decision models. PAID to ask.
 
   uv run alerts/experiments/compare_models.py ask SETTINGS.yaml OUT.jsonl MODEL[,MODEL...] [--runs 3] [--only KIND]
+  uv run alerts/experiments/compare_models.py ask SETTINGS.yaml OUT.jsonl MODEL[,MODEL...] --review DIR
   uv run alerts/experiments/compare_models.py score SETTINGS.yaml OUT.jsonl      free
 
 MODEL is a Gemini decision model, or Jev as jev-1.16.0@896: its pictures' longest side (it bills by picture
@@ -15,6 +16,9 @@ Three kinds of case, all from the test library: `clip`, the 16 pictures producti
 recording; `empty`, 16 pictures of a recording from after everyone had left; `still`, the garage and curb
 spots. SETTINGS.yaml is the household's live file, so the questions and cutoffs are the ones in use. Asking
 again skips what OUT.jsonl already has, so a run can be stopped and resumed.
+
+--review asks instead about real alerts, unlabelled: a folder tune_described.py's review and fetch have filled.
+Their score is the sentences side by side; look at the pictures where they differ.
 """
 import argparse
 import base64
@@ -143,6 +147,17 @@ def cases(settings, tmp):
                 yield "still", f"{f.stem}{'/' + spot_name if spot else ''}", state.args(cfg, [pic], spot)
 
 
+def moments(settings, review):
+    """Each fetched alert, asked what production would ask of its view."""
+    for d in sorted(p.parent for p in review.glob("ch*/*/said.json")):
+        said, pics = json.loads((d / "said.json").read_text()), sorted(str(f) for f in d.glob("k*.jpg"))
+        view = (said.get("why") or {}).get("view") or next(
+            (v for f in d.parent.glob("*/said.json") if (v := (json.loads(f.read_text()).get("why") or {}).get("view"))), None)
+        if pics and view:
+            pics = pics[::(len(pics) + 15) // 16]
+            yield "moment", f"{view}/{d.parent.name}/{d.name}", questions(settings["views"][view], pics)
+
+
 LABELS = {}
 
 
@@ -157,7 +172,8 @@ def ask(a):
     settings = yaml.safe_load(a.settings.read_text())
     have = {(r["model"], r["kind"], r["name"], r["run"]) for r in load(a.out)}
     with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(6) as pool, open(a.out, "a") as out:
-        jobs = [(m, kind, name, run, args) for kind, name, args in cases(settings, tmp) if a.only in (None, kind)
+        jobs = [(m, kind, name, run, args) for kind, name, args in
+                (moments(settings, a.review) if a.review else cases(settings, tmp)) if a.only in (None, kind)
                 for m in a.models.split(",") for run in range(a.runs if kind == "clip" else 1) if (m, kind, name, run) not in have]
         jobs = jobs[: a.limit]
         print(f"{len(jobs)} calls to make, {len(have)} already saved", file=sys.stderr)
@@ -165,6 +181,8 @@ def ask(a):
         def one(job):
             m, kind, name, run, args = job
             r = {"model": m, "kind": kind, "name": name, "run": run}
+            if kind == "moment":
+                r["trigger"] = json.loads((a.review / name.split("/", 1)[1] / "said.json").read_text())["trigger"]
             try:
                 answers, tokens, took = (ask_jev if m.startswith("jev") else ask_gemini)(m, args)
                 return r | {"tokens": tokens, "took": round(took, 3), "answers": answers}
@@ -207,13 +225,31 @@ def split(yes, no):
     return f"real {min(yes, default=0):.2f}+ ({len(yes)}), not {max(no, default=0):.2f}- ({len(no)}), best cutoff {at:.2f} makes {wrong} mistakes"
 
 
+def side_by_side(settings, by):
+    """What each model would have an alert say, for the moments of --review; * where they don't agree."""
+    said = defaultdict(dict)
+    for m, rows in by.items():
+        for r in rows:
+            if r["kind"] == "moment":
+                view = r["name"].split("/")[0]
+                said[r["name"]][m] = message(settings["views"][view], settings["thresholds"], r["answers"], r["trigger"], 16)
+    for name, texts in sorted(said.items()):
+        same = len(set(texts.values())) == 1
+        print(f"{' ' if same else '*'} {name}: " + (next(iter(texts.values())) if same else ""))
+        for m, text in () if same else texts.items():
+            print(f"      {m}: {text}")
+
+
 def score(a):
     settings = yaml.safe_load(a.settings.read_text())
     t, views, sure = settings["thresholds"], settings["views"], settings["state_checks"]["sure"]
     by = defaultdict(list)
     for r in load(a.out):
         by[r["model"]].append(r | {"answers": normal(r["answers"])})
+    side_by_side(settings, by)
     for m, rows in by.items():
+        if not any(r["kind"] != "moment" for r in rows):
+            continue
         print(f"\n# {m}")
         for kind in ("clip", "empty", "still"):
             if mine := [r for r in rows if r["kind"] == kind]:
@@ -291,6 +327,7 @@ def main():
             s.add_argument("models")
             s.add_argument("--runs", type=int, default=3, help="times to ask about each recording; everything else once")
             s.add_argument("--only", choices=["clip", "empty", "still"])
+            s.add_argument("--review", type=Path, help="a folder of real alerts to ask about instead")
             s.add_argument("--limit", type=int, help="stop after this many calls")
         else:
             s.add_argument("--lines", action="store_true", help="also every sentence")

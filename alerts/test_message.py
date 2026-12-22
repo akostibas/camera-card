@@ -14,7 +14,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "custom_components/reolink/describer"))
 
-from describe import KEEP_DAYS, add_usage, budget, decide_request, describe, describe_unpushed  # noqa: E402
+from describe import KEEP_DAYS, add_usage, budget, decide_request, describe, describe_unpushed, model  # noqa: E402
 from message import message, questions  # noqa: E402
 
 EXAMPLE = yaml.safe_load((Path(__file__).parent / "example.yaml").read_text())
@@ -230,7 +230,9 @@ def demo():
     with tempfile.TemporaryDirectory() as d:
         Path(f"{d}/a.jpg").write_bytes(b"\xff\xd8")
         req = decide_request(questions(CAMERAS[garage], [f"{d}/a.jpg"]))
-    assert req["model"] == "gemini-decision-1"
+    assert req["model"] == model({}) == "gemini-decision-1", "settings from before they named a model keep theirs"
+    assert (model(EXAMPLE), model(EXAMPLE, "state_checks")) == ("gemini-decision-2", "gemini-decision-1")
+    assert model({"model": "m2", "state_checks": {"every": 15}}, "state_checks") == "m2"
     assert req["input"] == [{"type": "image", "data": "/9g=", "mime_type": "image/jpeg"},
                             {"type": "text", "text": CAMERAS[garage]["scene"].strip()}]
     assert req["questions"]["person"] == {"type": "noul", "instructions": "Is a person visible in any image?"}

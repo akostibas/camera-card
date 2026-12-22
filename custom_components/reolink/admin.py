@@ -6,12 +6,14 @@ one kept beside it, and the integration reloaded so alerts use the new settings 
 # HA is imported inside async_setup_admin so the self-check at the bottom runs without it.
 
 KNOWN = {"views", "thresholds", "daily_limit", "tuning", "dashboard", "state_checks", "describer", "notify",
-         "describing", "cooldown", "price_per_million", "whereabouts", "cameras"}  # COMPAT: remove "cameras" after 2027-01-03, with pushes.section
+         "describing", "cooldown", "price_per_million", "whereabouts", "model", "cameras"}  # COMPAT: remove "cameras" after 2027-01-03, with pushes.section
 MAX_BYTES = 256_000
 MONTH = 30
 
 
 def _house_errors(settings: dict) -> list[str]:
+    import re
+
     errors = []
     if "describing" in settings and not isinstance(settings["describing"], bool):
         errors.append("describing: true or false")
@@ -22,6 +24,9 @@ def _house_errors(settings: dict) -> list[str]:
     v = settings.get("price_per_million", 0)
     if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
         errors.append("price_per_million: dollars per million tokens, 0 or more")
+    for where, part in (("model", settings), ("state_checks: model", settings.get("state_checks"))):
+        if isinstance(part, dict) and "model" in part and not re.fullmatch(r"gemini-decision-[\w.-]+", str(part["model"])):
+            errors.append(f"{where}: one of Gemini's decision models, like gemini-decision-2")
     return errors
 
 
@@ -228,6 +233,9 @@ if __name__ == "__main__":  # python3 admin.py
     errs = check(example + "\ndescribing: maybe\ncooldown: -1\nprice_per_million: free\n", names)
     assert errs == ["describing: true or false", "cooldown: a whole number, 0 or more",
                     "price_per_million: dollars per million tokens, 0 or more"], errs
+
+    errs = check(example.replace("model: gemini-decision-2", "model: gemini-4-neon").replace("model: gemini-decision-1", "model:"), names)
+    assert errs == [f"{w}: one of Gemini's decision models, like gemini-decision-2" for w in ("model", "state_checks: model")], errs
 
     # the Describing tab changes only its own lines, keeping their comments
     text = "daily_limit: 500  # all cameras\nstate_checks:\n  daily_limit: 400\nviews:\n  a: {cooldown: 0}\n"
