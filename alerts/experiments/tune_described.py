@@ -32,6 +32,7 @@ from zoneinfo import ZoneInfo
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "custom_components/reolink/describer"))
+import describe  # noqa: E402
 from describe import _describe, ask as model_ask, named, views  # noqa: E402
 
 HOST_CACHE = os.environ.get("HA_CACHE_DIR", "/opt/homeassistant/cache")  # the container's /cache, on the host
@@ -168,6 +169,7 @@ def ask(args):
     if args.view not in views(settings):
         sys.exit(f"ask: no view {args.view} in {args.settings} (it has {', '.join(views(settings))})")
     cfg = views(settings)[args.view]
+    describe.MODEL = describe.model(settings, cfg)
     if not os.environ.get("GEMINI_API_KEY"):
         sys.exit("ask: set GEMINI_API_KEY")
     rows, failed = [], 0

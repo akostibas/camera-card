@@ -26,7 +26,11 @@ MAIN = Path(subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git
                            capture_output=True, text=True, check=True, cwd=ROOT).stdout.strip()).parent
 LIB = MAIN / "testdata/street"
 HERE = LIB  # results and crops stay in the gitignored library
-SCENE = yaml.safe_load(Path(sys.argv[1]).read_text())["views"]["street"]["scene"] + " Images are in time order."
+
+
+def scene():
+    return yaml.safe_load(Path(sys.argv[1]).read_text())["views"]["street"]["scene"] + " Images are in time order."
+
 
 # canonical activities; required must be claimed, allowed may be, anything else claimed is invented
 TRUTH = {
@@ -44,6 +48,7 @@ TRUTH = {
     "2026-11-17T17-04-17": ({"dog", "walk"}, set()),  # one walker with a dog, one without
     "2026-11-17T12-00-00": ({"dog", "bike"}, {"walk"}),
     "2026-11-17T11-53-21": ({"dog"}, {"walk"}),
+    "2026-11-29T07-23-11": ({"walk"}, set()),
 }
 SURE = 0.6
 
@@ -200,7 +205,7 @@ def frames(rec, crop):
 def run(variant, rec):
     build, claims, extra, crop = VARIANTS[variant]
     files = frames(rec, crop)
-    args = ["ask-gemini", "decide", *extra, *[x for f in files for x in ("--file", f)], *build(), SCENE]
+    args = ["ask-gemini", "decide", *extra, *[x for f in files for x in ("--file", f)], *build(), scene()]
     r = subprocess.run(args, capture_output=True, text=True, timeout=180)
     if r.returncode:
         return {"variant": variant, "rec": rec.name, "error": r.stderr[-300:]}

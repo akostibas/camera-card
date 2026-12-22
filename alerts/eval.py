@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "custom_components/reolink"))  # the module alone: the package needs Home Assistant
 sys.path.insert(0, str(ROOT / "custom_components/reolink/describer"))
 from keyframe_pick import pick  # noqa: E402
+import describe  # noqa: E402
 from describe import ask, named  # noqa: E402
 from message import message  # noqa: E402
 
@@ -53,6 +54,7 @@ def main(argv):
     settings_path, camera, *only = argv
     settings = yaml.safe_load(Path(settings_path).read_text())
     cfg, t = (settings.get("views") or settings["cameras"])[camera], settings["thresholds"]  # COMPAT: cameras until 2027-01-03
+    describe.MODEL = describe.model(settings, cfg)
     out = []
     for rec in sorted((LIB / camera).iterdir()):
         if only and rec.name not in only or not (rec / "clip.yaml").exists():

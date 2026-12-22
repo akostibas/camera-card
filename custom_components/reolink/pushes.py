@@ -52,7 +52,7 @@ VIEW_CARD = {"visitor": "doorbell"}  # a view's kind -> the card's
 # Every setting a view and its events can have: Save refuses others, so add new ones here (#56)
 VIEW_KEYS = ("camera", "channel", "name", "title", "watch", "captions", "look", "box", "ask_box", "events", "ask", "priority", "cooldown",
              "push", "scene", "actions_list", "tally", "max_actions", "action_min", "animals_list", "vehicles_list",
-             "vehicle_actions_list", "car_names", "door_check", "fallback", "state", "every_motion")
+             "vehicle_actions_list", "car_names", "door_check", "fallback", "state", "every_motion", "model")
 EVENT_KEYS = ("name", "ask", "emoji", "from", "silence")
 
 

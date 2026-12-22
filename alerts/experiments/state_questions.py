@@ -1,6 +1,6 @@
 """Camera state wording experiments (camera-card#6). PAID: one decide call per still.
 
-  python3 state_questions.py VARIANTS.yaml STILLS_DIR OUT.jsonl     ask every question about each still
+  python3 state_questions.py VARIANTS.yaml STILLS_DIR OUT.jsonl [--model M]     ask every question about each still
   python3 state_questions.py --score OUT.jsonl LABELS.yaml [VARIANTS.yaml] [--sure 0.7]   how each did, by light
 
 VARIANTS.yaml: {camera prefix: a camera's `state` block}: scene, questions, and optionally spots
@@ -19,6 +19,7 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "custom_components/reolink/describer"))
+import describe  # noqa: E402
 from describe import post  # noqa: E402
 from state import args, crop, facts, p_yes  # noqa: E402
 
@@ -87,4 +88,6 @@ if __name__ == "__main__":
             sure, a = float(a[i + 1]), a[:i] + a[i + 2:]
         score(a[0], yaml.safe_load(open(a[1])), yaml.safe_load(open(a[2])) if len(a) > 2 else None, sure)
     else:
+        if "--model" in sys.argv:  # your state_checks.model
+            describe.MODEL = sys.argv[sys.argv.index("--model") + 1]
         run(yaml.safe_load(open(sys.argv[1])), sys.argv[2], sys.argv[3])
