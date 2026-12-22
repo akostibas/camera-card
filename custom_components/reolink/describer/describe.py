@@ -40,10 +40,10 @@ USAGE = None  # where post() adds up each day's tokens: SETTINGS.yaml.usage, set
 KEEP_DAYS = 31
 
 
-def model(settings, section=None):
+def model(settings, own=None):
     """The model these settings name. It sits beside the cutoffs because they only fit the model they were tuned on;
-    a section (state_checks) can name its own."""
-    return (settings.get(section) or {}).get("model") or settings.get("model") or MODEL
+    own is a view or state_checks, which can name another."""
+    return (own or {}).get("model") or settings.get("model") or MODEL
 
 
 def add_usage(path, day, tokens):
@@ -232,7 +232,7 @@ if __name__ == "__main__":
     with open(args[0]) as f:
         settings = yaml.safe_load(f)
     spend = budget(args[0] + ".count", settings.get("daily_limit", 500), date.today().isoformat())
-    USAGE, MODEL = args[0] + ".usage", model(settings)
+    USAGE, MODEL = args[0] + ".usage", model(settings, views(settings).get(args[1]))
     if settings.get("describing") is False:
         args = args[:3]
     if unpushed:

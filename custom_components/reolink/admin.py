@@ -24,7 +24,10 @@ def _house_errors(settings: dict) -> list[str]:
     v = settings.get("price_per_million", 0)
     if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
         errors.append("price_per_million: dollars per million tokens, 0 or more")
-    for where, part in (("model", settings), ("state_checks: model", settings.get("state_checks"))):
+    parts = {"model": settings, "state_checks: model": settings.get("state_checks")}
+    named = settings.get("views") or settings.get("cameras")
+    parts |= {f"{k}: model": v for k, v in (named if isinstance(named, dict) else {}).items()}
+    for where, part in parts.items():
         if isinstance(part, dict) and "model" in part and not re.fullmatch(r"gemini-decision-[\w.-]+", str(part["model"])):
             errors.append(f"{where}: one of Gemini's decision models, like gemini-decision-2")
     return errors
@@ -234,8 +237,9 @@ if __name__ == "__main__":  # python3 admin.py
     assert errs == ["describing: true or false", "cooldown: a whole number, 0 or more",
                     "price_per_million: dollars per million tokens, 0 or more"], errs
 
-    errs = check(example.replace("model: gemini-decision-2", "model: gemini-4-neon").replace("model: gemini-decision-1", "model:"), names)
-    assert errs == [f"{w}: one of Gemini's decision models, like gemini-decision-2" for w in ("model", "state_checks: model")], errs
+    errs = check(example.replace("model: gemini-decision-2", "model: gemini-4-neon").replace("model: gemini-decision-1", "model:")
+                 + "\n  porch: {camera: Garage, model: jev-1.16.0}\n", names)
+    assert errs == [f"{w}: one of Gemini's decision models, like gemini-decision-2" for w in ("model", "state_checks: model", "porch: model")], errs
 
     # the Describing tab changes only its own lines, keeping their comments
     text = "daily_limit: 500  # all cameras\nstate_checks:\n  daily_limit: 400\nviews:\n  a: {cooldown: 0}\n"

@@ -121,7 +121,7 @@ if __name__ == "__main__":
     path, camera, files = sys.argv[1], sys.argv[2], sys.argv[3:]
     with open(path) as f:
         settings = yaml.safe_load(f)
-    describe.USAGE, describe.MODEL = path + ".usage", describe.model(settings, "state_checks")
+    describe.USAGE, describe.MODEL = path + ".usage", describe.model(settings, settings.get("state_checks"))
     limit = (DEFAULTS | (settings.get("state_checks") or {}))["daily_limit"]
     try:
         out, status = check(settings, camera, files, spend=budget(path + ".state-count", limit, date.today().isoformat(), "Camera state checks"))

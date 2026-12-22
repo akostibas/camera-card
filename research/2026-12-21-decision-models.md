@@ -35,6 +35,27 @@ Jev takes pictures only behind an opt-in header its maker calls not production-r
 
 The cameras use about 1.6 million tokens a day: $4.90 a month on either Gemini, roughly $3 on Jev at 896 pixels (half that until 2027), more than Gemini at 1568. Jev answered a clip in 0.4 s against 2.5 s, but its pictures were shrunk before sending and Gemini's weren't, so part of that is upload time.
 
+## Real alerts
+
+The recordings above cover only the street and the side yard, so both Gemini models were also asked about 66 alerts from the last nine days: garage, backyard, side yard, crawl space and attic. Three Sonnet agents judged each sentence against its pictures, without knowing which model wrote it.
+
+| 66 alerts | Decision 1 | Decision 2 |
+|---|---|---|
+| Right | 45 | 51 |
+| Partly right | 11 | 9 |
+| Vague ("Person detected.") | 1 | 2 |
+| Wrong | 9 | 4 |
+
+- They said the same thing 33 times, right every time. Of the other 33, Decision 2 was better on 18, Decision 1 on 11, and 4 were ties.
+- The side yard at night gained most: five empty scenes Decision 1 called an animal or a bare "Person detected." were false alarms to Decision 2.
+- Decision 2's own mistakes: a dark thing that never moves read as "maybe a cat", a cat read as a dog, and three adults "walking out" of the garage when nobody did. The judges' fourth, a man in the crawl space they saw as empty, has what looks like a head at the picture's edge.
+- Ten doorbell rings, one picture each: the same sentence for 8, and no clear mistake in the other 2.
+- **The mailbox must stay on Decision 1.** Over 22 moments Decision 2 never gave "is a mail carrier at the mailbox?" more than 0.15, including two pictures with a carrier in plain view. Decision 1 isn't good at it either: rebuilt from the recording, only 2 of 11 alerts reached the 0.5 bar again, so these pictures aren't quite those the live check saw.
+
+## So
+
+Decision 2 describes alerts, at the cutoffs in use. Car positions and the mailbox stay on Decision 1. The settings name the model, for the household and for any view or the car checks, so each can move when it's ready.
+
 ## Not tested
 
-Backyard, attic, crawl space, animals, the mailbox, and cars coming and going from the garage: there are no labelled recordings of them. Their cutoffs are Decision 1's.
+Cars coming and going from the garage, and animals other than cats and dogs.

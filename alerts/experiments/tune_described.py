@@ -166,10 +166,10 @@ def fetch(args):
 
 def ask(args):
     settings = yaml.safe_load(args.settings.read_text())
-    describe.MODEL = describe.model(settings)
     if args.view not in views(settings):
         sys.exit(f"ask: no view {args.view} in {args.settings} (it has {', '.join(views(settings))})")
     cfg = views(settings)[args.view]
+    describe.MODEL = describe.model(settings, cfg)
     if not os.environ.get("GEMINI_API_KEY"):
         sys.exit("ask: set GEMINI_API_KEY")
     rows, failed = [], 0

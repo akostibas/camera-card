@@ -104,6 +104,7 @@ state_checks:
 #                  seconds of their recording to describe, e.g. {person: 130}. Each one costs a model call
 #   priority       0 (default): breaks through Focus, but not a muted phone. 1: a critical alert, at full volume
 #                  through mute and Focus (iPhone asks each person to allow these once). Below 0: arrives quietly
+#   model          the model this view asks, where the household's `model` does worse at its question
 #
 # How to describe it:
 #   scene          one-line description of the view, sent with the pictures

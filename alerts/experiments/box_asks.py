@@ -20,11 +20,11 @@ from box import check  # noqa: E402
 
 def main(settings_path, view, asks_path, moments):
     settings = yaml.safe_load(open(settings_path))
-    describe.MODEL = describe.model(settings)
     asks = yaml.safe_load(open(asks_path))
     if not isinstance(asks, dict) or view not in (settings.get("views") or {}):
         sys.exit(f"box_asks: {asks_path} must be {{name: ask}}, and {settings_path} must have a view {view}")
     base = settings["views"][view]
+    describe.MODEL = describe.model(settings, base)
     base = {k: v for k, v in base.items() if k not in ("ask", "events")}
     asks = {n: a if isinstance(a, dict) else {"ask": a} for n, a in asks.items()}
     settings["views"] = {n: dict(base, box=a.get("box", base["box"]), events={"yes": {"ask": a["ask"]}})

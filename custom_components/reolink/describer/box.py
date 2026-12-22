@@ -59,7 +59,7 @@ if __name__ == "__main__":
     if settings.get("describing") is False:  # nothing paid for: a box can't be checked, so its view alerts nobody
         print(json.dumps({"yes": {}, "p": {}}))
         sys.exit(0)
-    describe.USAGE, describe.MODEL = path + ".usage", describe.model(settings)
+    describe.USAGE, describe.MODEL = path + ".usage", describe.model(settings, views(settings).get(view))
     try:
         out, status = check(settings, view, files, spend=budget(path + ".count", settings.get("daily_limit", 500), date.today().isoformat()))
     except Exception as err:  # noqa: BLE001 - the caller alerts nobody
