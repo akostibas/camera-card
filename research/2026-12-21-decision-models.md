@@ -50,12 +50,12 @@ The recordings above cover only the street and the side yard, so both Gemini mod
 - The side yard at night gained most: five empty scenes Decision 1 called an animal or a bare "Person detected." were false alarms to Decision 2.
 - Decision 2's own mistakes: a dark thing that never moves read as "maybe a cat", a cat read as a dog, and three adults "walking out" of the garage when nobody did. The judges' fourth, a man in the crawl space they saw as empty, has what looks like a head at the picture's edge.
 - Ten doorbell rings, one picture each: the same sentence for 8, and no clear mistake in the other 2.
-- **The mailbox must stay on Decision 1.** Over 22 moments Decision 2 never gave "is a mail carrier at the mailbox?" more than 0.15, including two pictures with a carrier in plain view. Decision 1 isn't good at it either: rebuilt from the recording, only 2 of 11 alerts reached the 0.5 bar again, so these pictures aren't quite those the live check saw.
+- **The mailbox stays on Decision 1 for now.** Over 22 moments, with the wording worked out on Decision 1, Decision 2 never gave "is a mail carrier at the mailbox?" more than 0.15, including two pictures with a carrier in plain view. Decision 1 isn't good at it either: rebuilt from the recording, only 2 of 11 alerts reached the 0.5 bar again, so these pictures aren't quite those the live check saw.
 
 ## So
 
-Decision 2 describes alerts, at the cutoffs in use. Car positions and the mailbox stay on Decision 1. The settings name the model, for the household and for any view or the car checks, so each can move when it's ready.
+Decision 2 describes alerts, at the cutoffs in use. Car positions and the mailbox stay on Decision 1. The settings name the model, for the household and for any view or the car checks, so each can move when it's ready. Whether the two left behind are a matter of wording or of the model isn't known: camera-card#73.
 
 ## Not tested
 
-Cars coming and going from the garage, and animals other than cats and dogs.
+Cars coming and going from the garage, animals other than cats and dogs, and any other mailbox wording on Decision 2.
