@@ -3,7 +3,8 @@
 // (/api/reolink/recordings, /still, /play). Ported from proto/charlie3.html.
 // Releases are served from /local/camera-card/vX.Y.Z[-rcN]/, so the URL is the version stamp.
 const VERSION = new URL(import.meta.url).pathname.match(/\/(v\d+\.\d+\.\d+(?:-rc\d+)?)\//)?.[1] ?? 'dev';
-const MIN = 6e4, DAYMS = 864e5, CHUNK = 30; // days per older-recordings fetch (~0.8 s for a month)
+const MIN = 6e4, DAYMS = 864e5;
+const WEEK = 7, MONTH = 30, MOST = 60; // days per older-recordings fetch: a month is ~1.5 s, the server takes at most 62
 const PALETTE = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181', '#9085e9']; // dataviz validator: passes on dark
 const I = {
   person: '<circle cx="12" cy="7" r="4"/><path d="M4 21c0-4 4-7 8-7s8 3 8 7"/>',
@@ -426,6 +427,21 @@ const boxOf = (e, feed, vs, asked = new Set()) => {
 // the last together (a street's cars would chain a person in). A note goes to the latest moment begun by its
 // time: alerts keep theirs at the detection. No detection: one row, as before.
 const GAP = 45000, NOTE_LEAD = 3000;
+// Each camera's detections in order, with the latest end so far: one can outlast those after it (#75)
+function detIndex(dets) {
+  const by = new Map();
+  for (const d of [...dets].sort((a, b) => a.start - b.start)) {
+    const x = by.get(d.ch) || by.set(d.ch, { ds: [], until: [] }).get(d.ch);
+    x.until.push(Math.max(x.until.at(-1) ?? 0, d.end)); x.ds.push(d);
+  }
+  return by;
+}
+// Every detection that could overlap recording e, and few others: moments() makes the exact cut
+function near(by, e) {
+  const { ds, until } = by.get(e.cam) || { ds: [], until: [] };
+  const first = (yes) => { let a = 0, b = ds.length; while (a < b) { const m = (a + b) >> 1; yes(m) ? b = m : a = m + 1; } return a; };
+  return ds.slice(first((i) => until[i] > e.start), first((i) => ds[i].start >= e.end));
+}
 // What the AI saw where it looks at every motion (#63): a clip is filed under that too, whatever set the camera off
 const sawOf = (notes) => notes.flatMap((n) => n.why?.saw || []);
 function moments(e, dets) {
@@ -545,8 +561,11 @@ function mount(host, config) {
     const j = await api(`reolink/recordings?from=${iso(dayStart(oldest))}&to=${iso(dayStart(newest))}`);
     return j;
   }
-  async function loadOlder() { // the next CHUNK days past what's loaded
-    const from = S.loaded + 1, to = Math.min(S.loaded + CHUNK, S.days);
+  // The next days past what's loaded: a week first, so opening stays quick (#74), then a month at a time.
+  // A jump to day upTo gets all it needs at once.
+  async function loadOlder(upTo) {
+    const from = S.loaded + 1, step = S.loaded > 0 ? MONTH : WEEK;
+    const to = Math.min(Math.max(S.loaded + step, Math.min(upTo, S.loaded + MOST)), S.days);
     const j = await fetchDays(from, to);
     for (const r of j.recordings) S.recs.set(r.id, toRec(r));
     takeDets(j);
@@ -555,9 +574,9 @@ function mount(host, config) {
   }
   function filter() {
     const ids = S.pick.size ? S.pick : new Set(S.cams.map((c) => c.ch));
-    const dets = [...S.dets.values()].sort((a, b) => a.start - b.start);
+    const dets = detIndex(S.dets.values());
     const events = merge([...S.recs.values()].filter((c) => ids.has(c.cam)).sort((a, b) => a.start - b.start))
-      .flatMap((e) => moments(e, dets)).sort((a, b) => a.at - b.at);
+      .flatMap((e) => moments(e, near(dets, e))).sort((a, b) => a.at - b.at);
     S.byId = new Map(events.map((e) => [e.key, e]));
     // A kind chip asks for those clips, so it overrides the settings; otherwise the settings hide what they hide.
     const fd = feedOf(S.groups), hush = hushOf(S.groups);
@@ -720,7 +739,7 @@ function mount(host, config) {
         while (S.next <= S.days && (n < 30 || S.next <= upTo)) {
           if (S.next > S.loaded) {
             more.className = 'end'; more.textContent = 'Loading…';
-            await loadOlder();
+            await loadOlder(upTo);
             if (gen !== S.gen) return;
           }
           const i = S.next++, d = dayUnits(i);
@@ -741,8 +760,9 @@ function mount(host, config) {
       }
   }
   async function rebuild(keepDay) {
-    S.gen++;
+    const gen = ++S.gen;
     await rendering;
+    if (gen !== S.gen) return; // a newer rebuild has taken over
     filter();
     feed.querySelectorAll('section,.quiet').forEach((e) => e.remove());
     S.next = 0; S.quiet = null;
@@ -1554,8 +1574,6 @@ function mount(host, config) {
     grid.innerHTML = S.cams.map((c) => `<button class="tile" data-cam="${c.ch}" aria-label="${esc(cam[c.ch].name)} live"><img alt=""><span class="nm">${esc(cam[c.ch].name)}</span><span class="lv">LIVE</span></button>`).join('');
     dateEl.min = iso(oldest); dateEl.max = iso(Date.now());
     moreIO.observe(more);
-    await rebuild();
-    draw();
     let ticks = 0, timer = null;
     const tick = () => {
       if (document.hidden) return;
@@ -1577,7 +1595,9 @@ function mount(host, config) {
       start() { timer ??= setInterval(tick, 2000); addEventListener('location-changed', openLinked); openLinked(); },
       stop() { clearInterval(timer); timer = null; removeEventListener('location-changed', openLinked); },
     };
-    if (host.isConnected) host._timers.start();
+    if (host.isConnected) host._timers.start(); // may open an alert's live view
+    draw(); // pictures are asked for before older recordings, which can take seconds (#74)
+    await rebuild();
   })();
 }
 

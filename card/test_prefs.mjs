@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 
 const src = readFileSync(new URL('camera-card.js', import.meta.url), 'utf8');
 const helpers = src.slice(src.indexOf('// ---- feed settings'), src.indexOf('class CameraCard'));
-const { groupsFor, feedOf, hushOf, hushes, withHush, shown, kindsOf, viewsFor, viewOf, offers, EVN, boxOf, moments, whyLines } = new Function(`${helpers}; return { groupsFor, feedOf, hushOf, hushes, withHush, shown, kindsOf, viewsFor, viewOf, offers, EVN, boxOf, moments, whyLines };`)();
+const { groupsFor, feedOf, hushOf, hushes, withHush, shown, kindsOf, viewsFor, viewOf, offers, EVN, boxOf, moments, whyLines, detIndex, near } = new Function(`${helpers}; return { groupsFor, feedOf, hushOf, hushes, withHush, shown, kindsOf, viewsFor, viewOf, offers, EVN, boxOf, moments, whyLines, detIndex, near };`)();
 
 const clip = (cam, tags, sched = false) => ({ cam, tags, sched });
 // The integration's views: the doorbell (5) seen as its step and the street; the yard (1) as one view
@@ -137,5 +137,20 @@ hg = groupsFor({ groups: [withHush(bugGroup, bugs), { name: 'H', views: ['garage
 assert.ok(shown(bugClip, feedOf(hg), bugs, hushOf(hg)), 'another group with the garage still shows its bugs');
 why = whyLines([{ why: { view: 'garage', kind: 'animal', alert: 'silenced', silenced: ['garage.bug'], look: 'described' } }], ['garage.bug'], bugs);
 assert.match(why[0].lines[0], /^Not alerted: AI saw bugs, which everyone who gets these silences/);
+
+// Looking up only the detections near a recording (#75) finds the same moments as checking them all.
+let seed = 7;
+const rnd = (n) => (seed = (seed * 48271) % 2147483647) % n;
+const many = Array.from({ length: 1500 }, (_, i) => { const start = rnd(9e6); return { ch: rnd(3), kind: ['person', 'vehicle', 'animal'][rnd(3)], start, end: start + (i % 100 ? rnd(6e4) : 3e6) }; });
+const idx = detIndex(many), inOrder = [...many].sort((a, b) => a.start - b.start);
+let looked = 0;
+for (let i = 0; i < 400; i++) {
+  const start = rnd(9e6), e = { cam: rnd(4), start, end: start + rnd(3e5), tags: [], events: [], said: [], notes: [] }, some = near(idx, e);
+  looked += some.length;
+  assert.deepEqual(moments(e, some), moments(e, inOrder));
+}
+assert.ok(looked < 400 * many.length / 5, 'looks at a small part of them');
+// ends and starts that only touch the recording don't count
+assert.deepEqual(near(detIndex([{ ch: 1, start: 0, end: 10 }, { ch: 1, start: 20, end: 30 }]), { cam: 1, start: 10, end: 20 }), []);
 
 console.log('feed settings: ok');
