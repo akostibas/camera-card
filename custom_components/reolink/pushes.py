@@ -3,8 +3,9 @@
 Not part of upstream HA: added by camera-card (#2). Who gets what is each person's pick in the card's
 Settings (prefs.py, #34); how an alert is worded comes from its view, an entry in /config/camera_alerts.yaml
 (see alerts/example.yaml, #35), read at startup. Each alert: watch the live picture for as long as the view
-says (#38), have the describer word it (and tell Auto-Tune what it saw), push to those phones, keep the
-words for the card. Detections that follow within the house's cooldown are the same visit: no second alert (#65).
+says (#38), add the seconds before it from memory (#67), have the describer word it (and tell Auto-Tune what it
+saw), push to those phones unless it's sure nothing was there (#78), keep the words for the card. Detections that
+follow within the house's cooldown are the same visit: no second alert (#65).
 """
 import difflib
 import re
@@ -31,7 +32,8 @@ CAPTION = dict.fromkeys(KINDS, 15)  # seconds of a recording to caption it from,
 MAX_SECONDS = 180
 MAX_FRAMES = 8
 LATE = 4  # seconds past the watch a picture may still arrive: the camera takes ~2.4 s to hand one over
-PRE = 6  # seconds of recording before a detection a box looks at: the NVR keeps ~8 (#45)
+PRE = 6  # seconds looked at before a detection: the NVR's recordings start ~8 before (#45), and quick people are gone 1-4 before (#67)
+LEAD, OVERLAP = 7, 2  # pictures of those seconds and the next 2: the first live one arrives ~2.4 s after the detection
 LAG = 22  # seconds the NVR's recording runs behind live (~20, measured 2026-12-03)
 TRIES = 7  # 10s apart: a recording that just began wasn't listed until ~75s after the detection (2026-12-03)
 SETTLE = 3  # seconds a box stays still after it changed before it's asked about: the hand is gone  # pictures from a watch, all in one call
@@ -316,6 +318,7 @@ class Visits:
     def __init__(self, lull: float) -> None:
         self.lull = lull
         self._last: dict[tuple[str, str], float] = {}
+        self._began: dict[tuple[str, str], float] = {}
 
     def same(self, clock: tuple[str, str], t: float) -> bool:
         last = self._last.get(clock)
@@ -326,6 +329,12 @@ class Visits:
 
     def begin(self, clock: tuple[str, str], t: float) -> None:
         self._last[clock] = max(self._last.get(clock, t), t)
+        self._began[clock] = t
+
+    def forget(self, view: str, since: float) -> None:
+        """Close the view's visits begun at `since` or later: nothing was there, so the next detection is news (#78)."""
+        for clock in [c for c, t in self._began.items() if c[0] == view and t >= since]:
+            del self._began[clock], self._last[clock]
 
 
 def detects(api) -> dict[int, set[str]]:
@@ -375,6 +384,7 @@ def async_setup_pushes(hass, config_entry) -> None:
     path = hass.config.path(SETTINGS_FILE)
     pace = prefs.Pace()
     busy: set[str] = set()  # one alert per view at a time; triggers meanwhile are the same moment, dropped
+    missed: dict[str, tuple] = {}  # view -> the latest detection dropped while it was busy: (trigger, at, camera)
     visits = Visits(HOUSE["cooldown"])
     hosts: dict = {}  # the NVR, once set up
     day_night: dict[int, str] = {}  # channel -> its day/night sensor
@@ -452,6 +462,18 @@ def async_setup_pushes(hass, config_entry) -> None:
         if late:
             log.info("Alert %s: %s of %s pictures came too late to use", e["key"], len(late), len(tasks))
         return [f for t in tasks if t in done and (f := t.result())]
+
+    async def _before(e: dict, seconds: int, at) -> list[str]:
+        """The seconds around the detection, from the camera's last minute in memory: someone quick is gone by the
+        first live picture (#67). Empty if it isn't held or takes longer than the watch: the live ones must do."""
+        end = at.timestamp() + min(seconds, OVERLAP)
+        try:
+            async with asyncio.timeout(seconds + LATE):
+                await asyncio.sleep(max(0, end + 1 - time.time()))  # a second for the last packets to arrive
+                return await hass.async_add_executor_job(alert_frames.held_frames, e["channel"], at.timestamp() - PRE, end, LEAD)
+        except Exception as err:  # noqa: BLE001 - fewer pictures beat none
+            log.warning("Alert %s: no pictures from before the detection: %r", e["key"], err)
+            return []
 
     async def _held(e: dict, kind: str, at) -> dict | None:
         """A box's moments of change from the camera's last minute in memory, asked once the box has
@@ -584,18 +606,24 @@ def async_setup_pushes(hass, config_entry) -> None:
             busy.discard(e["key"])
 
     async def _alert(settings: dict, e: dict, trigger: str, at, camera: str | None, who: dict,
-                     wanted: list | None = None, who_by: dict | None = None, who_saw: dict | None = None, hush: dict | None = None) -> None:
+                     wanted: list | None = None, who_by: dict | None = None, who_saw: dict | None = None, hush: dict | None = None,
+                     ears: tuple = ()) -> bool:
         """Describe and push a detection; `wanted` are the view's own events (#44) someone picked, asked in the same call.
         who_saw (every_motion, #63): who picks each card kind; those pushed are picked by what the AI saw.
-        hush: event id -> {user: groups} that silence it; a sure yes takes it out of those groups' push."""
+        hush: event id -> {user: groups} that silence it; a sure yes takes it out of those groups' push.
+        ears: who this detection keeps in a burst, sent or not, unless they silence it as a false alarm (#78).
+        Returns whether anyone does."""
         kind, wanted, who_by, hush = KIND_OF[trigger], wanted or [], who_by or {}, hush or {}
         # motion is described only where every motion is looked at (#63): elsewhere it is mostly noise (owner, 2026-12-02)
         plain = (trigger == "Motion" and not who_saw) or e["look"] == "plain" or settings.get("describing") is False
         if who_saw is not None and plain:
             who = who_saw.get(prefs.CARD_KIND[trigger], {})
-        frames = await _watch(e, 0 if plain else e["watch"].get(kind, 0))
-        snapshot = frames[0] if frames else None
-        files = [] if plain else frames
+        if seconds := 0 if plain else e["watch"].get(kind, 0):
+            frames, before = await asyncio.gather(_watch(e, seconds), _before(e, seconds, at))
+        else:  # the bell, plain motion: at once
+            frames, before = await _watch(e, 0), []
+        snapshot = (frames or before[-1:] or [None])[0]
+        files = [] if plain else before + frames
         describer = script(settings)
         # With no files (plain, or the camera not answering) this still runs, and words it without the model.
         out = await _describe(describer, e, trigger, files, [v["key"] for v in wanted] if files else ())
@@ -626,6 +654,14 @@ def async_setup_pushes(hass, config_entry) -> None:
                 config_entry.async_create_background_task(hass, _late_verdict(e["channel"], at, data), "reolink motion verdict")
             else:
                 await _service(DOMAIN, "tuning_verdict", data, response=True)
+        # Those not pushed what the AI is sure was nothing (#78). A ring always comes through.
+        quiet, falsely, forgot = {}, False, False
+        if (out or {}).get("nothing") is True and trigger != "Visitor" and not happened:
+            quiet = await _no_false_alarms(e)
+            if forgot := any(prefs.unsilenced(w, quiet) != w for w in ears):
+                visits.forget(e["key"], at.timestamp())  # so it can't hold back someone real a moment later
+        for w in ears:
+            pace.heard(prefs.unsilenced(w, quiet), time.time())
         taken, to, sent = set(), set(), False
         for v, label in happened:  # each person gets the first of theirs: an event they picked before the kind
             mine = {u: g for u, g in who_by.get(v["id"], {}).items() if u not in taken}
@@ -636,6 +672,10 @@ def async_setup_pushes(hass, config_entry) -> None:
                 await _send(settings, e, trigger, at, camera, targets, f"{label}. {text}", snapshot)
                 sent = True
         rest = {u: g for u, g in who.items() if u not in taken}
+        if quiet:
+            rest, told = prefs.unsilenced(rest, quiet), rest
+            falsely = bool(told) and not rest
+            log.info("Alert %s (%s): the AI is sure nothing was there%s", e["key"], trigger, ", not pushed" if falsely else "")
         got = pace.take(rest)
         targets = prefs.phones(hass, got)
         if rest and not targets:
@@ -652,7 +692,7 @@ def async_setup_pushes(hass, config_entry) -> None:
                 else (out or {}).get("how", "described" if out else "failed"))
         pushed = rest or any(who_by.get(v["id"]) for v, _ in happened)
         why = {"view": e["key"], "kind": prefs.CARD_KIND[trigger], "look": look, "to": await prefs.async_names(hass, to),
-               "alert": "sent" if sent else "burst" if pushed else "silenced" if heard and not who
+               "alert": "sent" if sent else "burst" if pushed else "nothing" if falsely else "silenced" if heard and not who
                else await prefs.async_quiet(hass, e, prefs.CARD_KIND[trigger])}
         if silenced:
             why["silenced"] = [v["id"] for v in silenced]
@@ -661,6 +701,14 @@ def async_setup_pushes(hass, config_entry) -> None:
         if who_saw is not None and not plain:
             why["saw"] = saw  # the card files the clip under these (#63)
         await _service(DOMAIN, "keep_description", {"channel": e["channel"], "time": at.isoformat(), "text": text, "why": why})
+        return forgot
+
+    async def _no_false_alarms(e: dict) -> dict:
+        try:
+            return await prefs.async_no_false_alarms(hass)
+        except Exception as err:  # noqa: BLE001 - pushed rather than lost
+            log.warning("Alert %s: couldn't tell who silences false alarms: %s", e["key"], err)
+            return {}
 
     def _same_visit(e: dict, trigger: str, clock: tuple[str, str], at) -> bool:
         """Part of the visit its last alert told of (#65): no alert. Otherwise this one opens a visit."""
@@ -671,6 +719,28 @@ def async_setup_pushes(hass, config_entry) -> None:
             return True
         visits.begin(clock, at.timestamp())
         return False
+
+    async def _look(settings: dict, e: dict, trigger: str, at, *args, **kwargs) -> None:
+        busy.add(e["key"])
+        try:
+            silenced = await _alert(settings, e, trigger, at, *args, **kwargs)
+        finally:
+            busy.discard(e["key"])
+            later = missed.pop(e["key"], None)
+        # one that came after a false alarm's pictures were taken could be someone real: it gets its own look (#78)
+        if silenced and later and (later[1] - at).total_seconds() > e["watch"].get(KIND_OF[trigger], 0):
+            await _run(settings, e, *later)
+
+    def _drop(e: dict, trigger: str, clock: tuple[str, str], at, camera: str | None, ears: tuple) -> bool:
+        """Whether a detection gets no look of its own: the same visit, or its view is being looked at."""
+        same = _same_visit(e, trigger, clock, at)
+        if e["key"] in busy:  # not heard yet: that look may find nothing (#78)
+            missed[e["key"]] = (trigger, at, camera)
+            return True
+        if same:  # a burst goes on as long as the detections do
+            for w in ears:
+                pace.heard(w, time.time())
+        return same
 
     async def _run(settings: dict, e: dict, trigger: str, at, camera: str | None) -> None:
         """Alert if anyone pushes this; otherwise unpushed.py, asking the same question, describes it for the card."""
@@ -686,16 +756,10 @@ def async_setup_pushes(hass, config_entry) -> None:
             return
         if not who and not wanted:
             return
-        for w in (who, *who_by.values()):
-            if w:
-                pace.heard(w, time.time())  # while busy too: a burst goes on as long as the detections do
-        if _same_visit(e, trigger, (e["key"], trigger), at) or e["key"] in busy:
+        ears = (who, *who_by.values())
+        if _drop(e, trigger, (e["key"], trigger), at, camera, ears):
             return
-        busy.add(e["key"])
-        try:
-            await _alert(settings, e, trigger, at, camera, who, wanted, who_by, hush=hush)
-        finally:
-            busy.discard(e["key"])
+        await _look(settings, e, trigger, at, camera, who, wanted, who_by, hush=hush, ears=ears)
 
     async def _run_every(settings: dict, e: dict, trigger: str, at, camera: str | None) -> None:
         """Every motion, and the camera's own tags, described (#63), whoever picks what: the AI decides what it was."""
@@ -708,17 +772,11 @@ def async_setup_pushes(hass, config_entry) -> None:
         except Exception as err:  # noqa: BLE001
             log.warning("Alert %s: couldn't tell whose phones want it: %s", e["key"], err)
             return
-        for w in (*who_saw.values(), *who_by.values()):
-            if w:
-                pace.heard(w, time.time())
+        ears = (*who_saw.values(), *who_by.values())
         # one clock: the camera's motion and its tags come together, and the AI says what it was
-        if _same_visit(e, trigger, (e["key"], "*"), at) or e["key"] in busy:
+        if _drop(e, trigger, (e["key"], "*"), at, camera, ears):
             return
-        busy.add(e["key"])
-        try:
-            await _alert(settings, e, trigger, at, camera, {}, wanted, who_by, who_saw, hush)
-        finally:
-            busy.discard(e["key"])
+        await _look(settings, e, trigger, at, camera, {}, wanted, who_by, who_saw, hush, ears)
 
     async def _late_verdict(ch: int, at, data: dict) -> None:
         """Judge a motion once FLIP seconds have passed: one the camera turned day or night around isn't counted (#63)."""
@@ -862,6 +920,12 @@ if __name__ == "__main__":  # python3 pushes.py
     assert v.same(("yard", "Person"), 103) and v.same(("yard", "Person"), 160), "each detection keeps the visit going"
     assert not v.same(("yard", "Vehicle"), 161), "each kind its own clock"
     assert not v.same(("yard", "Person"), 220), "a quiet minute: a new visit"
+    v.begin(("yard", "Animal"), 400)
+    v.begin(("yard", "Vehicle"), 390)
+    v.begin(("gate", "Animal"), 400)
+    v.forget("yard", 400)
+    assert not v.same(("yard", "Animal"), 405), "nothing was there: the next one is a new visit (#78)"
+    assert v.same(("yard", "Vehicle"), 405) and v.same(("gate", "Animal"), 405), "an earlier visit, or another view's, stays open"
     v.lull = 0
     v.begin(("yard", "Person"), 300)
     assert not v.same(("yard", "Person"), 300), "0: every detection alerts"

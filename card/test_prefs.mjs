@@ -138,6 +138,12 @@ assert.ok(shown(bugClip, feedOf(hg), bugs, hushOf(hg)), 'another group with the 
 why = whyLines([{ why: { view: 'garage', kind: 'animal', alert: 'silenced', silenced: ['garage.bug'], look: 'described' } }], ['garage.bug'], bugs);
 assert.match(why[0].lines[0], /^Not alerted: AI saw bugs, which everyone who gets these silences/);
 
+// False alarms (#78): silenced in every group, saved before or not, until someone unticks it
+assert.deepEqual(groupsFor({ groups: [bugGroup, { ...bugGroup, false_alarms: true }] }, bugs).map((g) => withHush(g, bugs).false_alarms), [undefined, true]);
+assert.ok(!groupsFor(null, bugs)[0].false_alarms);
+why = whyLines([{ why: { view: 'garage', kind: 'animal', alert: 'nothing', look: 'described' } }], [], bugs);
+assert.match(why[0].lines[0], /^Not alerted: AI is sure nothing was there/);
+
 // Looking up only the detections near a recording (#75) finds the same moments as checking them all.
 let seed = 7;
 const rnd = (n) => (seed = (seed * 48271) % 2147483647) % n;

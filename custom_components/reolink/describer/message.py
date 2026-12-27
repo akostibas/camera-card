@@ -198,7 +198,12 @@ def false_alarm(answers, t, trigger, pictures=2):
 
 
 def message(cfg, t, answers, trigger, pictures=2):
-    """The alert text. answers is None when the model could not be asked; trigger is what the camera detected."""
+    return worded(cfg, t, answers, trigger, pictures)[0]
+
+
+def worded(cfg, t, answers, trigger, pictures=2):
+    """(the alert text, whether it's about nothing, which people can silence: camera-card#78).
+    answers is None when the model could not be asked; trigger is what the camera detected."""
     a = answers
     fb = cfg["fallback"] if "fallback" in cfg else f"{trigger} detected"
     parts, door = [], ""
@@ -223,7 +228,9 @@ def message(cfg, t, answers, trigger, pictures=2):
         if not parts and not cfg.get("animals_list") and seen(a, t)["animal"] == "yes":
             parts.append("There is an animal.")
     if parts:
-        return " ".join(parts) + door
+        return " ".join(parts) + door, False
     if a is not None and false_alarm(a, t, trigger, pictures):
-        return f"{fb}, but it looks like a false alarm.{door}"
-    return f"{fb}.{door}"
+        # stricter than the words: the camera's "person" may be what could be a rat, and an open door is news
+        saw = seen(a, t)
+        return f"{fb}, but it looks like a false alarm.{door}", saw["person"] == saw["animal"] == "no" and not door
+    return f"{fb}.{door}", False
