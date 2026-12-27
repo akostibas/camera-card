@@ -4,7 +4,7 @@ Not part of upstream HA: added by camera-card. Works on a recording still in pro
 Keyframes only (~1 per 2s) because decoding the full 4K stream takes ~10s on a small host; this takes ~1s.
 With `focus` (a detection sensor), returns only `pictures` keyframes, chosen from while that sensor was on.
 
-held_box: the same from the cameras' last minute, held in memory (rolling.py): no waiting on the NVR.
+held_box, held_frames: the same from the cameras' last minute, held in memory (rolling.py): no waiting on the NVR.
 
 reolink.box_frames: the same for a view's box (camera-card#45): how much the box changed, from the small
 stream, and the keyframes from when it did. No keyframes when nothing in the box changed.
@@ -94,6 +94,33 @@ def _keyframe_scores(files: list[str], box: list[float]) -> list[float]:
     return changed(stills(files, box), base=2)  # the two keyframes before the detection: PRE is 6s
 
 
+def _nearest(src: rolling.Feed, want: list[float]) -> dict[int, tuple[float, object]]:
+    """Index in want (wall seconds, in order) -> the (wall, frame) held closest to it."""
+    near: dict[int, tuple[float, object]] = {}
+    for w, f in src.frames(want[0] - 0.5, want[-1] + 0.5):
+        for j, t in enumerate(want):
+            if j not in near or abs(w - t) < abs(near[j][0] - t):
+                near[j] = (w, f)
+    return near
+
+
+def _save(frame, path: str, width: int) -> str:
+    w = min(width, frame.width)
+    frame.reformat(width=w, height=round(w * frame.height / frame.width / 2) * 2).to_image().save(path, quality=85)
+    return path
+
+
+def held_frames(ch: int, t0: float, t1: float, pictures: int, width: int = 1280) -> list[str]:
+    """Evenly spaced pictures from t0 to t1 (wall seconds) of a camera's last minute; none if it isn't held. Blocking.
+    The small stream even where the full one is held: decoding seconds of 4K would hold up the alert."""
+    sub = FEEDS.get((ch, "sub"))
+    want = [t0 + (t1 - t0) * i / (pictures - 1) for i in range(pictures)]
+    if not sub or not (near := _nearest(sub, want)):
+        return []
+    out, frames = _folder(FRAME_DIR / f"ch{ch}"), {w: f for w, f in near.values()}  # a stalled feed: one frame, once
+    return [_save(frames[w], f"{out}/h{i:02d}.jpg", width) for i, w in enumerate(sorted(frames))]
+
+
 def held_box(sub: rolling.Feed, main: rolling.Feed | None, t0: float, t1: float, box: list[float],
              parent: Path, width: int = 1920, pictures: int = 6, gate: float = GATE) -> dict | None:
     """box_frames from the feeds in memory, t0..t1 in wall seconds; None if the small feed hasn't them.
@@ -112,18 +139,10 @@ def held_box(sub: rolling.Feed, main: rolling.Feed | None, t0: float, t1: float,
             chosen.append(i)
     chosen = sorted(chosen[:pictures])
     want = [t0 + i / FPS for i in chosen]
-    src = main if main and main.covers(want[0]) else sub
-    near: dict[int, tuple[float, object]] = {}
-    for w, f in src.frames(want[0] - 0.5, want[-1] + 0.5):
-        for j, t in enumerate(want):
-            if j not in near or abs(w - t) < abs(near[j][0] - t):
-                near[j] = (w, f)
+    near = _nearest(main if main and main.covers(want[0]) else sub, want)
     out, files, kept = _folder(parent), [], sorted(near)
     for j in kept:
-        f = near[j][1]
-        w = min(width, f.width)
-        files.append(f"{out}/m{j:02d}.jpg")
-        f.reformat(width=w, height=round(w * f.height / f.width / 2) * 2).to_image().save(files[-1], quality=85)
+        files.append(_save(near[j][1], f"{out}/m{j:02d}.jpg", width))
     if not files:
         return {"scores": scores, "files": [], "times": [], "best": None}
     best = max(range(len(files)), key=lambda k: scores[chosen[kept[k]]])

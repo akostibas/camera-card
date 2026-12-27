@@ -77,9 +77,11 @@ def clean(body) -> dict:
         if pace not in PACES:
             raise ValueError(f"pace: one of {', '.join(PACES)}")
         silence = _kinds(g.get("silence"), ())
+        # kept only when true: false alarms are silenced unless a group asks for them (#78)
+        falses = {"false_alarms": True} if g.get("false_alarms") is True else {}
         out.append({"name": str(g["name"]).strip()[:NAME_MAX] or "Cameras", "views": views,
                     "feed": _kinds(g["feed"], KINDS), "push": _kinds(g.get("push"), PUSH_KINDS)}
-                   | ({"silence": silence} if silence else {}) | ({"when": when} if when else {}) | ({"pace": pace} if pace != "all" else {}) | ({"cams": cams} if cams else {}))
+                   | ({"silence": silence} if silence else {}) | falses | ({"when": when} if when else {}) | ({"pace": pace} if pace != "all" else {}) | ({"cams": cams} if cams else {}))
     return {"groups": out}
 
 
@@ -109,6 +111,11 @@ def silencing(prefs: dict, view: dict, event: str) -> set[int]:
     """Each group holding this view that silences this event (a bug): a sure yes takes it out of the group's kind."""
     return {i for i, g in enumerate((prefs or {}).get("groups") or [])
             if event in g.get("silence", []) and view["key"] in g.get("views", [])}
+
+
+def no_false_alarms(prefs: dict) -> set[int]:
+    """Each group that isn't pushed what the AI is sure was nothing (#78): all but those that ask for it."""
+    return {i for i, g in enumerate((prefs or {}).get("groups") or []) if not g.get("false_alarms")}
 
 
 def unsilenced(who: dict, hush: dict) -> dict:
@@ -195,6 +202,11 @@ async def async_event_wants(hass, view: dict, kind: str, at=None) -> tuple[dict,
     hush = {v["id"]: h for v in evs if v.get("silence")
             and (h := {u: s for u, p in users.items() if (s := silencing(p, view, v["id"]))})}
     return who_by, [v for v in evs if who_by[v["id"]] or v["id"] in shown or v["id"] in hush], hush
+
+
+async def async_no_false_alarms(hass) -> dict[str, set[int]]:
+    users = await _store(hass).async_load() or {}
+    return {uid: no_false_alarms(p) for uid, p in users.items()}
 
 
 async def async_quiet(hass, view: dict, kind: str) -> str:
@@ -383,5 +395,9 @@ if __name__ == "__main__":  # python3 prefs.py
     assert silencing(p, garage, "garage.bug") == {0} and silencing(p, yard, "garage.bug") == set()
     assert unsilenced({"me": [(0, "all"), (1, "all")], "you": [(0, "fewer")]}, {"me": {0}, "you": {0}}) == {"me": [(1, "all")]}, \
         "a group that silences bugs drops out; my other group still pushes the animal"
+    p = clean({"groups": [{"name": "Quiet", "views": ["attic"], "feed": [], "push": ["person"], "false_alarms": False},
+                          {"name": "All", "views": ["attic"], "feed": [], "push": ["person"], "false_alarms": True}]})
+    assert "false_alarms" not in p["groups"][0] and p["groups"][1]["false_alarms"] is True, p
+    assert no_false_alarms(p) == {0} and no_false_alarms({"groups": [{"name": "saved before #78"}]}) == {0} and no_false_alarms({}) == set()
     assert set(CARD_KIND.values()) == set(VIEW_KIND.values()) == set(PUSH_KINDS)
     print("ok")

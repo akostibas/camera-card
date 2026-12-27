@@ -8,6 +8,7 @@ import asyncio
 import json
 import sys
 import tempfile
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -93,6 +94,9 @@ async def main() -> None:
         assert got == [("verdict", None), ("verdict", None), ("frames", "binary_sensor.doorbell_person"),
                        ("keep", f"--unpushed street Person {d}/5.jpg")], "the street view's, once inside the same footage"
         assert calls[-1][1]["why"] == {"view": "street", "kind": "person", "alert": "nobody", "look": "caption"}, "why (#24)"
+        span = calls[2][1]
+        assert (span["end"] - span["start"]).total_seconds() == 6 + 1 and calls[-1][1]["time"] - span["start"] == timedelta(seconds=6), \
+            "from before the detection (#67), while the words stay on it"
 
         tuning["tuned"] = True
         got = await fire("shed_pet")

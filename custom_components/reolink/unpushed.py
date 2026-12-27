@@ -43,7 +43,7 @@ def async_setup_unpushed(hass) -> None:
 
     from . import prefs
     from .const import DOMAIN
-    from .pushes import camera_names, detects, route, script, views
+    from .pushes import PRE, camera_names, detects, route, script, views
     from .util import get_host
 
     log = logging.getLogger(__name__)
@@ -140,9 +140,9 @@ def async_setup_unpushed(hass) -> None:
         await asyncio.sleep(clip + WRITE)
         async with slots:
             try:
-                # no lead-in: the NVR refuses a range that starts before the recording does
+                # from before the detection: someone quick is already gone by then (#67)
                 frames = await _call("save_keyframes", {
-                    "channel": ch, "start": at, "end": at + timedelta(seconds=clip), "width": 1920,
+                    "channel": ch, "start": at - timedelta(seconds=PRE), "end": at + timedelta(seconds=clip), "width": 1920,
                     "focus": entity_id, "pictures": 16})
             except Exception as err:  # noqa: BLE001 - no recording (the NVR records only some detections)
                 log.debug("Unpushed %s %s: no footage: %s", name, trigger, err)

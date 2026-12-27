@@ -113,6 +113,20 @@ def demo():
     assert render(yard, {**quiet, **doing(yard)}, "Motion") == "Motion detected, but it looks like a false alarm."
     assert render(yard, {**quiet, **doing(yard), "vmove": q("yes", 0.7)}, "Motion") == "Motion detected."
 
+    # About nothing, so people can silence it (camera-card#78): stricter than the words.
+    from message import worded
+
+    def nothing(camera, answers, trigger="Person"):
+        text, silent = worded(CAMERAS[camera], T, answers, trigger)
+        assert not silent or "looks like a false alarm" in text, "never silent about anything the words don't call one"
+        return silent
+    bare = {**quiet, **doing(crawl)}
+    assert nothing(crawl, bare) and nothing(crawl, bare, "Animal") and nothing(crawl, bare, "Motion")
+    assert not nothing(crawl, {**bare, "person": q("no", 0.6)}), "not sure"
+    assert not nothing(crawl, {**bare, "animal": q("no", 0.6)}), "surely no person, but what set it off could be a rat"
+    assert not nothing(crawl, None) and not nothing(crawl, pest), "not asked; an animal"
+    assert nothing(garage, empty) and not nothing(garage, {**empty, "door": q("yes", 0.8)}), "an open garage door is news"
+
     # Doorbell: one activity only, and a delivery needs more than a lukewarm yes.
     visit = {**adult, **doing(door, delivering_a_package=0.69, here_for_maintenance_or_repair_work=0.62, waiting_at_the_door=0.86)}
     assert render(door, visit) == "An adult is here for maintenance or repair work."
@@ -210,6 +224,8 @@ def demo():
     from message import seen as saw
     assert describe(EXAMPLE, crawl, "Person", ["a.jpg"], ask=lambda cfg, files: tech)[1]["person"] == "yes"
     assert describe(EXAMPLE, crawl, "Person", ["a.jpg"], ask=fail)[1] == {"person": None, "vehicle": None, "animal": None}
+    assert describe(EXAMPLE, crawl, "Person", ["a.jpg"], ask=lambda cfg, files: bare)[4] is True
+    assert describe(EXAMPLE, crawl, "Person", ["a.jpg"], ask=fail)[4] is False, "the model is down: alerts still go out"
     assert saw(still, T)["vehicle"] == "no"
     assert "animal=Is an animal visible in any image?" in questions(CAMERAS[street], ["a.jpg"]), "asked even where not reported"
 

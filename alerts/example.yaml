@@ -39,7 +39,8 @@ dashboard: dashboard-cameras/0
 # Auto-tuning (camera-card#19): every camera keeps its person, vehicle and animal sensitivity where
 # false alarms (Gemini sees nobody) stay within `budget` a month; ones within `burst` minutes count once.
 # Ahead of budget by half a month's worth: down `step`%, never below `floor`. `quiet` days since the
-# last change, under the budget's pace: up `step`%, to 100. False alarms are still sent, worded so.
+# last change, under the budget's pace: up `step`%, to 100. False alarms show in the feed, worded so, and only
+# reach the phones of people who untick "Silence false alarms" in the card's Settings.
 # Detections nobody is alerted to cost a Gemini call each: at most `cap` a day in all, `cap_each` per
 # camera kind. `cameras` gives a camera budgets of its own; `off` leaves that kind alone.
 tuning:

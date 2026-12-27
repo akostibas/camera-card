@@ -393,7 +393,7 @@ function groupsFor(prefs, vs) {
     const views = (g.views || []).filter((k) => keys.includes(k));
     // COMPAT: remove after 2027-01-03 (groups of cameras, saved before views): each takes its cameras' views
     for (const v of vs) if ((g.cams || []).includes(v.ch) && !views.includes(v.key)) views.push(v.key);
-    return { name: g.name, feed: [...g.feed], push: [...g.push || []], silence: [...g.silence || []], views, pace: g.pace || 'all', ...g.when ? { when: copyWhen(g.when) } : {} };
+    return { name: g.name, feed: [...g.feed], push: [...g.push || []], silence: [...g.silence || []], views, pace: g.pace || 'all', ...g.when ? { when: copyWhen(g.when) } : {}, ...g.false_alarms ? { false_alarms: true } : {} };
   });
 }
 const copyWhen = (w) => w.map((r) => ({ days: [...r.days], ...r.hours ? { hours: [...r.hours] } : {} }));
@@ -474,6 +474,7 @@ const ALERTED = {
   nobody: (w, vn) => `Not alerted: no one gets ${ONE[w.kind] || w.kind} alerts from ${vn} (Settings › My feed)`,
   no_view: (w) => `Not alerted: no view watches for a ${ONE[w.kind] || w.kind} on this camera`,
   silenced: (w) => `Not alerted: AI saw ${(w.silenced || []).map((x) => (EVN.get(x) || x).toLowerCase()).join(', ')}, which everyone who gets these silences (Settings › My feed)`,
+  nothing: () => 'Not alerted: AI is sure nothing was there, and everyone who gets these silences false alarms (Settings › My feed)',
 };
 const LOOKED = {
   described: 'Described by AI',
@@ -1252,7 +1253,8 @@ function mount(host, config) {
         + '</tbody></table>' : '')
       + hushes(g, S.views).map((h) => `<label class="phush"><button class="ck" data-hush="${esc(h.name)}" aria-pressed="${h.on}"></button>`
         + `Silence ${esc(h.name.toLowerCase())}${h.emoji ? ` ${esc(h.emoji)}` : ''}<small>When AI is sure it saw one, it doesn't alert or show in the feed</small></label>`).join('')
-      + (canPush(g).size ? when(g) : '')
+      + (canPush(g).size ? `<label class="phush"><button class="ck" data-falses aria-pressed="${!g.false_alarms}"></button>`
+        + 'Silence false alarms<small>When AI is sure nothing was there, it doesn\'t alert. It still shows in the feed</small></label>' + when(g) : '')
       + (rows(g).some((k) => k !== 'sched' && !canPush(g).has(k)) ? '<div class="pnote">Greyed out: a view here isn\'t set up to send alerts yet.</div>' : '')
       + '</div>').join('')
       + `<button class="pnew" data-g="new">${svg('plus')}New group <small>tap, or drop a view here</small></button>`;
@@ -1293,7 +1295,7 @@ function mount(host, config) {
   // A view alerts on what it covers, once the household's alert settings word it (the integration's views).
   const canPush = (g) => new Set(S.views.filter((v) => v.push && g.views.includes(v.key)).flatMap(offers));
   plist.addEventListener('click', (e) => {
-    const k = e.target.closest('[data-kind]'), d = e.target.closest('[data-del]'), r = e.target.closest('[data-rm]'), hb = e.target.closest('[data-hush]');
+    const k = e.target.closest('[data-kind]'), d = e.target.closest('[data-del]'), r = e.target.closest('[data-rm]'), hb = e.target.closest('[data-hush]'), fb = e.target.closest('[data-falses]');
     const day = e.target.closest('[data-day]'), unline = e.target.closest('[data-unline]'), add = e.target.closest('[data-addline]');
     const sg = draft[+e.target.closest('.pg')?.dataset.g], at = +e.target.closest('.pline')?.dataset.r;
     if (day) {
@@ -1319,6 +1321,9 @@ function mount(host, config) {
       const h = hushes(sg, S.views).find((x) => x.name === hb.dataset.hush);
       sg.silence = h.on ? sg.silence.filter((x) => !h.ids.includes(x)) : [...sg.silence, ...h.ids];
       hb.setAttribute('aria-pressed', !h.on);
+    } else if (fb) {
+      sg.false_alarms = !sg.false_alarms;
+      fb.setAttribute('aria-pressed', !sg.false_alarms);
     } else if (k) {
       const f = draft[+k.closest('.pg').dataset.g][k.dataset.col], x = k.dataset.kind;
       f.includes(x) ? f.splice(f.indexOf(x), 1) : f.push(x);

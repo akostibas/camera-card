@@ -2,10 +2,12 @@
 
   uv run --no-project --python 3.14 --with homeassistant==2026.12.2 --with reolink-aio==0.23.3 \
       --with numpy --with av --with PyTurboJPEG --with ha-ffmpeg python custom_components/test_pushes.py
+Its PARTS each start afresh, side by side; name one to run it alone.
 A real bus runs a handler not marked @callback in a worker thread: a fake one hid that, and no alert went out.
 """
 import asyncio
 import json
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -37,18 +39,22 @@ BOX = """import json, pathlib, sys
 yes = pathlib.Path(sys.argv[0]).with_name("answer").read_text() == "yes"
 print(json.dumps({"yes": {"parks": yes}, "p": {"parks": 0.9 if yes else 0.1}}))
 """
-DESCRIBER = """import json, pathlib, sys
+DESCRIBER = """import json, pathlib, sys, time
 ev = [a.split("=")[1].split(",") for a in sys.argv if a.startswith("--events=")]
 args = [a for a in sys.argv if not a.startswith("--events=")]
 rat = float(pathlib.Path(sys.argv[0]).with_name("rat").read_text())
 pathlib.Path(sys.argv[0]).with_name("asked").write_text(",".join(ev[0] if ev else []))
+pathlib.Path(sys.argv[0]).with_name("files").write_text(" ".join(args[5:]))
 seen = pathlib.Path(sys.argv[0]).with_name("seen")
-print(json.dumps({"text": "A man is " + args[4] + " here.", "seen": json.loads(seen.read_text()) if seen.exists() else {"person": "yes"}}
+nothing = pathlib.Path(sys.argv[0]).with_name("nothing").exists()
+time.sleep(2.5 if pathlib.Path(sys.argv[0]).with_name("slow").exists() else 0)
+print(json.dumps({"text": "A man is " + args[4] + " here.", "seen": json.loads(seen.read_text()) if seen.exists() else {"person": "yes"},
+                  "nothing": nothing}
                  | ({"events": {k: rat for k in ev[0]}} if ev else {})))
 """
 
 
-async def main() -> None:
+async def main(part: str) -> None:
     with tempfile.TemporaryDirectory() as d:
         Path(d, "describe.py").write_text(DESCRIBER)
         Path(d, "box.py").write_text(BOX)
@@ -104,13 +110,20 @@ async def main() -> None:
             looked.append((ch, round((end - start).total_seconds()), box))
             return recorded
         alert_frames.box_frames = box_frames
-        pushes.LAG = 0
+        pushes.LAG = pushes.OVERLAP = 0
         held = []
 
         async def start_feeds(hass, host, mains):  # no camera streams here: boxes fall back to the recording
             held.append(mains)
             return []
         alert_frames.start_feeds = start_feeds
+
+        before, early = [], {"files": []}
+
+        def held_frames(ch, t0, t1, pictures):  # the camera's last minute in memory (#67)
+            before.append((ch, round(t1 - t0, 3), pictures))
+            return early["files"]
+        alert_frames.held_frames = held_frames
 
         mine = {"pace": "all"}
 
@@ -158,48 +171,116 @@ async def main() -> None:
                 await asyncio.sleep(0.05)
             return list(calls)
 
-        got = await fire("binary_sensor.door_visitor", 15)
-        assert [n for n, _ in got] == ["verdict", "app", "keep"] and snaps == [(5, "main")], ("watch 0: one picture, at once", got, snaps)
-        app = got[1][1]
-        assert asked[-1] == ("door", "doorbell") and app["title"] == "Door" and app["message"] == "A man is Visitor here.", app
-        assert app["data"]["image"].startswith("/api/reolink/alert-picture/door-") and "url" not in app["data"], app  # no live page here
-        assert Path(hass.config.path("alert-pictures", app["data"]["image"].rsplit("/", 1)[1])).is_file(), "kept outside www (#58)"
-        assert got[2][1]["why"] == {"view": "door", "kind": "doorbell", "look": "described", "to": ["me"], "alert": "sent"}, \
-            "the card can tell why (#24)"
+        if part == "false alarms":
+            # Silence false alarms (#78): what the AI is sure was nothing reaches only those who ask for them
+            async def nothing_run(eid="binary_sensor.yard_person", nothing=True):
+                Path(d, "nothing").touch() if nothing else Path(d, "nothing").unlink(missing_ok=True)
+                got = await fire(eid, 15)
+                return [n for n, _ in got], next(c["why"]["alert"] for n, c in got if n == "keep")
+            stored["me"] = {"groups": [{"name": "saved before #78", "views": ["yard"]}]}
+            assert await nothing_run() == (["verdict", "keep"], "nothing"), "silenced, still judged and kept for the card"
+            assert await nothing_run("binary_sensor.door_visitor") == (["verdict", "app", "keep"], "sent"), "a ring always comes through"
+            assert await nothing_run(nothing=False) == (["verdict", "app", "keep"], "sent"), "not sure: pushed"
+            stored["me"]["groups"][0]["false_alarms"] = True
+            assert await nothing_run() == (["verdict", "app", "keep"], "sent"), "this group asks for them"
+            stored["me"]["groups"][0].pop("false_alarms")
 
-        prefs.async_pushers = None  # broken lookup: no alert (unpushed.py describes it, if anything)
-        assert await fire("binary_sensor.door_visitor", 0.5) == [] and snaps == []
-        prefs.async_pushers = targets
+            # ... and never holds back someone real: not as the same visit, nor as part of a burst
+            await asyncio.sleep(3)  # quiet
+            clocks[0].lull = 3
+            assert await nothing_run() == (["verdict", "keep"], "nothing")
+            assert await nothing_run(nothing=False) == (["verdict", "app", "keep"], "sent"), "right after it, inside the visit's lull"
+            assert await fire("binary_sensor.yard_person", 0.5) == [], "a real one does open a visit"
+            await asyncio.sleep(3.2)
+            clocks[0].lull, mine["pace"] = 0, "first"
+            burst = prefs.PACES["first"]
+            prefs.PACES["first"] = (2, 6)  # quiet until 6 seconds without a detection
+            assert [(await nothing_run(nothing=False))[1] for _ in range(3)] == ["sent", "sent", "burst"]
+            for _ in range(3):  # an empty attic, all through the quiet seconds
+                assert (await nothing_run())[1] == "nothing"
+                await asyncio.sleep(1)
+            assert (await nothing_run(nothing=False))[1] == "sent", "a burst isn't kept going by false alarms"
+            prefs.PACES["first"], mine["pace"] = burst, "all"
 
-        # Just the first few (#34): two alerts, then the burst goes on described but silent
-        mine["pace"] = "first"
-        sent = [[n for n, _ in await fire("binary_sensor.door_visitor", 15)] for _ in range(3)]
-        assert sent == [["verdict", "app", "keep"]] * 2 + [["verdict", "keep"]], sent
-        mine["pace"] = "all"
+            # ... nor by being looked at when someone comes: after its pictures, theirs is the next look
+            async def during(after):
+                Path(d, "nothing").touch()
+                Path(d, "slow").touch()
+                calls.clear()
+                for eid in ("binary_sensor.yard_person", "binary_sensor.yard_vehicle"):
+                    hass.states.async_set(eid, "off")
+                await hass.async_block_till_done()
+                hass.states.async_set("binary_sensor.yard_person", "on")
+                await asyncio.sleep(after)
+                Path(d, "nothing").unlink() if after > 1 else None
+                hass.states.async_set("binary_sensor.yard_person", "off")
+                await hass.async_block_till_done()
+                hass.states.async_set("binary_sensor.yard_person", "on")
+                await asyncio.sleep(9)
+                Path(d, "slow").unlink()
+                return [c["why"]["alert"] for n, c in calls if n == "keep"]
+            assert await during(0.5) == ["nothing"], "in its pictures: one look"
+            assert await during(3.0) == ["nothing", "sent"], "after them: its own look"
 
-        assert await fire("binary_sensor.yard_vehicle", 0.5) == [], "nobody ticked it: left to unpushed.py"
-        assert asked[-1] == ("yard", "vehicle")
+        if part == "alerts":
+            got = await fire("binary_sensor.door_visitor", 15)
+            assert [n for n, _ in got] == ["verdict", "app", "keep"] and snaps == [(5, "main")], ("watch 0: one picture, at once", got, snaps)
+            app = got[1][1]
+            assert asked[-1] == ("door", "doorbell") and app["title"] == "Door" and app["message"] == "A man is Visitor here.", app
+            assert app["data"]["image"].startswith("/api/reolink/alert-picture/door-") and "url" not in app["data"], app  # no live page here
+            assert Path(hass.config.path("alert-pictures", app["data"]["image"].rsplit("/", 1)[1])).is_file(), "kept outside www (#58)"
+            assert got[2][1]["why"] == {"view": "door", "kind": "doorbell", "look": "described", "to": ["me"], "alert": "sent"}, \
+                "the card can tell why (#24)"
 
-        got = await fire("binary_sensor.door_vehicle", 15)
-        assert ("street", "vehicle") in asked[-3:] and ("door", "vehicle") not in asked, "the doorbell's cars are the street view's"
-        assert snaps == [(5, "main")] * pushes.MAX_FRAMES, "a second of live picture, never the NVR's recordings"
-        assert [n for n, _ in got] == ["verdict", "app", "keep"], "pictures over time: the car can be judged"
-        assert got[1][1]["title"] == "Street" and got[1][1]["message"] == "A man is Vehicle here.", got
+            prefs.async_pushers = None  # broken lookup: no alert (unpushed.py describes it, if anything)
+            assert await fire("binary_sensor.door_visitor", 0.5) == [] and snaps == []
+            prefs.async_pushers = targets
 
-        # A slow camera: the watch still ends on time, with the pictures that came
-        snaps.clear()
-        camera["slow"], pushes.LATE = 0.6, 0.5
-        t0 = asyncio.get_running_loop().time()
-        got = await fire("binary_sensor.door_vehicle", 15)
-        took = asyncio.get_running_loop().time() - t0
-        assert 1 <= len(snaps) < pushes.MAX_FRAMES and [n for n, _ in got] == ["verdict", "app", "keep"], (snaps, got)
-        assert took < 1 + 0.5 + 1, f"the watch ran over: {took:.1f}s"
-        camera["slow"] = 0.0
+            # Just the first few (#34): two alerts, then the burst goes on described but silent
+            mine["pace"] = "first"
+            sent = [[n for n, _ in await fire("binary_sensor.door_visitor", 15)] for _ in range(3)]
+            assert sent == [["verdict", "app", "keep"]] * 2 + [["verdict", "keep"]], sent
+            mine["pace"] = "all"
+
+            assert await fire("binary_sensor.yard_vehicle", 0.5) == [], "nobody ticked it: left to unpushed.py"
+            assert asked[-1] == ("yard", "vehicle")
+
+            got = await fire("binary_sensor.door_vehicle", 15)
+            assert ("street", "vehicle") in asked[-3:] and ("door", "vehicle") not in asked, "the doorbell's cars are the street view's"
+            assert snaps == [(5, "main")] * pushes.MAX_FRAMES, "a second of live picture, never the NVR's recordings"
+            assert [n for n, _ in got] == ["verdict", "app", "keep"], "pictures over time: the car can be judged"
+            assert got[1][1]["title"] == "Street" and got[1][1]["message"] == "A man is Vehicle here.", got
+
+            # The seconds before the detection go first (#67), when the camera's last minute holds them
+            assert before[-1] == (5, pushes.PRE, pushes.LEAD), before[-1]
+            assert "early" not in Path(d, "files").read_text(), "not held: the live ones alone"
+            early["files"] = [str(Path(d, f"early{i}.jpg")) for i in range(pushes.LEAD)]
+            for f in early["files"]:
+                Path(f).write_bytes(b"early")
+            got = await fire("binary_sensor.door_vehicle", 15)
+            sent = Path(d, "files").read_text().split()
+            assert sent[:pushes.LEAD] == early["files"] and len(sent) == pushes.LEAD + pushes.MAX_FRAMES <= 16, sent
+            picture = Path(hass.config.path("alert-pictures", got[1][1]["data"]["image"].rsplit("/", 1)[1]))
+            assert picture.read_bytes() == b"jpeg", "the phone's picture is still the live one"
+            looks = len(before)
+            await fire("binary_sensor.door_visitor", 15)
+            assert len(before) == looks and "early" not in Path(d, "files").read_text(), "a ring never waits for them"
+            early["files"] = []
+
+            # A slow camera: the watch still ends on time, with the pictures that came
+            snaps.clear()
+            camera["slow"], pushes.LATE = 0.6, 0.5
+            t0 = asyncio.get_running_loop().time()
+            got = await fire("binary_sensor.door_vehicle", 15)
+            took = asyncio.get_running_loop().time() - t0
+            assert 1 <= len(snaps) < pushes.MAX_FRAMES and [n for n, _ in got] == ["verdict", "app", "keep"], (snaps, got)
+            assert took < 1 + 0.5 + 1, f"the watch ran over: {took:.1f}s"
+            camera["slow"] = 0.0
 
         # A box's events (#39, #47): looked for in its recording (#45); a no alerts nobody, a yes alerts as the event
-        async def box_run(answer):
+        async def box_run(answer, wait=15):
             Path(d, "answer").write_text(answer)
-            await fire("binary_sensor.door_vehicle", 15)
+            await fire("binary_sensor.door_vehicle", wait)
             await asyncio.sleep(1.5)  # the box's watch and question run beside the street's alert
             spot_apps = [c["message"] for n, c in calls if n == "app" and c["title"] == "Our spot"]
             return spot_apps, [c["event"] for n, c in calls if n == "keep" and "event" in c]
@@ -207,28 +288,29 @@ async def main() -> None:
         def box_why():
             return next(c["why"] for n, c in calls if n == "keep" and c.get("why", {}).get("view") == "spot")
 
-        spot["picked"] = {"spot.parks"}
-        assert await box_run("no") == ([], []) and [n for n, _ in calls] == ["verdict", "app", "keep", "keep"], calls
-        assert box_why() == {"view": "spot", "kind": "vehicle", "box": "changed", "asked": "asked", "checked": ["spot.parks"]}
-        assert await box_run("yes") == (["A car parks in our spot"], ["spot.parks"]), calls
-        assert box_why()["to"] == ["me"]
-        assert [n for n, _ in calls].count("verdict") == 1, "only the camera's own view tunes"
-        assert looked[-1] == (5, pushes.PRE + 2, [0, 0.5, 0.5, 1]), "from before the detection, never the live picture"
-        assert held == [{5}], "the boxed camera's full stream is held too"
+        if part == "boxes and kinds":
+            spot["picked"] = {"spot.parks"}
+            assert await box_run("no") == ([], []) and [n for n, _ in calls] == ["verdict", "app", "keep", "keep"], calls
+            assert box_why() == {"view": "spot", "kind": "vehicle", "box": "changed", "asked": "asked", "checked": ["spot.parks"]}
+            assert await box_run("yes") == (["A car parks in our spot"], ["spot.parks"]), calls
+            assert box_why()["to"] == ["me"]
+            assert [n for n, _ in calls].count("verdict") == 1, "only the camera's own view tunes"
+            assert looked[-1] == (5, pushes.PRE + 2, [0, 0.5, 0.5, 1]), "from before the detection, never the live picture"
+            assert held == [{5}], "the boxed camera's full stream is held too"
 
-        spot["picked"] = {"spot.parks", "spot.moved"}
-        assert await box_run("no") == (["Something moved in our spot"], ["spot.moved"]), "the free one: the box changed"
-        assert await box_run("yes") == (["A car parks in our spot"], ["spot.parks", "spot.moved"]), \
-            "one push each, the asked event first; both on the clip"
+            spot["picked"] = {"spot.parks", "spot.moved"}
+            assert await box_run("no") == (["Something moved in our spot"], ["spot.moved"]), "the free one: the box changed"
+            assert await box_run("yes") == (["A car parks in our spot"], ["spot.parks", "spot.moved"]), \
+                "one push each, the asked event first; both on the clip"
 
-        spot["picked"], spot["shown"] = set(), {"spot.moved"}
-        assert await box_run("yes") == ([], ["spot.moved"]), "in someone's feed only: kept, never pushed, nothing asked"
+            spot["picked"], spot["shown"] = set(), {"spot.moved"}
+            assert await box_run("yes") == ([], ["spot.moved"]), "in someone's feed only: kept, never pushed, nothing asked"
 
-        recorded = {"files": [], "best": None, "scores": [0.01], "times": []}
-        spot["picked"], spot["shown"] = {"spot.parks", "spot.moved"}, set()
-        assert await box_run("yes") == ([], []), "nothing changed in the box: not even asked"
-        assert box_why()["box"] == "unchanged"
-        spot["picked"] = set()
+            recorded = {"files": [], "best": None, "scores": [0.01], "times": []}
+            spot["picked"], spot["shown"] = {"spot.parks", "spot.moved"}, set()
+            assert await box_run("yes") == ([], []), "nothing changed in the box: not even asked"
+            assert box_why()["box"] == "unchanged"
+            spot["picked"] = set()
 
         # A whole camera's own kinds (#44): asked with the description, pushed to whoever picked them
         async def pets_run(rat, picked, shown=()):
@@ -248,28 +330,29 @@ async def main() -> None:
             return ([c["message"] for n, c in calls if n == "app"], [c["event"] for n, c in calls if n == "keep" and "event" in c],
                     why, Path(d, "asked").read_text())
 
-        texts, evs, why, q = await pets_run(0.9, {"pets.rat"})
-        assert (texts, evs, q) == (["Rat. A man is Animal here."], ["pets.rat"], "rat"), (texts, evs, q)
-        assert why["checked"] == ["pets.rat"] and why["alert"] == "sent" and why["to"] == ["me"], why
-        assert (await pets_run(0.4, {"pets.rat"}))[:2] == (["Maybe a rat. A man is Animal here."], ["pets.rat"]), "less sure"
-        texts, evs, why, _ = await pets_run(0.1, {"pets.rat"})
-        assert (texts, evs, why["alert"]) == ([], [], "nobody"), ("not a rat: no push to those who picked only rats", why)
-        assert (await pets_run(0.1, {"pets.rat", "animal"}))[:2] == (["A man is Animal here."], []), "an animal still is one"
-        assert (await pets_run(0.9, {"pets.rat", "animal"}))[:2] == (["Rat. A man is Animal here."], ["pets.rat"]), "one push"
-        texts, evs, why, q = await pets_run(0.9, set(), {"pets.rat"})
-        assert (texts, evs, q, why["alert"]) == ([], ["pets.rat"], "rat", "nobody"), "in a feed only: asked and kept, not pushed"
-        assert (await pets_run(0.9, {"animal"}))[3] == "", "nobody picked rats: the describer isn't asked about them"
-        assert (await pets_run(0.9, set()))[3] == "-" and not calls, "nobody picked anything: left to unpushed.py"
+        if part == "boxes and kinds":
+            texts, evs, why, q = await pets_run(0.9, {"pets.rat"})
+            assert (texts, evs, q) == (["Rat. A man is Animal here."], ["pets.rat"], "rat"), (texts, evs, q)
+            assert why["checked"] == ["pets.rat"] and why["alert"] == "sent" and why["to"] == ["me"], why
+            assert (await pets_run(0.4, {"pets.rat"}))[:2] == (["Maybe a rat. A man is Animal here."], ["pets.rat"]), "less sure"
+            texts, evs, why, _ = await pets_run(0.1, {"pets.rat"})
+            assert (texts, evs, why["alert"]) == ([], [], "nobody"), ("not a rat: no push to those who picked only rats", why)
+            assert (await pets_run(0.1, {"pets.rat", "animal"}))[:2] == (["A man is Animal here."], []), "an animal still is one"
+            assert (await pets_run(0.9, {"pets.rat", "animal"}))[:2] == (["Rat. A man is Animal here."], ["pets.rat"]), "one push"
+            texts, evs, why, q = await pets_run(0.9, set(), {"pets.rat"})
+            assert (texts, evs, q, why["alert"]) == ([], ["pets.rat"], "rat", "nobody"), "in a feed only: asked and kept, not pushed"
+            assert (await pets_run(0.9, {"animal"}))[3] == "", "nobody picked rats: the describer isn't asked about them"
+            assert (await pets_run(0.9, set()))[3] == "-" and not calls, "nobody picked anything: left to unpushed.py"
 
-        # A kind people silence (bugs): a sure yes takes it out of Animals for those groups only
-        stored["me"] = {"groups": [{"name": "G", "views": ["pets"], "feed": [], "push": ["animal"], "silence": ["pets.bug"]}]}
-        texts, evs, why, q = await pets_run(0.9, {"animal"})
-        assert (texts, evs, q, why["alert"], why["silenced"]) == ([], ["pets.bug"], "bug", "silenced", ["pets.bug"]), why
-        assert (await pets_run(0.4, {"animal"}))[:2] == (["A man is Animal here."], []), "a maybe bug is still an animal"
-        stored.clear()
-        texts, evs, _, q = await pets_run(0.9, {"animal"})
-        assert (texts, evs, q) == (["A man is Animal here."], [], ""), "nobody silences bugs: not asked, an animal"
-        spot["picked"], spot["shown"] = set(), set()
+            # A kind people silence (bugs): a sure yes takes it out of Animals for those groups only
+            stored["me"] = {"groups": [{"name": "G", "views": ["pets"], "feed": [], "push": ["animal"], "silence": ["pets.bug"]}]}
+            texts, evs, why, q = await pets_run(0.9, {"animal"})
+            assert (texts, evs, q, why["alert"], why["silenced"]) == ([], ["pets.bug"], "bug", "silenced", ["pets.bug"]), why
+            assert (await pets_run(0.4, {"animal"}))[:2] == (["A man is Animal here."], []), "a maybe bug is still an animal"
+            stored.clear()
+            texts, evs, _, q = await pets_run(0.9, {"animal"})
+            assert (texts, evs, q) == (["A man is Animal here."], [], ""), "nobody silences bugs: not asked, an animal"
+            spot["picked"], spot["shown"] = set(), set()
 
         # Every motion looked at (#63): the AI's answer, not the camera's tag, decides who is pushed
         async def attic_run(eid, seen, picked, flip=False):
@@ -291,53 +374,59 @@ async def main() -> None:
             verdict = next((c for n, c in calls if n == "verdict"), None)
             return [c["message"] for n, c in calls if n == "app"], why, verdict
 
-        pushes.FLIP = 0.5
-        rat, empty = {"person": "no", "vehicle": "no", "animal": "yes"}, {"person": "no", "vehicle": "no", "animal": "no"}
-        texts, why, verdict = await attic_run("binary_sensor.attic_motion", rat, {"animal"})
-        assert texts == ["A man is Motion here."] and why["saw"] == ["animal"] and why["look"] == "described", why
-        assert verdict["trigger"] == "Motion" and "flip" not in verdict, verdict
-        texts, why, _ = await attic_run("binary_sensor.attic_motion", empty, {"animal"})
-        assert (texts, why["saw"], why["alert"]) == ([], [], "nobody"), "nothing seen: no animal alert"
-        texts, why, _ = await attic_run("binary_sensor.attic_person", rat, {"animal"})
-        assert texts and why["saw"] == ["animal"], "the camera's person tag was wrong: still an animal alert"
-        assert (await attic_run("binary_sensor.attic_motion", empty, {"motion"}))[0], "nothing seen: those who pick motion get it"
-        texts, why, _ = await attic_run("binary_sensor.attic_motion", rat, set())
-        assert texts == [] and why["saw"] == ["animal"], "nobody picks anything: still looked at, for the feed"
-        assert (await attic_run("binary_sensor.attic_motion", empty, set(), flip=True))[2]["flip"] is True, "turned day or night"
-        await asyncio.sleep(0.6)
-        assert "flip" not in (await attic_run("binary_sensor.attic_motion", empty, set()))[2], "the switch was long before"
-        spot["picked"] = set()
-        Path(d, "seen").unlink()
+        if part == "motion and visits":
+            pushes.FLIP = 0.5
+            rat, empty = {"person": "no", "vehicle": "no", "animal": "yes"}, {"person": "no", "vehicle": "no", "animal": "no"}
+            texts, why, verdict = await attic_run("binary_sensor.attic_motion", rat, {"animal"})
+            assert texts == ["A man is Motion here."] and why["saw"] == ["animal"] and why["look"] == "described", why
+            assert verdict["trigger"] == "Motion" and "flip" not in verdict, verdict
+            texts, why, _ = await attic_run("binary_sensor.attic_motion", empty, {"animal"})
+            assert (texts, why["saw"], why["alert"]) == ([], [], "nobody"), "nothing seen: no animal alert"
+            texts, why, _ = await attic_run("binary_sensor.attic_person", rat, {"animal"})
+            assert texts and why["saw"] == ["animal"], "the camera's person tag was wrong: still an animal alert"
+            assert (await attic_run("binary_sensor.attic_motion", empty, {"motion"}))[0], "nothing seen: those who pick motion get it"
+            texts, why, _ = await attic_run("binary_sensor.attic_motion", rat, set())
+            assert texts == [] and why["saw"] == ["animal"], "nobody picks anything: still looked at, for the feed"
+            assert (await attic_run("binary_sensor.attic_motion", empty, set(), flip=True))[2]["flip"] is True, "turned day or night"
+            await asyncio.sleep(0.6)
+            assert "flip" not in (await attic_run("binary_sensor.attic_motion", empty, set()))[2], "the switch was long before"
+            spot["picked"] = set()
+            Path(d, "seen").unlink()
 
-        # One visit, one alert (#65): a view's kind alerts again only after 3 quiet seconds here
-        assert clocks[0].lull == 0, "the house's cooldown, from the settings"
-        clocks[0].lull = 3
-        got = await fire("binary_sensor.yard_person", 15)
-        assert [n for n, _ in got] == ["verdict", "app", "keep"], got
-        assert got[1][1]["data"]["url"] == "/cams/0?live=camera.yard_fluent"
-        assert await fire("binary_sensor.yard_person", 0.5) == [], "the person flickered: the same visit"
-        assert await fire("binary_sensor.yard_person", 0.5) == [], "and again: it keeps the visit going"
-        got = await fire("binary_sensor.yard_motion", 15)
-        assert [n for n, _ in got] == ["app", "keep"], ("another kind: its own clock", got)
-        await asyncio.sleep(3.2)  # quiet
-        assert [n for n, _ in await fire("binary_sensor.yard_person", 15)] == ["verdict", "app", "keep"], "a new visit, described"
-        rings = [[n for n, _ in await fire("binary_sensor.door_visitor", 15)] for _ in range(2)]
-        assert rings == [["verdict", "app", "keep"]] * 2, ("every ring alerts", rings)
-        assert (await attic_run("binary_sensor.attic_motion", rat, {"animal"}))[0], "every motion: the first alerts"
-        assert await fire("binary_sensor.attic_person", 0.5) == [], "the camera's person tag after it: the same visit"
-        Path(d, "seen").unlink()
-        spot["picked"], recorded = {"spot.parks"}, {"files": [str(Path(d, "r1.jpg"))], "best": None, "scores": [0.2], "times": [1.0]}
-        assert await box_run("yes") == (["A car parks in our spot"], ["spot.parks"])
-        assert await box_run("yes") == ([], []), "a box's event: the next detection is the same visit"
-        spot["picked"] = set()
-        await asyncio.sleep(3.2)
-        clocks[0].lull = 0
+            # One visit, one alert (#65): a view's kind alerts again only after 3 quiet seconds here
+            assert clocks[0].lull == 0, "the house's cooldown, from the settings"
+            clocks[0].lull = 3
+            got = await fire("binary_sensor.yard_person", 15)
+            assert [n for n, _ in got] == ["verdict", "app", "keep"], got
+            assert got[1][1]["data"]["url"] == "/cams/0?live=camera.yard_fluent"
+            assert await fire("binary_sensor.yard_person", 0.5) == [], "the person flickered: the same visit"
+            assert await fire("binary_sensor.yard_person", 0.5) == [], "and again: it keeps the visit going"
+            got = await fire("binary_sensor.yard_motion", 15)
+            assert [n for n, _ in got] == ["app", "keep"], ("another kind: its own clock", got)
+            await asyncio.sleep(3.2)  # quiet
+            assert [n for n, _ in await fire("binary_sensor.yard_person", 15)] == ["verdict", "app", "keep"], "a new visit, described"
+            rings = [[n for n, _ in await fire("binary_sensor.door_visitor", 15)] for _ in range(2)]
+            assert rings == [["verdict", "app", "keep"]] * 2, ("every ring alerts", rings)
+            assert (await attic_run("binary_sensor.attic_motion", rat, {"animal"}))[0], "every motion: the first alerts"
+            assert await fire("binary_sensor.attic_person", 0.5) == [], "the camera's person tag after it: the same visit"
+            Path(d, "seen").unlink()
+            spot["picked"], recorded = {"spot.parks"}, {"files": [str(Path(d, "r1.jpg"))], "best": None, "scores": [0.2], "times": [1.0]}
+            assert await box_run("yes") == (["A car parks in our spot"], ["spot.parks"])
+            assert await box_run("yes", 3) == ([], []), "a box's event: the next detection is the same visit"
+            spot["picked"] = set()
+            await asyncio.sleep(3.2)
+            clocks[0].lull = 0
 
-        got = await fire("binary_sensor.yard_motion", 15)
-        assert [n for n, _ in got] == ["app", "keep"] and len(snaps) == 1, "motion: a picture for the phone, no model, no verdict"
-        assert got[0][1]["message"] == "A man is Motion here." and "image" in got[0][1]["data"]
+            got = await fire("binary_sensor.yard_motion", 15)
+            assert [n for n, _ in got] == ["app", "keep"] and len(snaps) == 1, "motion: a picture for the phone, no model, no verdict"
+            assert got[0][1]["message"] == "A man is Motion here." and "image" in got[0][1]["data"]
+
         await hass.async_stop(force=True)
-    print("ok")
+    print(f"{part}: ok")
 
 
-asyncio.run(main())
+PARTS = ("alerts", "boxes and kinds", "motion and visits", "false alarms")
+if sys.argv[1:]:
+    asyncio.run(main(sys.argv[1]))
+else:
+    sys.exit(any([p.wait() for p in [subprocess.Popen([sys.executable, __file__, part]) for part in PARTS]]))

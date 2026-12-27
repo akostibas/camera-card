@@ -8,6 +8,7 @@ if the model fails or is slow, it prints the plain wording and costs nothing.
 
 --json prints {"text": ..., "seen": {"person"|"vehicle"|"animal": "yes"|"no"|null}} instead, so
 auto-tuning (camera-card#3) can tell a false alarm. seen is all null when the model wasn't asked.
+A pushed alert's also has "nothing": whether the model is sure there was nothing to alert about (camera-card#78).
 
 --events=KEY,... also asks those of the view's own events (camera-card#44), in the same call: --json then
 adds "events": {KEY: how likely the answer is yes, or null when not asked}.
@@ -32,7 +33,7 @@ from datetime import date
 
 import yaml
 
-from message import message, questions, seen
+from message import message, questions, seen, worded
 
 DECISIONS = "https://generativelanguage.googleapis.com/v1beta/decisions"
 MODEL = "gemini-decision-1"  # when the settings name none: what every cutoff was tuned on before they could
@@ -157,7 +158,7 @@ def views(settings):
 
 def _describe(settings, camera, trigger, files, ask, spend, events=()):
     """(the text, a warning that the day's limit was just reached or '', the model's answers or None, how it went:
-    described, no_pictures, limit or failed)."""
+    described, no_pictures, limit or failed, whether the model is sure it's about nothing)."""
     cfg, t = views(settings)[camera], settings["thresholds"]
     if events:
         cfg = {**cfg, "ask_events": list(events)}
@@ -176,10 +177,11 @@ def _describe(settings, camera, trigger, files, ask, spend, events=()):
         how = ("described" if answers else "failed") if files else how
         for name, answer, confidence in named(cfg, answers or {}):
             print(f"  {name}: {answer} {confidence:.0%}", file=sys.stderr)
-        return message(cfg, t, answers, trigger, len(files)), warning, answers, how
+        text, nothing = worded(cfg, t, answers, trigger, len(files))
+        return text, warning, answers, how, nothing
     except Exception as err:  # whatever went wrong, the alert still goes out
         print(f"describe: {err!r}", file=sys.stderr)
-        return message(cfg, t, None, trigger), warning, None, "failed"
+        return message(cfg, t, None, trigger), warning, None, "failed", False
 
 
 KINDS = ("person", "vehicle", "animal", "visitor", "motion")
@@ -196,10 +198,11 @@ def covers(describe, trigger):
 
 
 def describe(settings, camera, trigger, files, ask=ask, spend=None, events=()):
-    """(the text of a pushed alert, what the model saw, how describing went, each event's chance of yes or None)."""
-    text, warning, answers, how = _describe(settings, camera, trigger, files, ask, spend, events)
+    """(the text of a pushed alert, what the model saw, how describing went, each event's chance of yes or None,
+    whether the model is sure it's about nothing)."""
+    text, warning, answers, how, nothing = _describe(settings, camera, trigger, files, ask, spend, events)
     chance = {k: ((answers or {}).get(f"ev_{k}") or {}).get("noul") for k in events}
-    return " ".join(filter(None, (text, warning))), seen(answers, settings["thresholds"]), how, chance
+    return " ".join(filter(None, (text, warning))), seen(answers, settings["thresholds"]), how, chance, nothing
 
 
 def describe_unpushed(settings, camera, trigger, files, ask=ask, spend=None, anyway=False):
@@ -212,7 +215,7 @@ def describe_unpushed(settings, camera, trigger, files, ask=ask, spend=None, any
         return "", 0, seen(None, settings["thresholds"]), "off" if settings.get("describing") is False else "no_pictures"
     # the fallback is worded for the push ("Someone is at the door"); here the plain wording is never shown
     quiet = {**settings, "views": {camera: {k: v for k, v in cfg.items() if k != "fallback"}}}
-    text, warning, answers, how = _describe(quiet, camera, trigger, files, ask, spend)
+    text, warning, answers, how, _ = _describe(quiet, camera, trigger, files, ask, spend)
     saw = seen(answers, settings["thresholds"])
     if warning:
         return warning, 3, saw, how
@@ -237,7 +240,9 @@ if __name__ == "__main__":
         args = args[:3]
     if unpushed:
         text, status, saw, how = describe_unpushed(settings, args[1], args[2], args[3:], spend=spend, anyway=anyway)
+        more = {}
     else:
-        (text, saw, how, chance), status = describe(settings, args[1], args[2], args[3:], spend=spend, events=events), 0
-    print(json.dumps({"text": text, "seen": saw, "how": how} | ({"events": chance} if events else {})) if as_json else text)
+        text, saw, how, chance, nothing = describe(settings, args[1], args[2], args[3:], spend=spend, events=events)
+        status, more = 0, {"nothing": nothing} | ({"events": chance} if events else {})
+    print(json.dumps({"text": text, "seen": saw, "how": how} | more) if as_json else text)
     sys.exit(status)

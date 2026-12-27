@@ -47,6 +47,17 @@ with tempfile.TemporaryDirectory() as d:
     calm = alert_frames.held_box(s, m, now + 0.5, now + 11.5, [0.6, 0.1, 0.95, 0.5], Path(d, "pics"))
     assert calm["files"] == [], "elsewhere: nothing to ask about"
     assert alert_frames.held_box(rolling.Feed("empty", lambda: ""), None, now, now + 5, box, Path(d, "pics")) is None
+    # The seconds around a detection, for an alert (#67): evenly spaced, in order, from the small stream
+    alert_frames.FRAME_DIR, alert_frames.FEEDS[3, "sub"], alert_frames.FEEDS[3, "main"] = Path(d, "held"), s, m
+    files = alert_frames.held_frames(3, now + 5, now + 11, 7)
+    dark = []
+    for f in files:
+        frame = next(av.open(f).decode(video=0))
+        assert frame.width == 320, "never blown up"
+        dark.append(bool(rolling.grey_box(frame, [0.14, 0.65, 0.24, 0.77], 8).mean() < 80))
+    assert dark == [False, False, True, True, False, False, False], ("the arm is there from 7s to 8s", dark)
+    assert alert_frames.held_frames(3, now - 5, now + 1, 7) == [], "from before the feed began: the live ones must do"
+    assert alert_frames.held_frames(4, now + 5, now + 11, 7) == [], "a camera with no feed"
     at, jpg = m.latest(width=640)
     assert now + 11 < at <= now + 12 and jpg[:2] == b"\xff\xd8", "the newest frame, as a JPEG (#43)"
     for late in (0.9, 1.1, 2.5, 8):  # a busy computer reads its cameras late: still the newest frame held (#76)
