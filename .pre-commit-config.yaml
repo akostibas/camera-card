@@ -41,6 +41,12 @@ repos:
         entry: sh -c 'node card/test_prefs.mjs && python3 custom_components/reolink/prefs.py'
         files: ^(card/|custom_components/reolink/prefs\.py$)
         pass_filenames: false
+    -   id: card-opens-fast
+        name: card opens without waiting for older recordings
+        language: system
+        entry: node card/test_open.mjs
+        files: ^card/
+        pass_filenames: false
     -   id: keyframe-pick
         name: street descriptions picture every passerby
         language: system
