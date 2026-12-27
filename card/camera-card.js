@@ -4,6 +4,7 @@
 // Releases are served from /local/camera-card/vX.Y.Z[-rcN]/, so the URL is the version stamp.
 const VERSION = new URL(import.meta.url).pathname.match(/\/(v\d+\.\d+\.\d+(?:-rc\d+)?)\//)?.[1] ?? 'dev';
 const MIN = 6e4, DAYMS = 864e5;
+const FRESH = 5 * MIN; // an alert opened within this of its event shows live view; later, its recording (#26)
 const WEEK = 7, MONTH = 30, MOST = 60; // days per older-recordings fetch: a month is ~1.5 s, the server takes at most 62
 const PALETTE = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181', '#9085e9']; // dataviz validator: passes on dark
 const I = {
@@ -760,6 +761,39 @@ function mount(host, config) {
         return true;
       }
   }
+  // What a camera saw at t: of the recordings running then, the moment that began nearest it. The recorder's
+  // clock and Home Assistant's can be seconds apart.
+  const momentAt = (ch, t) => [...S.byId.values()].filter((c) => c.cam === ch && c.start - 10000 <= t && t <= c.end + 10000)
+    .sort((a, b) => Math.abs(a.at - t) - Math.abs(b.at - t))[0];
+  // An alert opened late (#26): its recording from that moment, or live view when there is none
+  async function openMoment(ch, t) {
+    const i = Math.max(0, dayIndex(t)), kept = i <= S.days, list = () => rebuild(kept ? i : 0);
+    S.pick = new Set([ch]); pressChips();
+    filter();
+    let c = momentAt(ch, t), failed;
+    if (!c) {
+      const my = ++S.playSeq;
+      vid.pause(); unload();
+      S.view = { mode: 'clip', clip: { cam: ch, start: t, end: t, at: t, tags: [], events: [], said: [at(t)] }, t: 0, status: 'Finding the recording…' };
+      draw(); list();
+      try { // that day may not be loaded, and today's list can be half an hour old: ask the recorder itself
+        const j = kept ? await api(`reolink/recordings?from=${iso(t)}&channels=${ch}&fresh=1`) : { recordings: [] };
+        const got = j.recordings.map(toRec), starts = new Set(got.map((r) => r.start));
+        for (const [k, r] of S.recs) if (r.cam === ch && starts.has(r.start)) S.recs.delete(k); // was listed while still recording
+        for (const r of got) S.recs.set(r.id, r);
+        takeDets(j);
+      } catch (e) { failed = errText(e); }
+      if (my !== S.playSeq) return; // something else was opened meanwhile
+      filter();
+      c = momentAt(ch, t);
+    }
+    if (c) playClip(c, t);
+    else { goLive(ch); toast(failed ? `Couldn't look for the recording (${failed})` : `No recording from ${kept ? dayName(i) : wmd(t)}, ${at(t)}`, 6000); }
+    const my = S.playSeq;
+    await list();
+    if (my !== S.playSeq) return;
+    if (c) markPlaying(true); else scrollToTime(feed.querySelector(`section[data-day="${i}"]`), t);
+  }
   async function rebuild(keepDay) {
     const gen = ++S.gen;
     await rendering;
@@ -822,6 +856,10 @@ function mount(host, config) {
     feed.scrollTo({ top: feedTop(el) - (feed.clientHeight - el.offsetHeight) / 2, behavior: 'smooth' });
     el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
   }
+  function scrollToTime(section, t) {
+    const rows = [...section?.querySelectorAll('.row:not(.kids .row)') || []];
+    if (rows.length) scrollToRow(rows.reduce((b, x) => Math.abs(x.dataset.t - t) < Math.abs(b.dataset.t - t) ? x : b));
+  }
   function jumpToDay(i) {
     const el = feed.querySelector(`section[data-day="${i}"]`)
       || [...feed.querySelectorAll('.quiet')].find((q) => +q.dataset.to <= i && i <= +q.dataset.from || +q.dataset.from <= i && i <= +q.dataset.to);
@@ -831,10 +869,8 @@ function mount(host, config) {
   feed.addEventListener('click', (e) => {
     const rib = e.target.closest('.rib');
     if (rib) {
-      const r = rib.getBoundingClientRect(), t = +rib.dataset.a + (e.clientX - r.left) / r.width * DAYMS;
-      const rows = [...rib.closest('section').querySelectorAll('.row:not(.kids .row)')];
-      if (rows.length) scrollToRow(rows.reduce((b, x) => Math.abs(x.dataset.t - t) < Math.abs(b.dataset.t - t) ? x : b));
-      return;
+      const r = rib.getBoundingClientRect();
+      return scrollToTime(rib.closest('section'), +rib.dataset.a + (e.clientX - r.left) / r.width * DAYMS);
     }
     const u = e.target.closest('[data-untagged]');
     if (u) { // stay on the day the user tapped, rather than jumping to the top
@@ -889,11 +925,11 @@ function mount(host, config) {
   });
   function unload() { hls?.destroy(); hls = null; vid.removeAttribute('src'); vid.load(); }
 
-  async function playClip(c) {
+  async function playClip(c, from = c?.at) {
     if (!c) return;
     const my = ++S.playSeq;
     parked = false; clearTimeout(kick);
-    const off = Math.max(0, (c.at - c.start) / 1000 - 2); // from just before the moment (#48)
+    const off = Math.max(0, (from - c.start) / 1000 - 2); // from just before the moment (#48)
     S.view = { mode: 'clip', clip: c, t: off, status: 'Loading…' };
     unload();
     draw(); markPlaying(true);
@@ -1040,7 +1076,7 @@ function mount(host, config) {
     if (!isClip) drawStream(ch);
     setText($('#cap'), isClip ? (v.status || '') : picture(ch) ? '' : 'No live view for this camera');
     setText($('#vcam'), isClip ? `${cam[ch].name} · ${label(c)}` : cam[ch].name);
-    drawFlag(isClip && c);
+    drawFlag(isClip && c.id && c);
     $('#bspeed').hidden = !isClip;
     $('#blive').classList.toggle('red', !isClip); // red: watching live; grey: tap to go live
     $('#blive').setAttribute('aria-label', isClip ? 'Go live' : 'Live');
@@ -1161,7 +1197,7 @@ function mount(host, config) {
   });
 
   let toastT;
-  function toast(s) { const t = $('#toast'); t.textContent = s; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2400); }
+  function toast(s, ms = 2400) { const t = $('#toast'); t.textContent = s; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), ms); }
 
   // ---- flag a clip that's wrong in any way (#22): admins only, like auto-tune; the integration refuses others too
   const bflag = $('#bflag'), fnote = $('#fnote'), fnin = $('#fnin');
@@ -1580,29 +1616,38 @@ function mount(host, config) {
     dateEl.min = iso(oldest); dateEl.max = iso(Date.now());
     moreIO.observe(more);
     let ticks = 0, timer = null;
+    // Past midnight, days count from a new today. A phone may have slept through hours of the days before it,
+    // so those are asked for again.
+    const newDay = () => {
+      if (dayStart(0) === S.t0) return false;
+      S.t0 = dayStart(0); S.days = dayIndex(S.oldest); S.loaded = 0; S.todaySig = null; dateEl.max = iso(Date.now());
+      return true;
+    };
     const tick = () => {
       if (document.hidden) return;
       tickPictures();
-      if (dayStart(0) !== S.t0) { // midnight: yesterday is index 1 now
-        S.t0 = dayStart(0); S.days = dayIndex(S.oldest); S.loaded++; S.todaySig = null; dateEl.max = iso(Date.now());
-        rebuild().then(refreshToday).catch(() => {});
-      } else if (++ticks % 15 === 0) refreshViews().catch(() => {}).then(refreshToday).catch(() => {}); // every 30 s
+      if (newDay()) rebuild().then(refreshToday).catch(() => {});
+      else if (++ticks % 15 === 0) refreshViews().catch(() => {}).then(refreshToday).catch(() => {}); // every 30 s
     };
-    // Alert pushes link here with ?live=<camera entity>; location-changed covers an app that was already open.
+    // Alert pushes link here with ?live=<camera entity>&at=<epoch seconds>; location-changed covers an app already open.
     const openLinked = () => {
-      const u = new URL(location.href), e = u.searchParams.get('live');
+      const u = new URL(location.href), e = u.searchParams.get('live'), t = +u.searchParams.get('at') * 1000;
       if (!e) return;
-      u.searchParams.delete('live'); history.replaceState(history.state, '', u);
+      u.searchParams.delete('live'); u.searchParams.delete('at'); history.replaceState(history.state, '', u);
       const c = S.cams.find((c) => cam[c.ch].entity === e);
-      if (c) goLive(c.ch);
+      if (!c) return;
+      if (!t || Date.now() - t < FRESH) return goLive(c.ch);
+      newDay();
+      openMoment(c.ch, t);
     };
     host._timers = {
       start() { timer ??= setInterval(tick, 2000); addEventListener('location-changed', openLinked); openLinked(); },
       stop() { clearInterval(timer); timer = null; removeEventListener('location-changed', openLinked); },
     };
-    if (host.isConnected) host._timers.start(); // may open an alert's live view
+    const listed = rebuild(); // an alert's link starts its own instead
+    if (host.isConnected) host._timers.start(); // may open an alert's link
     draw(); // pictures are asked for before older recordings, which can take seconds (#74)
-    await rebuild();
+    await listed;
   })();
 }
 

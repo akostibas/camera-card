@@ -527,7 +527,7 @@ def async_setup_pushes(hass, config_entry) -> None:
 
     async def _send(settings, e, trigger, at, camera, targets, text, snapshot) -> None:
         dash = settings.get("dashboard")
-        page = f"/{dash.strip('/')}?live={camera}" if dash and camera else None
+        page = f"/{dash.strip('/')}?live={camera}&at={int(at.timestamp())}" if dash and camera else None
         image = None
         if snapshot:
             name = f"{e['key']}-{int(at.timestamp())}.jpg"

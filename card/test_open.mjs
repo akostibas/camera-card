@@ -1,4 +1,5 @@
-// Checks the card opens without waiting for older recordings (#74): `node card/test_open.mjs`. Needs Chrome; costs nothing.
+// Checks the card opens without waiting for older recordings (#74), and that an alert's link opens live view while
+// it's fresh and its recording later (#26): `node card/test_open.mjs`. Needs Chrome; costs nothing.
 // Made-up cameras answer at once and older recordings are held back, so it checks order, not speed.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -11,10 +12,11 @@ const CHROME = [process.env.CHROME, '/Applications/Google Chrome.app/Contents/Ma
 if (!CHROME) { console.error('test_open: no Chrome found; install it, or set CHROME=<path to Chrome or Chromium>'); process.exit(1); }
 const card = readFileSync(process.argv[2] || new URL('camera-card.js', import.meta.url), 'utf8'); // another card.js can be given, to compare
 
-// Runs in the page. T.older holds each request for older recordings until T.release().
+// Runs in the page. T.older holds each request for older recordings until T.release(). Yesterday, a person then a car
+// are seen in each recording. The Porch's is around its alert, and listed only for those who ask for a fresh list.
 function setUp() {
   const DAY = 864e5, day = (n) => new Date(Date.now() - n * DAY).toISOString().slice(0, 10), names = ['Gate', 'Yard', 'Porch', 'Shed', 'Attic', 'Barn'];
-  const T = window.T = { older: [], release: null }, held = new Promise((ok) => { T.release = ok; });
+  const T = window.T = { query: location.search, older: [], alone: [], plays: [], release: null }, held = new Promise((ok) => { T.release = ok; });
   const states = {}, entities = {}, devices = {};
   names.forEach((name, i) => { const e = `camera.${name.toLowerCase()}_fluent`; states[e] = { attributes: {} }; entities[e] = { platform: 'reolink', device_id: `d${i}` }; devices[`d${i}`] = { name }; });
   const clip = (ch, d) => ({ ch, start: `${d}T00:10:00Z`, end: `${d}T00:10:30Z`, tags: ['person'], id: `x|e|${ch}|sub|f${ch}${d}|1|2` });
@@ -23,17 +25,25 @@ function setUp() {
     states, entities, devices, user: {}, config: { time_zone: 'UTC' },
     async callApi(method, path) {
       if (path === 'reolink/prefs') return {};
-      const q = new URL(path, location.href).searchParams, from = q.get('from'), to = q.get('to') || from, days = [];
+      if (path.startsWith('reolink/play')) { T.plays.push(decodeURIComponent(path.split('id=')[1])); return new Promise(() => {}); }
+      const q = new URL(path, location.href).searchParams, from = q.get('from'), to = q.get('to') || from, one = q.get('channels'), days = [];
       for (let n = 0; n <= 40; n++) if (day(n) >= from && day(n) <= to) days.push(day(n));
-      if (from < day(0)) { T.older.push(days.length); await held; }
-      return { cameras: names.map((name, ch) => ({ ch, name, oldest: day(30) })), recordings: days.flatMap((d) => names.map((_, ch) => clip(ch, d))), detections: [] };
+      if (one) T.alone.push(one); else if (from < day(0)) { T.older.push(days.length); await held; }
+      const recordings = days.flatMap((d) => names.map((_, ch) => clip(ch, d))).filter((c) => !one || c.ch === +one);
+      const late = +new URLSearchParams(T.query).get('at') * 1000, s = (ms) => new Date(late + ms).toISOString();
+      if (one === '2' && q.has('fresh') && s(0).slice(0, 10) === from) recordings.push({ ...clip(2, from), start: s(-8e3), end: s(2e4), id: 'x|e|2|sub|late|1|2' });
+      const t = Date.parse(`${day(1)}T00:10:00Z`) / 1000, seen = days.includes(day(1)) ? names.flatMap((_, ch) => [{ ch, kind: 'person', start: t + 3, end: t + 8 }, { ch, kind: 'vehicle', start: t + 20, end: t + 25 }]) : [];
+      return { cameras: names.map((name, ch) => ({ ch, name, oldest: day(30) })), recordings, detections: seen.filter((x) => !one || x.ch === +one) };
     },
     fetchWithAuth: async () => new Response(new Blob([px], { type: 'image/gif' })),
   };
   const el = document.createElement('camera-card');
   el.setConfig({}); document.body.append(el); el.hass = hass;
   const r = el.shadowRoot;
+  T.link = (query) => { history.pushState(null, '', `/${query}`); dispatchEvent(new Event('location-changed')); };
   T.look = () => ({
+    alone: T.alone, plays: T.plays, query: location.search, title: r.querySelector('#vcam').textContent, from: r.querySelector('#tel').textContent, said: r.querySelector('#toast.show')?.textContent || '',
+    on: [...r.querySelectorAll('#feed .row.on')].map((x) => x.dataset.play),
     older: T.older, pictures: [...r.querySelectorAll('#grid img')].filter((i) => i.naturalWidth).length,
     live: r.querySelector('#single').hidden ? '' : r.querySelector('#vcam').textContent,
     days: [...r.querySelectorAll('#feed section')].map((s) => +s.dataset.day), rows: [...new Set([...r.querySelectorAll('#feed .row')].map((x) => x.dataset.play?.split(':')[0]))],
@@ -63,10 +73,13 @@ try {
     const run = (expression) => new Promise((ok) => { waiting.set(++id, (r) => ok(r.result.value)); ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, returnByValue: true } })); });
     // Looks until it's as wanted or 5 s pass, then returns the last look for the asserts to judge
     const until = async (want) => { let s; for (const end = Date.now() + 5000; Date.now() < end;) { s = await run('window.T?.look?.()'); if (s && want(s)) break; await new Promise((ok) => setTimeout(ok, 25)); } return s; };
-    return { until, release: () => run('T.release()') };
+    return { until, release: () => run('T.release()'), link: (q) => run(`T.link(${JSON.stringify(q)})`) };
   };
 
-  const [grid, link] = await Promise.all([open(''), open('?live=camera.yard_fluent')]);
+  const now = Math.floor(Date.now() / 1000), midnight = now - now % 86400 - 86400; // yesterday's
+  const alert = (cam, at) => `?live=camera.${cam}_fluent&at=${at}`;
+  const [grid, link, fresh, late, unlisted, none] = await Promise.all(['', '?live=camera.yard_fluent', alert('yard', now - 60),
+    alert('yard', midnight + 620), alert('porch', now - 600), alert('yard', midnight + 43200)].map(open));
   await Promise.all([
     (async () => { // a quiet day: today's few clips don't fill the list, so it asks for older ones
       let s = await grid.until((x) => x.pictures === 6 && x.older.length);
@@ -88,8 +101,36 @@ try {
       assert.deepEqual([...new Set(s.days)], s.days, 'each day is listed once');
       assert.deepEqual(s.rows, ['1'], "the list is that camera's alone");
     })(),
+    (async () => { // an alert a minute old, then an older one tapped while the card is open
+      let s = await fresh.until((x) => x.live && x.days.length);
+      assert.equal(s.title, 'Yard', 'a fresh alert opens live view');
+      assert.deepEqual([s.plays, s.query], [[], ''], 'and plays nothing; the link is used up');
+      await fresh.link(alert('gate', midnight + 604));
+      s = await fresh.until((x) => x.plays.length);
+      assert.equal(s.title, 'Gate · Person', 'an older alert tapped later opens its recording, on its own camera');
+    })(),
+    (async () => { // yesterday's alert, about the second thing seen in its recording
+      let s = await late.until((x) => x.plays.length);
+      assert.equal(s.title, 'Yard · Vehicle', 'an alert opened late plays its recording, before older recordings arrive');
+      assert.deepEqual([s.plays.length, s.from], [1, '0:18'], 'once, from just before the alert');
+      assert.deepEqual(s.alone, ['1'], "asking for that camera's day alone");
+      await late.release();
+      s = await late.until((x) => x.on.length);
+      assert.deepEqual(s.on, [`1:${(midnight + 620) * 1000}:vehicle`], 'and its row is marked in the list');
+      assert.deepEqual(s.rows, ['1'], "which is that camera's alone");
+    })(),
+    (async () => { // Home Assistant's list of today can be half an hour old
+      const s = await unlisted.until((x) => x.plays.length);
+      assert.deepEqual(s.plays, ['x|e|2|sub|late|1|2'], "a recording that isn't listed yet is asked for");
+      assert.equal(s.from, '0:06', 'and plays from just before the alert');
+    })(),
+    (async () => { // nothing was recorded
+      const s = await none.until((x) => x.said);
+      assert.match(s.said, /No recording/, 'an alert without a recording says so');
+      assert.deepEqual([s.title, s.plays], ['Yard', []], 'and shows that camera live');
+    })(),
   ]);
-  console.log('opens without waiting: ok');
+  console.log('opens without waiting, alerts at their moment: ok');
 } finally {
   const gone = new Promise((ok) => { chrome.exitCode === null ? chrome.once('exit', ok) : ok(); });
   chrome.kill(); srv.close(); srv.closeAllConnections();
