@@ -1,6 +1,6 @@
 """A camera's last minute in memory finds the moment a box changed, and its picture (camera-card#45).
 
-uv run --no-project --python 3.14 --with homeassistant==2026.11.3 --with reolink-aio==0.23.0 --with numpy \
+uv run --no-project --python 3.14 --with homeassistant==2026.12.2 --with reolink-aio==0.23.3 --with numpy \
     --with av --with PyTurboJPEG --with ha-ffmpeg python custom_components/test_rolling.py   (needs ffmpeg)
 """
 import subprocess
@@ -14,15 +14,16 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from custom_components.reolink import alert_frames, rolling  # noqa: E402
 
 
-def fed(mp4: str, wall0: float) -> rolling.Feed:
-    """A feed holding mp4 as if it had arrived live from wall0 on."""
+def fed(mp4: str, wall0: float, late: float = 0, after: float = 9) -> rolling.Feed:
+    """A feed holding mp4 as if it had arrived live from wall0 on, all from `after` seconds in being `late`."""
     f = rolling.Feed("test", lambda: mp4)
     with av.open(mp4) as c:
         st = c.streams.video[0]
         f.codec = (st.codec_context.name, bytes(st.codec_context.extradata or b""), st.time_base)
         for p in c.demux(st):
             if p.size:
-                f._hold(wall0 + float(p.pts * st.time_base), bytes(p), p.pts, p.is_keyframe)
+                at = float(p.pts * st.time_base)
+                f._hold(wall0 + at + (late if at >= after else 0), bytes(p), p.pts, p.is_keyframe)
     return f
 
 
@@ -32,7 +33,7 @@ with tempfile.TemporaryDirectory() as d:
     for out, size, rate in ((sub, "320x240", 10), (main, "1280x960", 20)):
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=c=0x707070:s={size}:r={rate}:d=12",
                         "-vf", "drawbox=x=iw/8:y=ih*5/8:w=iw/8:h=ih/6:c=0x202020:t=fill:enable='between(t,7,8)'",
-                        "-c:v", "libx264", "-g", str(4 * rate), "-pix_fmt", "yuv420p", out], check=True)
+                        "-c:v", "libx264", "-g", str(4 * rate), "-sc_threshold", "0", "-pix_fmt", "yuv420p", out], check=True)
     now = 1_000_000.0  # wall seconds the clips "arrived" from; the detection is 6s in
     s, m = fed(sub, now), fed(main, now)
     box = [0.1, 0.55, 0.4, 0.95]
@@ -48,5 +49,10 @@ with tempfile.TemporaryDirectory() as d:
     assert alert_frames.held_box(rolling.Feed("empty", lambda: ""), None, now, now + 5, box, Path(d, "pics")) is None
     at, jpg = m.latest(width=640)
     assert now + 11 < at <= now + 12 and jpg[:2] == b"\xff\xd8", "the newest frame, as a JPEG (#43)"
+    for late in (0.9, 1.1, 2.5, 8):  # a busy computer reads its cameras late: still the newest frame held (#76)
+        got = fed(sub, now, late).latest()
+        assert got and now + 11.5 < got[0] <= now + 12, f"{late} s late: {got and got[0] - now}"
+    got = fed(sub, now, 2.5, after=8).latest()  # its last keyframe late too, so timed from when that came
+    assert got and now + 14 < got[0] <= now + 14.5, got and got[0] - now
     assert rolling.Feed("empty", lambda: "").latest() is None
     print("rolling: ok")
