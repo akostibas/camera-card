@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run -q --script
 # /// script
 # requires-python = ">=3.13"
-# dependencies = ["reolink-aio==0.23.0"]  # match custom_components/reolink/manifest.json
+# dependencies = ["reolink-aio==0.23.3"]  # match custom_components/reolink/manifest.json
 # ///
 """Download a time range of NVR footage as MP4, the way the integration cuts clips. Free: no model is asked.
 

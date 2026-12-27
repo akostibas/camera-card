@@ -7,6 +7,7 @@ Usage: bin/integration-refresh VERSION   e.g. 2026.12.1, the release your Home A
 Three-way merge per file: the stock integration we copied (manifest.json "version"), the stock one
 in VERSION, and ours. A file left with conflict markers means HA changed code we also changed: if
 HA now does what our change did, take theirs; otherwise fix it up. Then deploy and try the card.
+Also moves the versions our tests and tools pin; after a conflict in manifest.json, run it again for those.
 """
 import io
 import json
@@ -52,6 +53,21 @@ def set_version(manifest: Path, version: str) -> None:
     manifest.write_text(f'{text[:-1].rstrip()},\n  "version": "{version}"\n}}\n')
 
 
+def set_pins(manifest: Path) -> None:
+    """Our tests and tools run on the Home Assistant and reolink-aio that the manifest names."""
+    m = json.loads(manifest.read_text())
+    aio = next(r for r in m["requirements"] if r.startswith("reolink-aio=="))
+    pins = r"homeassistant==[\d.]+|reolink-aio==[\d.]+"
+    found = subprocess.run(["git", "-C", ROOT, "grep", "-lE", "(homeassistant|reolink-aio)==[0-9]", "--", ":!custom_components/reolink"],
+                           capture_output=True, text=True).stdout.split()
+    for f in (ROOT / rel for rel in found):
+        text = f.read_text()
+        now = re.sub(pins, lambda x: aio if x[0].startswith("reolink") else f"homeassistant=={m['version']}", text)
+        if now != text:
+            f.write_text(now)
+            print(f"  now on {m['version']}, {aio}: {f.relative_to(ROOT)}", file=sys.stderr)
+
+
 def main() -> int:
     if len(sys.argv) != 2 or sys.argv[1] in ("-h", "--help"):
         print(__doc__)
@@ -73,7 +89,8 @@ def main() -> int:
             print(f"refusing: {new_version!r} is not a Home Assistant release like 2026.12.1", file=sys.stderr)
             return 1
         if new_version == pinned:
-            print("nothing to do", file=sys.stderr)
+            set_pins(OURS / "manifest.json")
+            print("the integration is already on it", file=sys.stderr)
             return 0
         dirty = subprocess.run(
             ["git", "-C", ROOT, "status", "--porcelain", "--", OURS], capture_output=True, text=True
@@ -108,6 +125,8 @@ def main() -> int:
                 else:
                     conflicts.append(f"{rel}: HA deleted a file we changed (ours kept)")
 
+    if not any(c.startswith("manifest.json") for c in conflicts):
+        set_pins(OURS / "manifest.json")
     print(f"the integration is now a copy of Home Assistant {new_version}; review with: git diff", file=sys.stderr)
     if conflicts:
         print("needs a decision before committing:", *conflicts, sep="\n  ", file=sys.stderr)

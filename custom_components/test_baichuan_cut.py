@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.13"
-# dependencies = ["reolink-aio==0.23.0"]  # match manifest.json
+# dependencies = ["reolink-aio==0.23.3"]  # match manifest.json
 # ///
 """Check which NVR recording file a cut picks, and how its footage is read. Free: no NVR is contacted.
 

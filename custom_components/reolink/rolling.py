@@ -6,6 +6,7 @@ decoded only when someone asks. Each feed reconnects by itself; a feed down a mi
 """
 import io
 import logging
+import math
 import threading
 import time
 from collections import deque
@@ -114,11 +115,12 @@ class Feed:
     def latest(self, width: int = 1280) -> tuple[float, bytes] | None:
         """(wall seconds, JPEG) of the newest frame held, or None before any. Blocking: decodes from a keyframe."""
         with self._lock:
-            end = self._packets[-1][0] if self._packets else None
-        if end is None:
+            key = next((w for w, _, _, k in reversed(self._packets) if k), None)
+        if key is None:
             return None
         last = None
-        for last in self.frames(end - 1, end + 1):
+        # to the end, not to a time: frames go by the camera's clock, and packets can arrive seconds late (#76)
+        for last in self.frames(key, math.inf):
             pass
         if last is None:
             return None
