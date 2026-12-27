@@ -38,8 +38,8 @@ Start with what stands out:
 
 ## 2. Get the pictures (free)
 
-`review` also made a folder per moment worth checking: every flagged clip, and an even sample of
-each channel's week (`--sample`). A flagged recording gets a folder per sentence written during it,
+`review` also made a folder per moment worth checking: every flagged clip and boxed alert, and an even
+sample of each channel's week (`--sample`). A flagged recording gets a folder per sentence written during it,
 since a long recording can hold several alerts and the flag only marks where the viewer paused. Fill them with the recording's keyframes around that moment:
 
 ```sh
@@ -100,8 +100,10 @@ settled by evidence and which are still guesses. Keep it with your settings, not
 ## Caveats
 
 - **The pictures are a guess at the moment, not the pictures the alert saw.** The file keeps when the
-  sentence was written, not which pictures it was about; `fetch` takes the recording from 25 seconds
-  before to 3 seconds after (`--before`, `--after`). A view with a long `watch` may need more.
+  camera detected something, and the alert's pictures start then, for as long as the view's `watch`;
+  `fetch` takes the recording from 12 seconds before to 12 after (`--before`, `--after`). A view with a
+  longer `watch` needs more. Someone only in the pictures *before* the detection was gone before the
+  alert looked: its "false alarm" is a miss, not a wrong camera.
 - **The trigger is read from the sentence's words** (an animal word means Animal, a car word Vehicle,
   otherwise Person). Pass `--trigger` to `ask` when that's wrong.
 - **A recording that crosses the top of the hour can come back cut short.** The NVR starts a new file

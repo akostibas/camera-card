@@ -5,12 +5,12 @@
 """Review a week of described alerts against the pictures they were about. Guide: docs/described-tuning.md.
 
   tune_described.py review DESCRIPTIONS.jsonl OUTDIR [--reports REPORTS.jsonl] [--days 7] [--sample 15]
-  tune_described.py fetch OUTDIR [--before 25] [--after 3]
+  tune_described.py fetch OUTDIR [--before 12] [--after 12]
   tune_described.py ask SETTINGS.yaml VIEW OUTDIR/ch5 [--trigger Person]
 
 review (free) reads Home Assistant's /config/reolink_descriptions.jsonl (and reolink_reports.jsonl, the
 clips flagged on the card) and writes OUTDIR/report.md: per channel, how often it said what, every
-flagged clip, and a folder per moment to check (all flagged ones, plus an even sample of the rest).
+flagged clip, and a folder per moment to check (all flagged ones and boxed alerts, an even sample of the rest).
 fetch (free) fills each folder with the recording's keyframes around that moment, through the
 integration's reolink.save_keyframes: needs HA_URL and HA_TOKEN (a long-lived token) and HA_SSH (to copy
 the pictures off the host). ask (PAID: one model call per moment, GEMINI_API_KEY set, not counted against
@@ -25,6 +25,7 @@ import subprocess
 import sys
 import urllib.request
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -36,6 +37,7 @@ import describe  # noqa: E402
 from describe import _describe, ask as model_ask, named, views  # noqa: E402
 
 HOST_CACHE = os.environ.get("HA_CACHE_DIR", "/opt/homeassistant/cache")  # the container's /cache, on the host
+AT_ONCE = 3  # moments fetched side by side
 # Times are shown in the house's zone, which this computer may not share (HOUSE_TZ, e.g. America/Chicago).
 TZ = ZoneInfo(os.environ["HOUSE_TZ"]) if os.environ.get("HOUSE_TZ") else None
 # Which trigger a sentence came from, read from its words when the record has no "why" (before 2026-12-04).
@@ -78,7 +80,8 @@ def review(args):
     for ch in sorted({r["ch"] for r in rows}):
         mine = [r for r in rows if r["ch"] == ch]
         counts = Counter(kind(r["text"]) for r in mine)
-        lines += [f"## Channel {ch}: {len(mine)} sentences", "",
+        seen_by = sorted({(r.get("why") or {}).get("view") for r in mine} - {None})
+        lines += [f"## Channel {ch} ({', '.join(seen_by) or 'no view named'}): {len(mine)} sentences", "",
                   ", ".join(f"{k} {n} ({n / len(mine):.0%})" for k, n in counts.most_common()), "",
                   "Most said:", ""] + [f"- {n}× {t}" for t, n in Counter(r["text"] for r in mine).most_common(8)] + [""]
         quiet = Counter(why(r) for r in silent if r["ch"] == ch)
@@ -95,6 +98,8 @@ def review(args):
         for ev, n in Counter(r["event"] for r in boxed).most_common():
             when = ", ".join(f"{datetime.fromtimestamp(r['t'], TZ):%a %m-%d %H:%M}" for r in boxed if r["event"] == ev)
             lines += [f"- {n}× {ev}: {when}"]
+        for r in boxed:
+            moment(out, r, None)
         lines.append("")
     if flags:
         lines += ["## Flagged on the card", "", "| When | Camera | Said | Shown | Notes |", "|---|---|---|---|---|"]
@@ -125,11 +130,12 @@ def why(r):
 
 
 def moment(out, r, notes):
-    d = out / f"ch{r['ch']}" / (("flagged-" if notes is not None else "") + f"{datetime.fromtimestamp(r['t'], TZ):%m%d-%H%M%S}")
+    prefix = "box-" if r.get("event") else "flagged-" if notes is not None else ""
+    d = out / f"ch{r['ch']}" / (prefix + f"{datetime.fromtimestamp(r['t'], TZ):%m%d-%H%M%S}")
     d.mkdir(parents=True, exist_ok=True)
     kind_ = (r.get("why") or {}).get("kind")
     trigger = kind_.capitalize() if kind_ in ("person", "vehicle", "animal") else \
-        next(name for name, pattern in TRIGGERS if re.search(pattern, r["text"].lower()))
+        next((name for name, pattern in TRIGGERS if re.search(pattern, r["text"].lower())), "Person")
     (d / "said.json").write_text(json.dumps({**r, "trigger": trigger, "notes": notes or []}, indent=1))
 
 
@@ -137,10 +143,11 @@ def fetch(args):
     url, token, ssh = (os.environ.get(k) for k in ("HA_URL", "HA_TOKEN", "HA_SSH"))
     if not (url and token and ssh):
         sys.exit("fetch: set HA_URL, HA_TOKEN (a long-lived token from your Home Assistant profile) and HA_SSH")
-    for said in sorted(args.outdir.glob("ch*/*/said.json")):
+
+    def one(said):
         d, r = said.parent, json.loads(said.read_text())
         if any(d.glob("k*.jpg")):
-            continue
+            return
         # A flag marks where the viewer was in the recording, so it looks either side of it.
         t = datetime.fromtimestamp(r["t"]).astimezone()
         before, after = r.get("before", args.before), r.get("after", args.after)
@@ -155,13 +162,16 @@ def fetch(args):
         except Exception as err:  # an expired recording is common: note it and carry on
             (d / "no-pictures.txt").write_text(f"{err}\n")
             print(f"{d.name}: no pictures ({err})", file=sys.stderr)
-            continue
-        # The service reuses one folder per channel, so copy each call's pictures before the next.
+            return
         host = [f.replace("/cache", HOST_CACHE, 1) for f in files]
         subprocess.run(["scp", "-q", *(f"{ssh}:{f}" for f in host), str(d)], check=True)
         for i, f in enumerate(sorted(d.glob("*.jpg"))):
             f.rename(d / f"k{i:02d}.jpg")
         print(f"{d.parent.name}/{d.name}: {len(files)} pictures", file=sys.stderr)
+
+    # Few at a time: downloads take turns on the host's one NVR connection, which live alerts use too.
+    with ThreadPoolExecutor(AT_ONCE) as pool:
+        list(pool.map(one, sorted(args.outdir.glob("ch*/*/said.json"))))
 
 
 def ask(args):
@@ -176,7 +186,7 @@ def ask(args):
     for said in sorted(args.chdir.glob("*/said.json")):
         d, r = said.parent, json.loads(said.read_text())
         files = sorted(str(f) for f in d.glob("k*.jpg"))
-        if not files:
+        if not files or r.get("event"):  # a box's alert has its own question: docs/box-tuning.md
             continue
         text, _, answers, *_ = _describe(settings, args.view, args.trigger or r["trigger"], files, model_ask, None)
         # Live alerts fall back to plain wording when the model fails; a review must not pass that off as an answer.
@@ -212,8 +222,8 @@ def main():
     r.add_argument("--sample", type=int, default=15, help="moments to check per channel, besides flagged ones")
     f = sub.add_parser("fetch")
     f.add_argument("outdir", type=Path)
-    f.add_argument("--before", type=int, default=25, help="seconds of recording before the sentence was written")
-    f.add_argument("--after", type=int, default=3)
+    f.add_argument("--before", type=int, default=12, help="seconds of recording before the detection")
+    f.add_argument("--after", type=int, default=12, help="and after it, which is when the alert looks (the view's watch)")
     a = sub.add_parser("ask")
     a.add_argument("settings", type=Path)
     a.add_argument("view")
