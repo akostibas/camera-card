@@ -68,7 +68,10 @@ def _recording(entry_id: str, ch: int, stream: str, f, said_path: Path) -> dict:
 
 
 class RecordingsView(HomeAssistantView):
-    """GET /api/reolink/recordings?from=YYYY-MM-DD&to=YYYY-MM-DD[&channels=0,5]: every recording, oldest first."""
+    """GET /api/reolink/recordings?from=YYYY-MM-DD&to=YYYY-MM-DD[&channels=0,5][&fresh=1]: every recording, oldest first.
+
+    fresh=1 waits for the NVR's list of today (1-5s a channel), where the last one can be half an hour old (#26).
+    """
 
     requires_auth = True
     url = "/api/reolink/recordings"
@@ -102,7 +105,8 @@ class RecordingsView(HomeAssistantView):
                 if day < OLDEST_DAY.get((entry.entry_id, ch), dt.date.min):
                     continue  # the NVR has overwritten it; searching would only cost an NVR round trip
                 try:
-                    files = await source._async_day_vods(entry.entry_id, ch, WARM_STREAM, day.year, day.month, day.day)
+                    files = await source._async_day_vods(entry.entry_id, ch, WARM_STREAM, day.year, day.month, day.day,
+                                                          fresh="fresh" in request.query)
                 except Exception as err:  # noqa: BLE001 - incl. baichuan_vod_type's RuntimeError on a failed tag search
                     _LOGGER.warning("Recordings for ch %s on %s failed: %s", ch, day, err)
                     return web.Response(status=HTTPStatus.BAD_GATEWAY, text=str(err))

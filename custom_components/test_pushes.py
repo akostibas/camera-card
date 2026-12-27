@@ -10,6 +10,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -398,7 +399,8 @@ async def main(part: str) -> None:
             clocks[0].lull = 3
             got = await fire("binary_sensor.yard_person", 15)
             assert [n for n, _ in got] == ["verdict", "app", "keep"], got
-            assert got[1][1]["data"]["url"] == "/cams/0?live=camera.yard_fluent"
+            page, _, sent = got[1][1]["data"]["url"].partition("&at=")
+            assert page == "/cams/0?live=camera.yard_fluent" and 0 <= time.time() - int(sent) < 20, "and when it happened (#26)"
             assert await fire("binary_sensor.yard_person", 0.5) == [], "the person flickered: the same visit"
             assert await fire("binary_sensor.yard_person", 0.5) == [], "and again: it keeps the visit going"
             got = await fire("binary_sensor.yard_motion", 15)

@@ -52,7 +52,8 @@ entities: {0: camera.garage_fluent}
 ```
 
 To link straight to a camera's live view, add `?live=<camera entity>` to the dashboard URL, e.g.
-`homeassistant://navigate/dashboard-cameras/0?live=camera.backyard_fluent`.
+`homeassistant://navigate/dashboard-cameras/0?live=camera.backyard_fluent`. Add `&at=<epoch seconds>` for a
+link about something that happened then: opened more than 5 minutes later, it plays that recording instead.
 
 The card is two files served side by side: `card/camera-card.js` and `card/hls.min.js`, the clip
 player for browsers other than Safari.
