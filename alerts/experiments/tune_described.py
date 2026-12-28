@@ -5,12 +5,15 @@
 """Review a week of described alerts against the pictures they were about. Guide: docs/described-tuning.md.
 
   tune_described.py review DESCRIPTIONS.jsonl OUTDIR [--reports REPORTS.jsonl] [--days 7] [--sample 15]
+  tune_described.py silenced DESCRIPTIONS.jsonl OUTDIR --since 2026-12-27 [--sampled VIEW ...] [--sample 15]
   tune_described.py fetch OUTDIR [--before 12] [--after 12]
   tune_described.py ask SETTINGS.yaml VIEW OUTDIR/ch5 [--trigger Person]
 
 review (free) reads Home Assistant's /config/reolink_descriptions.jsonl (and reolink_reports.jsonl, the
 clips flagged on the card) and writes OUTDIR/report.md: per channel, how often it said what, every
 flagged clip, and a folder per moment to check (all flagged ones and boxed alerts, an even sample of the rest).
+silenced (free) does the same for the alerts kept off phones because the AI was sure nothing was there: a
+folder for every one since a date, or an even sample for the views named with --sampled.
 fetch (free) fills each folder with the recording's keyframes around that moment, through the
 integration's reolink.save_keyframes: needs HA_URL and HA_TOKEN (a long-lived token) and HA_SSH (to copy
 the pictures off the host). ask (PAID: one model call per moment, GEMINI_API_KEY set, not counted against
@@ -56,8 +59,16 @@ def kind(text):
     return "described"
 
 
+def read(path):
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+def evenly(rows, n):
+    return rows if len(rows) <= n else [rows[i * len(rows) // n] for i in range(n)]
+
+
 def review(args):
-    everything = [json.loads(line) for line in args.descriptions.read_text().splitlines() if line.strip()]
+    everything = read(args.descriptions)
     newest = max(r["t"] for r in everything)
     since = newest - args.days * 86400
     week = [r for r in everything if r["t"] >= since]
@@ -88,8 +99,7 @@ def review(args):
         if quiet:
             lines += [f"Also {sum(quiet.values())} detections that wrote nothing:", ""] + \
                      [f"- {n}× {w}" for w, n in quiet.most_common(8)] + [""]
-        picks = mine[:: max(1, len(mine) // args.sample)][: args.sample]
-        for r in picks:
+        for r in evenly(mine, args.sample):
             moment(out, r, None)
     # A boxed view's alerts are records with an "event" and no sentence; every one is worth a look.
     boxed = [r for r in silent if r.get("event")]
@@ -122,6 +132,29 @@ def review(args):
     print(out / "report.md")
 
 
+def silenced(args):
+    since = datetime.fromisoformat(args.since).replace(tzinfo=TZ).timestamp()
+    views_ = {}
+    for r in sorted(read(args.descriptions), key=lambda r: r["t"]):
+        if r["t"] >= since and (r.get("why") or {}).get("alert") == "nothing":
+            views_.setdefault(r["why"]["view"], []).append(r)
+    if unknown := set(args.sampled) - set(views_):
+        print(f"silenced: nothing from {', '.join(sorted(unknown))} since {args.since}", file=sys.stderr)
+    args.outdir.mkdir(parents=True, exist_ok=True)
+    lines = [f"# Alerts silenced since {args.since}: was anyone, or any animal, really there?", ""]
+    for view, mine in sorted(views_.items()):
+        picks = evenly(mine, args.sample) if view in args.sampled else mine
+        lines += [f"## {view} (channel {mine[0]['ch']}): {len(mine)} silenced, {len(picks)} to check", ""]
+        for r in picks:
+            d = moment(args.outdir, r, None)
+            lines.append(f"- [ ] {datetime.fromtimestamp(r['t'], TZ):%a %m-%d %H:%M:%S} {r['why']['kind']}: {d.relative_to(args.outdir)}")
+        lines.append("")
+    if not views_:
+        lines.append("None.")
+    (args.outdir / "silenced.md").write_text("\n".join(lines) + "\n")
+    print(args.outdir / "silenced.md")
+
+
 def why(r):
     w = r.get("why") or {}
     if "box" in w:
@@ -137,6 +170,7 @@ def moment(out, r, notes):
     trigger = kind_.capitalize() if kind_ in ("person", "vehicle", "animal") else \
         next((name for name, pattern in TRIGGERS if re.search(pattern, r["text"].lower())), "Person")
     (d / "said.json").write_text(json.dumps({**r, "trigger": trigger, "notes": notes or []}, indent=1))
+    return d
 
 
 def fetch(args):
@@ -220,6 +254,12 @@ def main():
     r.add_argument("--reports", type=Path)
     r.add_argument("--days", type=int, default=7)
     r.add_argument("--sample", type=int, default=15, help="moments to check per channel, besides flagged ones")
+    s = sub.add_parser("silenced")
+    s.add_argument("descriptions", type=Path)
+    s.add_argument("outdir", type=Path)
+    s.add_argument("--since", required=True, metavar="YYYY-MM-DD", help="the day of the last round, so none is skipped")
+    s.add_argument("--sampled", nargs="*", default=[], metavar="VIEW", help="views that fire on nothing too often to check every one")
+    s.add_argument("--sample", type=int, default=15, help="how many to check from each of those")
     f = sub.add_parser("fetch")
     f.add_argument("outdir", type=Path)
     f.add_argument("--before", type=int, default=12, help="seconds of recording before the detection")
@@ -230,7 +270,7 @@ def main():
     a.add_argument("chdir", type=Path, help="one channel's folder from review, e.g. OUTDIR/ch5")
     a.add_argument("--trigger", help="override the trigger read from each sentence")
     args = p.parse_args()
-    {"review": review, "fetch": fetch, "ask": ask}[args.cmd](args)
+    {"review": review, "silenced": silenced, "fetch": fetch, "ask": ask}[args.cmd](args)
 
 
 if __name__ == "__main__":

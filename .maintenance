@@ -8,3 +8,7 @@ clip-reports | 14d | 2026-12-17 | bin/testdata reports; for each flag, find out 
 # Weekly until 2026-12-27, while the described views settled. A round reviews the last 7 days, not all 61.
 # Before 2026-12-11 this was tracked in family-infra (its last weekly round: 2026-12-03).
 described-tuning | 61d | 2026-12-27 | follow docs/described-tuning.md on cherry's alert records, then docs/box-tuning.md for every boxed alert the review lists (the mailbox); add a dated entry to family-infra's docs/logs/camera-alert-tuning.md (never here: it names the household, and this repo is public)
+# An alert the AI is sure is about nothing stays off phones (camera-card#78), so nobody hears about a wrong one: look for them.
+# Temporary: 4 rounds in a row with no real person or animal silenced, then remove this and run it within described-tuning.
+# A miss is a bug to file, and restarts the count. Clean rounds so far: 0 of 4 (silencing began 2026-12-27).
+silenced-alerts | 7d | 2026-12-27 | follow "Check what was silenced" in docs/described-tuning.md on cherry's alert records, from this line's last-done date; update the count above; add a dated entry to family-infra's docs/logs/camera-alert-tuning.md (never here)
