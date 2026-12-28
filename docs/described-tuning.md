@@ -97,6 +97,23 @@ there, add a case to `alerts/test_message.py` (free to run), and release.
 Keep a dated note of what you found and changed. It is how the next round knows which bars were
 settled by evidence and which are still guesses. Keep it with your settings, not in this repo.
 
+## Check what was silenced (free)
+
+Alerts the AI is sure are about nothing stay off phones, so a real person silenced by mistake goes
+unnoticed unless someone looks. List every one since the last round, then fetch their pictures as in step 2:
+
+```sh
+uv run alerts/experiments/tune_described.py silenced descriptions.jsonl silenced/ --since 2026-12-27
+```
+
+Tick off `silenced/silenced.md` by eye: was a person or animal there at any point? Look before the
+detection too, where someone quick is most often seen. Don't ask the model, since it's what is being checked.
+
+- **Check every one outdoors.** `--sampled VIEW` checks an even sample of 15 instead: only for an
+  indoor view that fires on nothing all day.
+- **One with no pictures isn't a clean one.** Say how many there were in the log.
+- **A miss is a bug.** File it without household details, and import the clip with `bin/testdata`.
+
 ## Caveats
 
 - **The pictures are a guess at the moment, not the pictures the alert saw.** The file keeps when the
