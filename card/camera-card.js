@@ -19,6 +19,7 @@ const I = {
   cal: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
   chev: '<path d="M9 6l6 6-6 6"/>',
   doorbell: '<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>',
+  wait: '<path d="M6 3h12M6 21h12M7.5 3v3.5L12 12l4.5-5.5V3M7.5 21v-3.5L12 12l4.5 5.5V21"/>',
   clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
   snd: '<path d="M4 9.5h3.5L12 5v14l-4.5-4.5H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/>',
   mute: '<path d="M4 9.5h3.5L12 5v14l-4.5-4.5H4z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/>',
@@ -116,6 +117,7 @@ svg.f{fill:currentColor;stroke:none}
 .chev{color:var(--mut);transition:transform .2s}
 .burst.open .chev{transform:rotate(90deg)}
 .kids{background:var(--cell2)}
+.sw b svg{width:11px;height:11px;display:block;margin:2px 0}
 .kids .row{padding-left:28px;min-height:48px}
 .kids .sw{width:59px;height:33px}
 .untg{margin-top:6px;font-size:12.5px;color:var(--acc);padding:4px 0}
@@ -445,6 +447,8 @@ function near(by, e) {
 }
 // What the AI saw where it looks at every motion (#63): a clip is filed under that too, whatever set the camera off
 const sawOf = (notes) => notes.flatMap((n) => n.why?.saw || []);
+const wordsOf = (notes) => ({ notes, said: [...new Set(notes.filter((n) => n.text).map((n) => n.text))], events: [...new Set(notes.filter((n) => n.event).map((n) => n.event))] });
+const noted = (notes) => (notes || []).map((n) => ({ ...n, t: n.t * 1000 }));
 function moments(e, dets) {
   const ms = [], last = {};
   for (const d of dets.filter((x) => x.ch === e.cam && x.start < e.end && x.end > e.start)) {
@@ -460,10 +464,17 @@ function moments(e, dets) {
   }
   return ms.map((m) => {
     const { notes } = m;
-    return { ...e, key: `${e.cam}:${m.at}:${m.kind}`, at: m.at, until: Math.min(m.until, e.end), split: true, tags: [...new Set([m.kind, ...sawOf(notes)])].sort(), notes,
-      said: [...new Set(notes.filter((n) => n.text).map((n) => n.text))], events: [...new Set(notes.filter((n) => n.event).map((n) => n.event))] };
+    return { ...e, key: `${e.cam}:${m.at}:${m.kind}`, at: m.at, until: Math.min(m.until, e.end), split: true, tags: [...new Set([m.kind, ...sawOf(notes)])].sort(), ...wordsOf(notes) };
   });
 }
+// Alerts no recording holds yet (#77), as rows of their own until one does. A recording takes the notes from
+// up to 5 s before it to its end (LEAD in descriptions.py), so an alert is always in one place or the other.
+const waitingOf = (alerts, recs) => alerts.map((a) => ({ ...a, at: a.t * 1000 }))
+  .filter(({ ch, at }) => !recs.some((r) => r.cam === ch && r.start - 5000 <= at && at < r.end))
+  .map(({ ch, at, picture, notes: ns }) => {
+    const notes = noted(ns), kinds = notes.map((n) => n.why?.kind).filter((k) => k && k !== 'motion');
+    return { key: `${ch}:${at}:waiting`, cam: ch, start: at, end: at, at, until: at, split: true, waiting: picture, tags: [...new Set([...kinds, ...sawOf(notes)])].sort(), ...wordsOf(notes) };
+  });
 // Why a moment was or wasn't alerted and described (#24), from the notes the integration keeps: per view, lines.
 const ONE = { person: 'person', vehicle: 'car', animal: 'animal', doorbell: 'doorbell', motion: 'motion' };
 const SETTINGS_DESC = 'Settings › Descriptions';
@@ -547,18 +558,21 @@ function mount(host, config) {
   root.innerHTML = `<style>${STYLE}</style>${HTML}`;
   const $ = (s) => root.querySelector(s);
   const api = (path) => Promise.race([host.hass.callApi('GET', path), new Promise((_, no) => setTimeout(() => no(new Error('timed out')), 15000))]);
-  const S = { cams: [], recs: new Map(), dets: new Map(), byId: new Map(), hidden: [], loaded: -1, oldest: 0, showHidden: false, groups: [], views: [], pick: new Set(), tags: new Set(), view: { mode: 'grid' }, speed: 1, all: [], next: 0, quiet: null, open: new Set(), seeking: false, playSeq: 0, gen: 0, muted: true };
+  const S = { cams: [], recs: new Map(), dets: new Map(), byId: new Map(), alerts: new Map(), asked: 0, hidden: [], loaded: -1, oldest: 0, showHidden: false, groups: [], views: [], pick: new Set(), tags: new Set(), view: { mode: 'grid' }, speed: 1, all: [], next: 0, quiet: null, open: new Set(), seeking: false, playSeq: 0, gen: 0, muted: true };
   const cam = {};
   const camDot = (ch) => PALETTE[S.cams.findIndex((c) => c.ch === ch) % PALETTE.length];
 
   // ---- data
   const toRec = (r) => {
-    const notes = (r.notes || []).map((n) => ({ ...n, t: n.t * 1000 }));
-    return { id: r.id, cam: r.ch, start: Date.parse(r.start), end: Date.parse(r.end), tags: [...new Set([...r.tags, ...sawOf(notes)])].sort(), untagged: r.untagged, notes,
-      said: [...new Set(notes.filter((n) => n.text).map((n) => n.text))], events: [...new Set(notes.filter((n) => n.event).map((n) => n.event))] };
+    const notes = noted(r.notes);
+    return { id: r.id, cam: r.ch, start: Date.parse(r.start), end: Date.parse(r.end), tags: [...new Set([...r.tags, ...sawOf(notes)])].sort(), untagged: r.untagged, ...wordsOf(notes) };
   };
-  // Home Assistant's history of each camera's detections (#48), kept as far back as its recorder keeps them
-  const takeDets = (j) => { for (const d of j.detections || []) S.dets.set(`${d.ch}|${d.kind}|${d.start}`, { ...d, start: d.start * 1000, end: d.end * 1000 }); };
+  // Home Assistant's history of each camera's detections (#48), kept as far back as its recorder keeps them, and
+  // the last two days' alerts
+  const takeDets = (j) => {
+    for (const d of j.detections || []) S.dets.set(`${d.ch}|${d.kind}|${d.start}`, { ...d, start: d.start * 1000, end: d.end * 1000 });
+    for (const a of j.alerts || []) S.alerts.set(`${a.ch}|${a.t}`, a);
+  };
   async function fetchDays(newest, oldest) { // day indexes, inclusive
     const j = await api(`reolink/recordings?from=${iso(dayStart(oldest))}&to=${iso(dayStart(newest))}`);
     return j;
@@ -577,8 +591,8 @@ function mount(host, config) {
   function filter() {
     const ids = S.pick.size ? S.pick : new Set(S.cams.map((c) => c.ch));
     const dets = detIndex(S.dets.values());
-    const events = merge([...S.recs.values()].filter((c) => ids.has(c.cam)).sort((a, b) => a.start - b.start))
-      .flatMap((e) => moments(e, near(dets, e))).sort((a, b) => a.at - b.at);
+    const recs = [...S.recs.values()].filter((c) => ids.has(c.cam)).sort((a, b) => a.start - b.start);
+    const events = [...merge(recs).flatMap((e) => moments(e, near(dets, e))), ...waitingOf([...S.alerts.values()].filter((a) => ids.has(a.ch)), recs)].sort((a, b) => a.at - b.at);
     S.byId = new Map(events.map((e) => [e.key, e]));
     // A kind chip asks for those clips, so it overrides the settings; otherwise the settings hide what they hide.
     const fd = feedOf(S.groups), hush = hushOf(S.groups);
@@ -628,6 +642,7 @@ function mount(host, config) {
     const inDay = S.all.filter((c) => c.at >= a && c.at < b);
     const runs = [], last = {};
     for (const c of inDay) {
+      if (c.waiting) { runs.push([c]); continue; } // on its own, so a burst can't hide it
       const r = last[c.cam], p = r && r[r.length - 1];
       if (p && len(p) < 120 && len(c) < 120 && c.at - p.until < MIN) r.push(c);
       else runs.push(last[c.cam] = [c]);
@@ -658,7 +673,7 @@ function mount(host, config) {
           let url = stillUrls.get(key);
           if (url) { stillUrls.delete(key); stillUrls.set(key, url); } // most recently used last
           else {
-            const r = await host.hass.fetchWithAuth(`/api/reolink/still/${key}`);
+            const r = await host.hass.fetchWithAuth(`/api/reolink/${key}`);
             if (!r.ok) throw new Error(r.status);
             url = URL.createObjectURL(await r.blob());
             stillUrls.set(key, url);
@@ -669,19 +684,20 @@ function mount(host, config) {
       })();
     }
   }
-  const stillKey = (c) => `${c.cam}/${c.split ? Math.floor(c.at / 1000) + 1 : Math.floor(c.start / 1000) + Math.min(3, Math.floor(len(c) / 2))}`;
+  const stillKey = (c) => c.waiting ? `alert-picture/${c.waiting}` : `still/${c.cam}/${c.split ? Math.floor(c.at / 1000) + 1 : Math.floor(c.start / 1000) + Math.min(3, Math.floor(len(c) / 2))}`;
 
   // ---- feed rendering
   const feed = $('#feed'), more = $('#more');
-  const stillHTML = (c, badge, cls = '') => `<span class="sw ${cls}" data-still="${stillKey(c)}"><b>${badge}</b></span>`;
+  const stillHTML = (c, badge, cls = '') => `<span class="sw ${cls}" data-still="${stillKey(c)}">${badge && `<b>${badge}</b>`}</span>`;
   // A camera's name, or on a camera seen as several views, the view's (the street, rather than the doorbell)
   const vname = (v) => S.views.filter((x) => x.ch === v.ch).length > 1 ? v.name : cam[v.ch].short;
   function rowHTML(c) {
     const v = c.box?.view || viewOf(S.views, c.cam, ordered(c.tags)[0] || 'motion');
     const camName = S.pick.size !== 1 ? `<span class="cn"><span class="cd" style="background:${camDot(c.cam)}"></span>${esc(v ? vname(v) : cam[c.cam].short)}</span>` : '';
-    const sub = [at(c.at, !c.split && len(c) >= 300 && c.end), ago(c.at)].filter(Boolean).join(' · ');
+    const soon = Date.now() - c.at < FRESH; // by then the recorder has listed it, if there is one
+    const sub = [at(c.at, !c.split && len(c) >= 300 && c.end), c.waiting ? (soon ? 'recording on its way' : 'no recording') : ago(c.at)].filter(Boolean).join(' · ');
     return `<div class="rw"><button class="row" data-play="${c.key}" data-t="${c.at}" aria-label="${esc(label(c))} ${esc(cam[c.cam].name)} ${at(c.at)}">
-      ${stillHTML(c, short(len(c)))}
+      ${stillHTML(c, c.waiting ? (soon ? svg('wait') : '') : short(len(c)))}
       <span class="tx"><span class="t1">${icons(c)}<span class="sd">${esc(label(c))}</span></span><span class="t2">${camName ? camName + ' · ' : ''}${sub}</span></span></button>`
       + `<button class="ri" data-why="${c.key}" aria-label="Why this was or wasn’t alerted">${svg('info')}</button></div>`;
   }
@@ -763,7 +779,7 @@ function mount(host, config) {
   }
   // What a camera saw at t: of the recordings running then, the moment that began nearest it. The recorder's
   // clock and Home Assistant's can be seconds apart.
-  const momentAt = (ch, t) => [...S.byId.values()].filter((c) => c.cam === ch && c.start - 10000 <= t && t <= c.end + 10000)
+  const momentAt = (ch, t) => [...S.byId.values()].filter((c) => c.cam === ch && !c.waiting && c.start - 10000 <= t && t <= c.end + 10000)
     .sort((a, b) => Math.abs(a.at - t) - Math.abs(b.at - t))[0];
   // An alert opened late (#26): its recording from that moment, or live view when there is none
   async function openMoment(ch, t) {
@@ -788,7 +804,7 @@ function mount(host, config) {
       c = momentAt(ch, t);
     }
     if (c) playClip(c, t);
-    else { goLive(ch); toast(failed ? `Couldn't look for the recording (${failed})` : `No recording from ${kept ? dayName(i) : wmd(t)}, ${at(t)}`, 6000); }
+    else { goLive(ch); toast(failed ? `Couldn't look for the recording (${failed})` : Date.now() - t < FRESH ? "Its recording isn't ready yet" : `No recording from ${kept ? dayName(i) : wmd(t)}, ${at(t)}`, 6000); }
     const my = S.playSeq;
     await list();
     if (my !== S.playSeq) return;
@@ -819,8 +835,9 @@ function mount(host, config) {
     await rebuild();
   }
   async function refreshToday() {
+    S.asked = Date.now();
     const j = await api(`reolink/recordings?from=${iso(dayStart(0))}`);
-    const sig = j.recordings.map((r) => r.id).join() + '|' + (j.detections || []).length + '|' + Math.floor(Date.now() / (5 * MIN));
+    const sig = j.recordings.map((r) => r.id).join() + '|' + (j.detections || []).length + '|' + (j.alerts || []).length + '|' + Math.floor(Date.now() / (5 * MIN));
     if (sig === S.todaySig) return;
     S.todaySig = sig;
     const t0 = dayStart(0);
@@ -888,7 +905,8 @@ function mount(host, config) {
     const w = e.target.closest('[data-why]');
     if (w) return showWhy(S.byId.get(w.dataset.why));
     const p = e.target.closest('[data-play]');
-    if (p) playClip(S.byId.get(p.dataset.play));
+    const c = p && S.byId.get(p.dataset.play);
+    if (c) c.waiting ? openMoment(c.cam, c.at) : playClip(c);
   });
   // ---- why a moment was or wasn't alerted and described (#24)
   const winfo = $('#winfo');
@@ -966,9 +984,9 @@ function mount(host, config) {
   function showGrid() { ++S.playSeq; vid.pause(); unload(); S.view = { mode: 'grid' }; draw(); markPlaying(); }
   function step(dir) {
     const v = S.view;
-    if (v.mode === 'live') { const mine = S.all.filter((c) => c.cam === v.cam); return playClip(mine[mine.length - 1]); }
+    if (v.mode === 'live') { const mine = S.all.filter((c) => c.cam === v.cam && !c.waiting); return playClip(mine[mine.length - 1]); }
     const st = v.clip.at;
-    const c = dir > 0 ? S.all.find((x) => x.at > st) : S.all.findLast((x) => x.at < st);
+    const c = dir > 0 ? S.all.find((x) => x.at > st && !x.waiting) : S.all.findLast((x) => x.at < st && !x.waiting);
     if (c) playClip(c);
   }
   const skipBy = () => len(S.view.clip) > 600 ? 300 : 10;
@@ -1590,6 +1608,7 @@ function mount(host, config) {
     more.className = 'end'; more.textContent = 'Loading…';
     let j;
     const prefs = api('reolink/prefs').catch(() => null); // an older integration has none: everything shows
+    S.asked = Date.now();
     try { j = await fetchDays(0, 0); } catch (e) { more.textContent = `Couldn't reach the cameras (${errText(e)}).`; return; }
     const ents = host.hass.entities || {}, devs = host.hass.devices || {};
     for (const c of j.cameras) {
@@ -1636,7 +1655,11 @@ function mount(host, config) {
       u.searchParams.delete('live'); u.searchParams.delete('at'); history.replaceState(history.state, '', u);
       const c = S.cams.find((c) => cam[c.ch].entity === e);
       if (!c) return;
-      if (!t || Date.now() - t < FRESH) return goLive(c.ch);
+      if (!t || Date.now() - t < FRESH) {
+        goLive(c.ch);
+        if (Date.now() - S.asked > 3000) refreshToday().catch(() => {}); // already open: its list may be from before the alert
+        return;
+      }
       newDay();
       openMoment(c.ch, t);
     };

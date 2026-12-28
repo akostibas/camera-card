@@ -18,8 +18,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from homeassistant.core import HomeAssistant, SupportsResponse  # noqa: E402
 from homeassistant.helpers import entity_registry as er  # noqa: E402
+from homeassistant.util import dt as dt_util  # noqa: E402
 
-from custom_components.reolink import alert_frames, prefs, pushes  # noqa: E402
+from custom_components.reolink import alert_frames, media_source, prefs, pushes  # noqa: E402
 
 SETTINGS = """
 dashboard: cams/0
@@ -74,7 +75,16 @@ async def main(part: str) -> None:
         api = SimpleNamespace(channels=[1, 2, 5], is_nvr=True, supported=lambda ch, f: True, camera_uid=lambda ch: f"UID{ch}",
                               camera_name=lambda ch: {1: "Yard", 2: "Attic", 5: "Doorbell"}[ch], get_snapshot=snapshot,
                               ai_supported=lambda ch, t: True, is_doorbell=lambda ch: ch == 5)
-        entry = SimpleNamespace(runtime_data=SimpleNamespace(host=SimpleNamespace(unique_id="NVR", api=api)),
+        listed: list = []
+
+        async def request_vod_files(ch, since, end, **kwargs):  # the NVR's list of a day's recordings
+            listed.append((ch, since.date()))
+            await asyncio.sleep(0.05)
+            return None, []
+        api.request_vod_files = request_vod_files
+        media_source.get_host = lambda hass, entry_id: entry.runtime_data.host
+        media_source.ALERT_LISTED = 0
+        entry = SimpleNamespace(entry_id="nvr", runtime_data=SimpleNamespace(host=SimpleNamespace(unique_id="NVR", api=api)),
                                 async_create_background_task=lambda hass, coro, name: hass.async_create_background_task(coro, name),
                                 async_on_unload=lambda f: None)
         ids = {("binary_sensor", "NVR_UID5_visitor"): "binary_sensor.door_visitor",
@@ -397,12 +407,21 @@ async def main(part: str) -> None:
             # One visit, one alert (#65): a view's kind alerts again only after 3 quiet seconds here
             assert clocks[0].lull == 0, "the house's cooldown, from the settings"
             clocks[0].lull = 3
+            await asyncio.sleep(0.2)
+            listed.clear()
             got = await fire("binary_sensor.yard_person", 15)
             assert [n for n, _ in got] == ["verdict", "app", "keep"], got
+            await asyncio.sleep(0.2)
             page, _, sent = got[1][1]["data"]["url"].partition("&at=")
             assert page == "/cams/0?live=camera.yard_fluent" and 0 <= time.time() - int(sent) < 20, "and when it happened (#26)"
+            assert listed == [(1, dt_util.now().date())], "the alert's recording is listed for whoever opens it late (#77)"
+            listed.clear()
             assert await fire("binary_sensor.yard_person", 0.5) == [], "the person flickered: the same visit"
             assert await fire("binary_sensor.yard_person", 0.5) == [], "and again: it keeps the visit going"
+            assert listed == [], "no alert, nothing asked of the NVR"
+            at = dt_util.utcnow()
+            await asyncio.gather(*(media_source.async_list_soon(hass, "nvr", 1, at) for _ in range(3)))
+            assert len(listed) == 1, "an alert sent to several people asks once"
             got = await fire("binary_sensor.yard_motion", 15)
             assert [n for n, _ in got] == ["app", "keep"], ("another kind: its own clock", got)
             await asyncio.sleep(3.2)  # quiet

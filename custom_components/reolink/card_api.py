@@ -22,8 +22,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
-from .pushes import PICTURES
-from .descriptions import FILE as SAID_FILE, notes
+from .pushes import KEEP_PICTURES, PICTURES, picture_name
+from .descriptions import FILE as SAID_FILE, alerted, notes
 from .util import get_host
 
 _LOGGER = logging.getLogger(__name__)
@@ -43,6 +43,12 @@ def _recordings(entry_id: str, stream: str, pairs: list, said_path: Path) -> lis
     # a day's search also returns the previous day's late clips
     unique = {(ch, f.start_time_id, f.end_time_id): (ch, f) for ch, f in pairs}
     return [_recording(entry_id, ch, stream, f, said_path) for ch, f in sorted(unique.values(), key=lambda p: p[1].start_time_id)]
+
+
+def _alerts(said_path: Path, chans: list[int], start: float, end: float) -> list[dict]:
+    """Alerts sent while their pictures are still kept: the card lists one whose recording isn't there yet (#77)."""
+    start = max(start, time.time() - KEEP_PICTURES)
+    return [a | {"picture": picture_name(a["view"], a["t"])} for ch in chans for a in alerted(said_path, ch, start, end)]
 
 
 def _local(t: dt.datetime) -> str:
@@ -113,14 +119,16 @@ class RecordingsView(HomeAssistantView):
                 pairs.extend((ch, f) for f in files)
             day += dt.timedelta(days=1)
         # building ~500 rows a day is ~0.5 s for a month on the Pi: off the event loop
-        out = await self.hass.async_add_executor_job(_recordings, entry.entry_id, WARM_STREAM, pairs, Path(self.hass.config.path(SAID_FILE)))
+        said = Path(self.hass.config.path(SAID_FILE))
+        out = await self.hass.async_add_executor_job(_recordings, entry.entry_id, WARM_STREAM, pairs, said)
         cams = [{"ch": ch, "name": host.api.camera_name(ch),
                  "oldest": str(d) if (d := OLDEST_DAY.get((entry.entry_id, ch))) else None}
                 for ch in host.api.channels]
         tz = dt_util.get_default_time_zone()
         span = (dt.datetime.combine(first, dt.time(), tz), dt.datetime.combine(last + dt.timedelta(days=1), dt.time(), tz))
         found = await _detections(self.hass, host, chans, *span)
-        return self.json({"cameras": cams, "recordings": out, "detections": found})
+        alerts = await self.hass.async_add_executor_job(_alerts, said, chans, *(t.timestamp() for t in span))
+        return self.json({"cameras": cams, "recordings": out, "detections": found, "alerts": alerts})
 
 
 SEEN = {"person": "person", "vehicle": "vehicle", "pet": "animal", "visitor": "doorbell"}  # sensor key -> card kind; not motion, which flickers

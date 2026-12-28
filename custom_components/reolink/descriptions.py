@@ -59,6 +59,15 @@ def notes(path: Path, ch: int, start: float, end: float) -> list[dict]:
             for t, text, ev, why in _during(path, ch, start, end)]
 
 
+def alerted(path: Path, ch: int, start: float, end: float) -> list[dict]:
+    """The alerts sent about channel ch in that span, each with its notes, whether or not it has a recording (#77)."""
+    by_t: dict[float, list[dict]] = {}
+    for n in notes(path, ch, start, end):
+        by_t.setdefault(n["t"], []).append(n)
+    views = {t: next((w["view"] for n in ns if (w := n.get("why") or {}).get("to") or w.get("alert") == "sent"), None) for t, ns in by_t.items()}
+    return [{"ch": ch, "t": t, "view": views[t], "notes": ns} for t, ns in by_t.items() if views[t]]
+
+
 def prune(path: Path, oldest: dict[int, float]) -> int:
     """Drop notes on a channel from before oldest[ch] (epoch seconds); channels not in it keep all. How many went."""
     global _by_ch
@@ -154,6 +163,11 @@ if __name__ == "__main__":  # python3 descriptions.py
         keep(e, 5, 2000.0, "", why=why)
         _by_ch = None
         assert notes(e, 5, 1999.0, 2001.0)[0] == {"t": 2000.0, "why": why}, "a why sorts beside the rest, and survives a restart"
+        sent = {"view": "mail", "kind": "person", "to": ["Someone"]}
+        keep(e, 5, 3000.0, "", "mail.opened")
+        keep(e, 5, 3000.0, "", why=sent)
+        assert alerted(e, 5, 0.0, 9e9) == [{"ch": 5, "t": 3000.0, "view": "mail", "notes": [{"t": 3000.0, "why": sent}, {"t": 3000.0, "event": "mail.opened"}]}], \
+            "an alert's notes together; what alerted nobody left out"
         assert prune(p, {3: 1200.0, 7: 9e9}) == 2, "the gate's 1000 and the torn line; ch 0 has no oldest day"
         assert notes(p, 3, 0.0, 9e9) == [{"t": 1300.0, "text": "Someone was spotted."}]
         assert notes(p, 0, 0.0, 9e9) == [{"t": 1000.0, "text": "The Leaf is pulling into the garage."}]
