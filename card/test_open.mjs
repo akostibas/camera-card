@@ -1,5 +1,5 @@
 // Checks the card opens without waiting for older recordings (#74), and that an alert's link opens live view while
-// it's fresh and its recording later (#26): `node card/test_open.mjs`. Needs Chrome; costs nothing.
+// it's fresh and its recording later (#26), with its row in the list before there is one (#77): `node card/test_open.mjs`. Needs Chrome; costs nothing.
 // Made-up cameras answer at once and older recordings are held back, so it checks order, not speed.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -16,7 +16,8 @@ const card = readFileSync(process.argv[2] || new URL('camera-card.js', import.me
 // are seen in each recording. The Porch's is around its alert, and listed only for those who ask for a fresh list.
 function setUp() {
   const DAY = 864e5, day = (n) => new Date(Date.now() - n * DAY).toISOString().slice(0, 10), names = ['Gate', 'Yard', 'Porch', 'Shed', 'Attic', 'Barn'];
-  const T = window.T = { query: location.search, older: [], alone: [], plays: [], release: null }, held = new Promise((ok) => { T.release = ok; });
+  if (location.search.includes('quick')) { const real = setInterval; window.setInterval = (f, ms) => real(f, ms / 20); } // its 30 s refresh, every 1.5 s
+  const T = window.T = { asked: [], recorded: false, sent: [], query: location.search, older: [], alone: [], plays: [], release: null }, held = new Promise((ok) => { T.release = ok; });
   const states = {}, entities = {}, devices = {};
   names.forEach((name, i) => { const e = `camera.${name.toLowerCase()}_fluent`; states[e] = { attributes: {} }; entities[e] = { platform: 'reolink', device_id: `d${i}` }; devices[`d${i}`] = { name }; });
   const clip = (ch, d) => ({ ch, start: `${d}T00:10:00Z`, end: `${d}T00:10:30Z`, tags: ['person'], id: `x|e|${ch}|sub|f${ch}${d}|1|2` });
@@ -33,15 +34,20 @@ function setUp() {
       const late = +new URLSearchParams(T.query).get('at') * 1000, s = (ms) => new Date(late + ms).toISOString();
       if (one === '2' && q.has('fresh') && s(0).slice(0, 10) === from) recordings.push({ ...clip(2, from), start: s(-8e3), end: s(2e4), id: 'x|e|2|sub|late|1|2' });
       const t = Date.parse(`${day(1)}T00:10:00Z`) / 1000, seen = days.includes(day(1)) ? names.flatMap((_, ch) => [{ ch, kind: 'person', start: t + 3, end: t + 8 }, { ch, kind: 'vehicle', start: t + 20, end: t + 25 }]) : [];
-      return { cameras: names.map((name, ch) => ({ ch, name, oldest: day(30) })), recordings, detections: seen.filter((x) => !one || x.ch === +one) };
+      if (T.recorded && from === day(0)) for (const a of T.sent) recordings.push({ ...clip(a.ch, from), start: new Date(a.t * 1000 - 8e3).toISOString(), end: new Date(a.t * 1000 + 2e4).toISOString(), id: `x|e|${a.ch}|sub|sent|1|2`, notes: a.notes });
+      return { cameras: names.map((name, ch) => ({ ch, name, oldest: day(30) })), recordings, detections: seen.filter((x) => !one || x.ch === +one), alerts: days.includes(day(0)) ? T.sent : [] };
     },
-    fetchWithAuth: async () => new Response(new Blob([px], { type: 'image/gif' })),
+    fetchWithAuth: async (url) => T.asked.push(url) && new Response(new Blob([px], { type: 'image/gif' })),
   };
+  T.alert = (ch, t) => { T.sent.push({ ch, t, view: 'v', picture: `v-${Math.floor(t)}.jpg`, notes: [{ t, text: 'A man is at the door.', why: { view: 'v', kind: 'person', to: ['Me'], alert: 'sent' } }] }); };
+  for (const [ch, t] of JSON.parse(new URLSearchParams(location.search).get('sent') || '[]')) T.alert(ch, t);
   const el = document.createElement('camera-card');
   el.setConfig({}); document.body.append(el); el.hass = hass;
   const r = el.shadowRoot;
   T.link = (query) => { history.pushState(null, '', `/${query}`); dispatchEvent(new Event('location-changed')); };
+  T.tap = (s) => r.querySelector(s).click();
   T.look = () => ({
+    first: r.querySelector('#feed .row')?.innerText || '', glass: r.querySelectorAll('#feed .sw b svg').length, asked: T.asked, all: [...r.querySelectorAll('#feed .row')].map((x) => x.innerText),
     alone: T.alone, plays: T.plays, query: location.search, title: r.querySelector('#vcam').textContent, from: r.querySelector('#tel').textContent, said: r.querySelector('#toast.show')?.textContent || '',
     on: [...r.querySelectorAll('#feed .row.on')].map((x) => x.dataset.play),
     older: T.older, pictures: [...r.querySelectorAll('#grid img')].filter((i) => i.naturalWidth).length,
@@ -73,13 +79,16 @@ try {
     const run = (expression) => new Promise((ok) => { waiting.set(++id, (r) => ok(r.result.value)); ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, returnByValue: true } })); });
     // Looks until it's as wanted or 5 s pass, then returns the last look for the asserts to judge
     const until = async (want) => { let s; for (const end = Date.now() + 5000; Date.now() < end;) { s = await run('window.T?.look?.()'); if (s && want(s)) break; await new Promise((ok) => setTimeout(ok, 25)); } return s; };
-    return { until, release: () => run('T.release()'), link: (q) => run(`T.link(${JSON.stringify(q)})`) };
+    return { until, release: () => run('T.release()'), link: (q) => run(`T.link(${JSON.stringify(q)})`), run, front: () => new Promise((ok) => { waiting.set(++id, ok); ws.send(JSON.stringify({ id, method: 'Page.bringToFront' })); }) };
   };
 
   const now = Math.floor(Date.now() / 1000), midnight = now - now % 86400 - 86400; // yesterday's
   const alert = (cam, at) => `?live=camera.${cam}_fluent&at=${at}`;
-  const [grid, link, fresh, late, unlisted, none] = await Promise.all(['', '?live=camera.yard_fluent', alert('yard', now - 60),
-    alert('yard', midnight + 620), alert('porch', now - 600), alert('yard', midnight + 43200)].map(open));
+  const sent = (ch, t) => `&sent=${encodeURIComponent(JSON.stringify([[ch, t]]))}`;
+  const [grid, link, fresh, late, unlisted, none, waits, already, never] = await Promise.all(['', '?live=camera.yard_fluent', alert('yard', now - 60),
+    alert('yard', midnight + 620), alert('porch', now - 600), alert('yard', midnight + 43200),
+    `${alert('barn', now - 20)}${sent(5, now - 20)}&quick`, '?quick', `?x${sent(3, now - 900)}`].map(open));
+  await waits.front();
   await Promise.all([
     (async () => { // a quiet day: today's few clips don't fill the list, so it asks for older ones
       let s = await grid.until((x) => x.pictures === 6 && x.older.length);
@@ -129,8 +138,38 @@ try {
       assert.match(s.said, /No recording/, 'an alert without a recording says so');
       assert.deepEqual([s.title, s.plays], ['Yard', []], 'and shows that camera live');
     })(),
+    (async () => { // tapped as it arrives: its recording isn't listed yet
+      let s = await waits.until((x) => x.live && x.asked.some((u) => u.includes('alert-picture')));
+      assert.equal(s.live, 'Barn', 'a fresh alert opens live view');
+      assert.match(s.first, /A man is at the door\.[^]*recording on its way/, "and is in the list, in the alert's words");
+      assert.equal(s.glass, 1, 'with an hourglass');
+      assert.ok(s.asked.includes(`/api/reolink/alert-picture/v-${now - 20}.jpg`), "and the alert's picture");
+      await waits.run("T.tap('#feed .row')");
+      s = await waits.until((x) => x.said);
+      assert.deepEqual([s.said, s.title, s.plays], ["Its recording isn't ready yet", 'Barn', []], 'tapped too soon, it says so');
+      await waits.run('T.recorded = true');
+      s = await waits.until((x) => !x.glass);
+      assert.ok(!s.all.join().includes('on its way') && s.all.filter((x) => x.includes('A man is at the door.')).length === 1, 'its recording takes its place');
+      await waits.run("T.tap('#feed .row')");
+      s = await waits.until((x) => x.plays.length);
+      assert.deepEqual(s.plays, ['x|e|5|sub|sent|1|2'], 'and plays');
+    })(),
+    (async () => { // tapped with the dashboard already open, its list from before the alert
+      let s = await already.until((x) => x.days.length);
+      await new Promise((ok) => setTimeout(ok, 3100));
+      const t = Math.floor(Date.now() / 1000) - 15;
+      await already.run(`T.alert(1, ${t})`);
+      await already.link(alert('yard', t));
+      s = await already.until((x) => x.first.includes('on its way'));
+      assert.match(s.first, /on its way/, 'the list is brought up to date with the alert');
+    })(),
+    (async () => { // a quarter of an hour on, still nothing
+      const s = await never.until((x) => x.first.includes('no recording'));
+      assert.match(s.first, /A man is at the door\.[^]*no recording/, 'an alert that never got a recording stays, and says so');
+      assert.equal(s.glass, 0, 'without the hourglass');
+    })(),
   ]);
-  console.log('opens without waiting, alerts at their moment: ok');
+  console.log('opens without waiting, alerts at their moment and in the list: ok');
 } finally {
   const gone = new Promise((ok) => { chrome.exitCode === null ? chrome.once('exit', ok) : ok(); });
   chrome.kill(); srv.close(); srv.closeAllConnections();

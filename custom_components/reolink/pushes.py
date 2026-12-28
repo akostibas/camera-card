@@ -377,7 +377,7 @@ def async_setup_pushes(hass, config_entry) -> None:
     from homeassistant.util import dt as dt_util
 
     from .const import DOMAIN
-    from . import alert_frames, prefs  # modules, not functions: the test swaps in its own
+    from . import alert_frames, media_source, prefs  # modules, not functions: the test swaps in its own
     from .tuning import SETTINGS_FILE
 
     log = logging.getLogger(__name__)
@@ -530,7 +530,7 @@ def async_setup_pushes(hass, config_entry) -> None:
         page = f"/{dash.strip('/')}?live={camera}&at={int(at.timestamp())}" if dash and camera else None
         image = None
         if snapshot:
-            name = f"{e['key']}-{int(at.timestamp())}.jpg"
+            name = picture_name(e["key"], at.timestamp())
             try:
                 await hass.async_add_executor_job(keep_picture, snapshot, Path(hass.config.path(PICTURES)), name)
                 image = f"/api/reolink/alert-picture/{name}"
@@ -539,6 +539,8 @@ def async_setup_pushes(hass, config_entry) -> None:
         for svc in targets:
             sent = await _service("notify", svc, app_notification(e, text, image, page))
             log.info("Alert %s (%s) %s notify.%s", e["key"], trigger, "sent through" if sent else "NOT sent through", svc)
+        config_entry.async_create_background_task(
+            hass, media_source.async_list_soon(hass, config_entry.entry_id, e["channel"], at), "reolink alert recording")
 
     async def _box_alert(settings: dict, e: dict, trigger: str, at, camera: str | None, who_by: dict,
                          wanted: set[str]) -> None:
@@ -829,6 +831,10 @@ def async_setup_pushes(hass, config_entry) -> None:
             log.info("Alerts on: %s watches %s", e["key"], ", ".join(sorted(sensors)))
 
     config_entry.async_create_background_task(hass, _start(), "reolink alerts setup")
+
+
+def picture_name(view: str, t: float) -> str:
+    return f"{view}-{int(t)}.jpg"
 
 
 def keep_picture(src: str, folder: Path, name: str, now: float | None = None) -> None:

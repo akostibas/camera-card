@@ -22,6 +22,7 @@ from homeassistant.components.media_source import (
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
 from .baichuan_days import days_with_footage
@@ -43,6 +44,9 @@ WARM_STREAM = "sub"  # the camera card's media_resolution: low
 # and by a loop every TODAY_REFRESH so a first look is instant and never far behind.
 LIVE_AGE = 60
 TODAY_REFRESH = 60 * int(os.environ.get("REOLINK_TODAY_REFRESH_MINUTES", "30"))
+# Seconds after its event. Just before the card's FRESH (5 min), when an alert's link starts opening its
+# recording: earlier, a long event would be listed cut short.
+ALERT_LISTED = 270
 _LATEST: dict[tuple, tuple[float, object]] = {}
 _INFLIGHT: dict[tuple, asyncio.Future] = {}
 
@@ -77,6 +81,16 @@ async def _latest(key: tuple, fetch, top_up=None):
     if time.monotonic() - hit[0] > LIVE_AGE and key not in _INFLIGHT:
         asyncio.ensure_future(_update(key, fetch, top_up)).add_done_callback(_log_failure)
     return hit[1]
+
+
+async def async_list_soon(hass: HomeAssistant, entry_id: str, channel: int, at: dt.datetime) -> None:
+    """Have an alert's recording listed by the time its link opens it (#77), where today's list can be half an hour old."""
+    await asyncio.sleep(max(0.0, at.timestamp() + ALERT_LISTED - time.time()))
+    day = dt_util.as_local(at)
+    try:
+        await ReolinkVODMediaSource(hass)._async_day_vods(entry_id, channel, WARM_STREAM, day.year, day.month, day.day, fresh=True)
+    except Exception:  # noqa: BLE001 - NVR hiccup; the card asks again when the alert is opened
+        _LOGGER.debug("Listing an alert's recording on channel %s failed", channel, exc_info=True)
 
 
 # Saved as each file's raw NVR fields: VOD_file's timezone holds closures and won't pickle.
