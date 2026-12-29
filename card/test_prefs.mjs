@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 
 const src = readFileSync(new URL('camera-card.js', import.meta.url), 'utf8');
 const helpers = src.slice(src.indexOf('// ---- feed settings'), src.indexOf('class CameraCard'));
-const { groupsFor, feedOf, hushOf, hushes, eventChips, withHush, shown, kindsOf, viewsFor, viewOf, offers, EVN, boxOf, moments, whyLines, detIndex, near } = new Function(`${helpers}; return { groupsFor, feedOf, hushOf, hushes, eventChips, withHush, shown, kindsOf, viewsFor, viewOf, offers, EVN, boxOf, moments, whyLines, detIndex, near };`)();
+const { groupsFor, feedOf, hushOf, hushes, eventChips, withHush, shown, kindsOf, viewsFor, viewOf, offers, EVN, named, boxOf, moments, whyLines, detIndex, near } = new Function(`${helpers}; return { groupsFor, feedOf, hushOf, hushes, eventChips, withHush, shown, kindsOf, viewsFor, viewOf, offers, EVN, named, boxOf, moments, whyLines, detIndex, near };`)();
 
 const clip = (cam, tags, sched = false) => ({ cam, tags, sched });
 // The integration's views: the doorbell (5) seen as its step and the street; the yard (1) as one view
@@ -88,6 +88,8 @@ const ms = moments(rec, dets);
 assert.deepEqual(ms.map((m) => (m.at - S0) / 1e3), [20, 200], 'within 45s of the last: the same moment; other cameras and recordings: not');
 assert.deepEqual(ms[0].tags, ['animal']);
 assert.deepEqual([ms[0].events, ms[0].said, ms[1].events], [['yard.feeder'], ['A bird at the feeder.'], ['yard.bath']]);
+// An event the settings no longer have isn't shown by its id
+assert.deepEqual(named({ tags: ['person'], events: ['mailbox.gone', 'mailbox.opened'] }), { tags: ['person'], events: ['mailbox.opened'] });
 // A street: cars every few seconds chain into one moment, and a person at the mailbox is still their own
 const st = moments({ ...rec, notes: [{ t: S0 + 160e3, event: 'mailbox.near' }] },
   [det(1, 'vehicle', 5, 15), det(1, 'vehicle', 40, 50), det(1, 'vehicle', 80, 90), det(1, 'person', 160, 170), det(1, 'vehicle', 120, 200)]);

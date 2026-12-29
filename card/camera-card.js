@@ -434,6 +434,8 @@ const boxOf = (e, feed, vs, asked = new Set()) => {
     && (asked.size ? asked.has(k) : feed.get(k.split('.')[0])?.has(k)));
   return evs.length ? { view: viewOf(vs, e.cam, evs[0]), events: evs } : null;
 };
+// An event since taken out of the settings has no name left to show: its old clips go by the rest
+const named = (e) => ({ ...e, events: e.events.filter((k) => EVN.has(k)) });
 // One row per thing that happened in a recording (#48): its camera's detections of a kind, any within GAP of
 // the last together (a street's cars would chain a person in). A note goes to the latest moment begun by its
 // time: alerts keep theirs at the detection. No detection: one row, as before.
@@ -600,7 +602,7 @@ function mount(host, config) {
     const ids = S.pick.size ? S.pick : new Set(S.cams.map((c) => c.ch));
     const dets = detIndex(S.dets.values());
     const recs = [...S.recs.values()].filter((c) => ids.has(c.cam)).sort((a, b) => a.start - b.start);
-    const events = [...merge(recs).flatMap((e) => moments(e, near(dets, e))), ...waitingOf([...S.alerts.values()].filter((a) => ids.has(a.ch)), recs)].sort((a, b) => a.at - b.at);
+    const events = [...merge(recs).flatMap((e) => moments(e, near(dets, e))), ...waitingOf([...S.alerts.values()].filter((a) => ids.has(a.ch)), recs)].map(named).sort((a, b) => a.at - b.at);
     S.byId = new Map(events.map((e) => [e.key, e]));
     // A kind chip asks for those clips, so it overrides the settings; otherwise the settings hide what they hide.
     const fd = feedOf(S.groups), hush = hushOf(S.groups);
@@ -1164,7 +1166,7 @@ function mount(host, config) {
     if (Date.now() - (noLatest.get(ch) || 0) > 60000) {
       img.dataset.busy = Date.now();
       try {
-        const r = await host.hass.fetchWithAuth(`/api/reolink/latest/${ch}?small=1`);
+        const r = await host.hass.fetchWithAuth(`/api/reolink/latest/${ch}`);
         if (r.ok) {
           const old = img.getAttribute('src') || '';
           img.src = URL.createObjectURL(await r.blob());

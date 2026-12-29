@@ -95,6 +95,12 @@ repos:
         entry: uv run --no-project --python 3.14 --with homeassistant==2026.12.2 --with reolink-aio==0.23.3 --with numpy --with av --with PyTurboJPEG --with ha-ffmpeg python custom_components/test_rolling.py
         files: ^custom_components/(reolink/(rolling|alert_frames|box_change)|test_rolling)\.py$
         pass_filenames: false
+    -   id: relay
+        name: watching a camera live uses the feed already open
+        language: system
+        entry: uv run --no-project --python 3.14 --with homeassistant==2026.12.2 --with reolink-aio==0.23.3 --with numpy --with av --with PyTurboJPEG --with ha-ffmpeg python custom_components/test_relay.py
+        files: ^custom_components/(reolink/(relay|rolling|mpegts|camera)|test_relay)\.py$
+        pass_filenames: false
     -   id: day-lists
         name: the oldest day's recordings are ready before anyone asks
         language: system

@@ -106,12 +106,14 @@ sounds:
 #   ask_box        what of the picture the model sees for an event's `ask`, when it needs more than the
 #                  tight `box` (camera-card#61): the person reaching in, not only their hand. Default: `box`.
 #   events         what people pick for a boxed view, in the feed and to push, instead of its kinds
-#                  (camera-card#47): {event: {name, ask?, emoji?}}; `emoji` marks its filter button and clips. An event without `ask` happens, free, when the
+#                  (camera-card#47): {event: {name, ask?, sure?, emoji?}}; `emoji` marks its filter button and clips. An event without `ask` happens, free, when the
 #                  camera detects what the view watches and something in the box changed. One with `ask`
 #                  also needs a yes to it: a yes/no question about what a still of the box shows. All
 #                  picked questions go in one paid call, counted with the descriptions. A person is pushed
 #                  the first event they picked that happened, asked ones first; the feed marks the clip
 #                  with each. (A lone `ask` instead of events is one event named for the view.)
+#                  `ask` can be a list, when one question can't tell it apart: all must be yes. `sure` is how
+#                  likely a yes must be for this event (default: thresholds.sure).
 #   look           describe (default): the model words it; plain: no model, "Person detected"
 #   captions       detections it describes in the card's feed when they don't alert anyone, and how many
 #                  seconds of their recording to describe, e.g. {person: 130}. Each one costs a model call

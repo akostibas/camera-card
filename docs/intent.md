@@ -29,6 +29,10 @@ others need, and the product must meet our needs exactly.
   further with less effort and less knowledge of how it works inside.
 - **One whole.** Looking and being told agree with each other: the same
   event, the same names, the same times.
+- **Easy on the recorder.** It gives out few live feeds at once, and very few
+  sharp ones (an RLN8-410: 10 small, 2 sharp). More of what needs a camera
+  shares a feed that's already open, and a sharp one is spent only where a
+  small one won't do, so one is left for a person who wants to look.
 
 ## Floors
 

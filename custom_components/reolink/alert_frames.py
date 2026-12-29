@@ -32,12 +32,13 @@ from . import rolling
 from .box_change import FPS, GATE, SIDE, changed, looks, moments, stills
 from .const import DOMAIN
 from .keyframe_pick import pick, windows
+from .relay import RELAY
 from .util import get_host
 
 FRAME_DIR = Path("/cache/alert_frames")  # HDD mount; the container's /tmp is on the SD card
 TIMEOUT = 20  # a long playback cut can hold CUT_LOCK; give up so the alert still goes out
 KEEP = 30 * 60  # seconds a call's pictures stay; the slowest reader is describe.py, well under a minute
-FEEDS: dict[tuple[int, str], rolling.Feed] = {}  # (channel, "sub" or "main"): what start_feeds holds
+FEEDS: dict[int, rolling.Feed] = RELAY.feeds  # channel -> the one stream of it start_feeds holds (#87)
 
 
 def _prune(parent: Path) -> None:
@@ -111,21 +112,20 @@ def _save(frame, path: str, width: int) -> str:
 
 
 def held_frames(ch: int, t0: float, t1: float, pictures: int, width: int = 1280) -> list[str]:
-    """Evenly spaced pictures from t0 to t1 (wall seconds) of a camera's last minute; none if it isn't held. Blocking.
-    The small stream even where the full one is held: decoding seconds of 4K would hold up the alert."""
-    sub = FEEDS.get((ch, "sub"))
+    """Evenly spaced pictures from t0 to t1 (wall seconds) of a camera's last minute; none if it isn't held. Blocking."""
+    feed = FEEDS.get(ch)
     want = [t0 + (t1 - t0) * i / (pictures - 1) for i in range(pictures)]
-    if not sub or not (near := _nearest(sub, want)):
+    if not feed or not (near := _nearest(feed, want)):
         return []
     out, frames = _folder(FRAME_DIR / f"ch{ch}"), {w: f for w, f in near.values()}  # a stalled feed: one frame, once
     return [_save(frames[w], f"{out}/h{i:02d}.jpg", width) for i, w in enumerate(sorted(frames))]
 
 
-def held_box(sub: rolling.Feed, main: rolling.Feed | None, t0: float, t1: float, box: list[float],
+def held_box(feed: rolling.Feed, t0: float, t1: float, box: list[float],
              parent: Path, width: int = 1920, pictures: int = 6, gate: float = GATE) -> dict | None:
-    """box_frames from the feeds in memory, t0..t1 in wall seconds; None if the small feed hasn't them.
+    """box_frames from the feed in memory, t0..t1 in wall seconds; None if it hasn't them.
     With pictures 0, only the scores: cheap enough to ask every few seconds while a visit goes on."""
-    got = [(w, rolling.grey_box(f, box, SIDE)) for w, f in sub.frames(t0, t1)]
+    got = [(w, rolling.grey_box(f, box, SIDE)) for w, f in feed.frames(t0, t1)]
     if not got:
         return None
     walls = np.array([w for w, _ in got])
@@ -139,7 +139,7 @@ def held_box(sub: rolling.Feed, main: rolling.Feed | None, t0: float, t1: float,
             chosen.append(i)
     chosen = sorted(chosen[:pictures])
     want = [t0 + i / FPS for i in chosen]
-    near = _nearest(main if main and main.covers(want[0]) else sub, want)
+    near = _nearest(feed, want)
     out, files, kept = _folder(parent), [], sorted(near)
     for j in kept:
         files.append(_save(near[j][1], f"{out}/m{j:02d}.jpg", width))
@@ -150,17 +150,16 @@ def held_box(sub: rolling.Feed, main: rolling.Feed | None, t0: float, t1: float,
             "kscores": [scores[chosen[j]] for j in kept], "best": files[best]}
 
 
-async def start_feeds(hass: HomeAssistant, host, mains: set[int]) -> list[rolling.Feed]:
-    """Hold every camera's small stream, and the full one of each channel in mains, in FEEDS."""
+async def start_feeds(hass: HomeAssistant, host) -> list[rolling.Feed]:
+    """Hold every camera's small stream in FEEDS, the one that everything needing that camera shares (#87)."""
+    await RELAY.start(hass)
     started = []
     for ch in host.api.channels:
-        for stream in ("sub", "main") if ch in mains else ("sub",):
-            if (ch, stream) in FEEDS or not (url := await host.api.get_rtsp_stream_source(ch, stream)):
-                continue
-            FEEDS[ch, stream] = rolling.Feed(f"ch{ch} {stream}", lambda u=url: u,
-                                               rolling.EARS.setdefault(ch, []) if stream == "sub" else None).start()
-            started.append(FEEDS[ch, stream])
-            await asyncio.sleep(2)  # the NVR refused streams all opened in the same instant (2026-12-03)
+        if ch in FEEDS or not (url := await host.api.get_rtsp_stream_source(ch, "sub")):
+            continue
+        FEEDS[ch] = rolling.Feed(f"ch{ch}", lambda u=url: u, rolling.EARS.setdefault(ch, [])).start()
+        started.append(FEEDS[ch])
+        await asyncio.sleep(2)  # the NVR refused streams all opened in the same instant (2026-12-03)
     return started
 
 

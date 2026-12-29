@@ -56,6 +56,15 @@ def main():
         check(wide, "m", pics, post=post, spend=spend)
         assert seen[0][1] == (100, 100), "the model sees ask_box, not the tight box (#61)"
 
+        two = {"thresholds": {"sure": 0.5}, "views": {"m": {"box": [0, 0, 1, 1], "events": {
+            "mail": {"name": "The mail came", "ask": ["A carrier?", "At the box?"], "sure": 0.45}, "opened": {"name": "O", "ask": "Open?"}}}}}
+        for walks_by, came in ((0.38, False), (0.46, True)):  # each question answered apart, in one call
+            sent = []
+            out, _ = check(two, "m", pics, spend=spend, post=lambda a, timeout: sent.append([a[i + 1] for i, x in enumerate(a) if x == "--yesno"]) or {
+                "mail": {"noul": 0.7}, "mail_1": {"noul": walks_by}, "opened": {"noul": 0.46}})  # noqa: B023
+            assert sent == [["mail=A carrier?", "mail_1=At the box?", "opened=Open?"]], sent
+            assert out == {"yes": {"mail": came, "opened": False}, "p": {"mail": walks_by, "opened": 0.46}}, "all must be yes, by its own sure"
+
         out, status = check(EXAMPLE, "parking", pics, post=post, spend=lambda view: (False, "used up"))
         assert (out, status) == ({"warning": "used up"}, 3)
         bad = {"views": {"p": {"box": [0.5, 0, 0.2, 1], "ask": "?"}}}

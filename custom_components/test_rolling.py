@@ -3,10 +3,12 @@
 uv run --no-project --python 3.14 --with homeassistant==2026.12.2 --with reolink-aio==0.23.3 --with numpy \
     --with av --with PyTurboJPEG --with ha-ffmpeg python custom_components/test_rolling.py   (needs ffmpeg)
 """
+import asyncio
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import av
 
@@ -38,17 +40,16 @@ with tempfile.TemporaryDirectory() as d:
     s, m = fed(sub, now), fed(main, now)
     box = [0.1, 0.55, 0.4, 0.95]
     assert s.covers(now + 0.5) and not s.covers(now - 1)
-    only = alert_frames.held_box(s, m, now + 0.5, now + 11.5, box, Path(d, "pics"), pictures=0)
+    only = alert_frames.held_box(s, now + 0.5, now + 11.5, box, Path(d, "pics"), pictures=0)
     assert only["files"] == [] and max(only["scores"]) > 0.1, "scores alone: nothing decoded in full"
-    got = alert_frames.held_box(s, m, now + 0.5, now + 11.5, box, Path(d, "pics"), width=640)
+    got = alert_frames.held_box(s, now + 0.5, now + 11.5, box, Path(d, "pics"), width=640)
     assert got["files"] and all(6.25 <= t <= 7.75 for t in got["times"]), got
-    big = av.open(got["best"]).streams.video[0].codec_context
-    assert big.width == 640, "the full stream's picture, at the width asked"
-    calm = alert_frames.held_box(s, m, now + 0.5, now + 11.5, [0.6, 0.1, 0.95, 0.5], Path(d, "pics"))
+    assert av.open(got["best"]).streams.video[0].codec_context.width == 320, "never blown up"
+    calm = alert_frames.held_box(s, now + 0.5, now + 11.5, [0.6, 0.1, 0.95, 0.5], Path(d, "pics"))
     assert calm["files"] == [], "elsewhere: nothing to ask about"
-    assert alert_frames.held_box(rolling.Feed("empty", lambda: ""), None, now, now + 5, box, Path(d, "pics")) is None
-    # The seconds around a detection, for an alert (#67): evenly spaced, in order, from the small stream
-    alert_frames.FRAME_DIR, alert_frames.FEEDS[3, "sub"], alert_frames.FEEDS[3, "main"] = Path(d, "held"), s, m
+    assert alert_frames.held_box(rolling.Feed("empty", lambda: ""), now, now + 5, box, Path(d, "pics")) is None
+    # The seconds around a detection, for an alert (#67): evenly spaced, in order
+    alert_frames.FRAME_DIR, alert_frames.FEEDS[3] = Path(d, "held"), s
     files = alert_frames.held_frames(3, now + 5, now + 11, 7)
     dark = []
     for f in files:
@@ -66,4 +67,23 @@ with tempfile.TemporaryDirectory() as d:
     got = fed(sub, now, 2.5, after=8).latest()  # its last keyframe late too, so timed from when that came
     assert got and now + 14 < got[0] <= now + 14.5, got and got[0] - now
     assert rolling.Feed("empty", lambda: "").latest() is None
+
+    # One stream a camera, its small one, whatever needs it (#87); its sound goes to whoever listens to that camera
+    class Quiet(rolling.Feed):
+        def start(self):
+            return self
+
+    async def url(ch, stream):
+        return None if ch == 9 else f"rtsp://{ch}/{stream}"
+
+    async def no_wait(_):
+        pass
+    alert_frames.FEEDS.clear()
+    alert_frames.asyncio, alert_frames.rolling.Feed = SimpleNamespace(sleep=no_wait), Quiet
+    alert_frames.RELAY = SimpleNamespace(start=no_wait)  # test_relay.py has it
+    feeds = asyncio.run(alert_frames.start_feeds(None, SimpleNamespace(api=SimpleNamespace(channels=[1, 5, 9], get_rtsp_stream_source=url))))
+    assert {ch: f._url() for ch, f in alert_frames.FEEDS.items()} == {1: "rtsp://1/sub", 5: "rtsp://5/sub"}
+    assert all(alert_frames.FEEDS[ch]._ears is rolling.EARS[ch] for ch in (1, 5))
+    alert_frames.stop_feeds(feeds)
+    assert not alert_frames.FEEDS
     print("rolling: ok")

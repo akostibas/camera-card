@@ -67,6 +67,16 @@ an `ask_box` with the person's space around it; the free check keeps the tight `
 mailbox moments (camera-card#61), asking about the carrier on the wider picture split the one real
 delivery (0.76) from every false alarm (0.27 at most), where the hand question on the box did not.
 
+**Name what sets it apart, not what it is.** "Is a mail carrier at the mailbox?" scored residents fetching their
+mail as high as the carrier. Naming the two things only the carrier has, a hat or hood and a bundle of letters for
+many houses, told them apart on all 341 checks of two weeks (2026-12-29), on the camera's small stream too.
+
+**Ask a second question for the near miss.** A carrier with nothing for the house walks past with the same hat and
+bundle. An event's `ask` can be a list, all of which must be yes: the second asks whether they stand close enough to
+touch the mailbox. It costs no extra call.
+
+**Give an event its own `sure`** when its yes and no moments part somewhere other than at the household's cutoff.
+
 "Opening" and "putting mail in" are actions over time. A single dim still of a hand at the lid
 doesn't show them, so the model hedges. Naming the hand and the lid gave it something to see.
 Brightening the box before asking didn't help consistently: it lifted some moments and sank others.
