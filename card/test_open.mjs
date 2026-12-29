@@ -60,7 +60,7 @@ function setUp() {
 
 const srv = http.createServer((q, r) => {
   const js = q.url === '/card.js';
-  r.setHeader('content-type', js ? 'text/javascript' : 'text/html');
+  r.setHeader('content-type', `text/${js ? 'javascript' : 'html'}; charset=utf-8`);
   r.end(js ? card : `<!doctype html><body style="margin:0;height:100vh"><script type="module">import '/card.js'; (${setUp})();</script>`);
 });
 await new Promise((ok) => srv.listen(0, '127.0.0.1', ok));
