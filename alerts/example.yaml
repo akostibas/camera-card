@@ -82,7 +82,7 @@ sounds:
     loudness: -44      # dB, 0 being the loudest a microphone can record; quieter hums at this pitch are something else
     stands_out: 18     # dB above the pitches beside it
     sharp_edges: 10    # dB it jumps when it starts and drops when it stops; an engine passing by fades
-    at_least: 2.5      # seconds; shorter is ignored, so it also turns on this long after the machine starts
+    at_least: 2.5      # seconds; shorter is ignored, so it also turns on, and off, this much late
 
 # Views: what the cameras can tell people about (camera-card#35). A view looks through one camera, at all
 # of its picture or a box in it; one camera can have several (the doorbell's step, and the street behind

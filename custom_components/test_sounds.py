@@ -100,7 +100,7 @@ async def in_home_assistant() -> None:
     from homeassistant import loader
     from homeassistant.bootstrap import async_load_base_functionality
     from homeassistant.config_entries import ConfigEntries
-    from homeassistant.core import HomeAssistant
+    from homeassistant.core import HomeAssistant, callback
     from homeassistant.helpers.dispatcher import async_dispatcher_send
     from homeassistant.helpers.entity_component import EntityComponent
 
@@ -120,16 +120,43 @@ async def in_home_assistant() -> None:
             await hass.async_block_till_done()
             return hass.states.get("binary_sensor.fan").state, hass.states.get("sensor.fan_runs")
 
+        async def state_in(secs):
+            await asyncio.sleep(secs)
+            return hass.states.get("binary_sensor.fan").state
+
         assert hass.states.get("binary_sensor.fan").state == "unavailable", "until sound comes"
         assert hass.states.get("binary_sensor.fan").attributes["friendly_name"] == "Shed fan"
-        assert (await say("hearing"))[0] == "off" and (await say("on"))[0] == "on" and (await say("hearing"))[0] == "on"
-        assert (await say("off"))[0] == "off"
+        assert (await say("hearing"))[0] == "off" and (await say("off"))[0] == "off"
+        # it ran for 1.2s: heard 1s after it started, and that it stopped 0.2s after it did
+        start = time.time() - 1
+        assert (await say("on", start))[0] == "on" and (await say("hearing"))[0] == "on"
+        on = hass.states.get("binary_sensor.fan").last_changed
+        await asyncio.sleep(0.4)
+        assert (await say("off", start + 1.2))[0] == "on" and (await say("off", time.time()))[0] == "on", "off as late as the on was"
+        assert await state_in(1) == "off"
+        ran = (hass.states.get("binary_sensor.fan").last_changed - on).total_seconds()
+        assert abs(ran - 1.2) < 0.1, ("the history shows how long it ran", ran)
+        # started again before the last run's off was due
+        await say("on", time.time() - 1)
+        await say("off", time.time())
+        await say("off", time.time())  # the camera's feed reconnecting
+        seen = []
+        stop = hass.bus.async_listen("state_changed", callback(lambda e: seen.append(e.data["new_state"].state)))
+        await say("on", time.time() - 0.1)
+        assert seen == ["off", "on"] and await state_in(1.2) == "on", ("two runs, and the first one's off doesn't end the second", seen)
+        stop()
+        await say("off", time.time() - 60)
+        assert await state_in(0.05) == "off", "news from long ago is told at once"
         _, n = await say("run", 1_000_000, 4.04, -33.2, 25)
         assert n.state == "1" and n.attributes["seconds"] == 4.0 and n.attributes["loudness"] == -33 and n.attributes["gap"] is None, n
         _, n = await say("run", 1_000_090, 4.1, -33.2, 25)
         assert n.state == "2" and n.attributes["gap"] == 90 and n.attributes["last_run"].startswith("1970-01-12T13:48:10"), n
-        await say("on")
+        await say("on", time.time() - 0.5)
         assert (await say("deaf"))[0] == "unavailable" and (await say("hearing"))[0] == "off", "a run cut off by silence is over"
+        await say("on", time.time() - 0.5)
+        await say("off", time.time())
+        assert (await say("deaf"))[0] == "unavailable" and await state_in(0.7) == "unavailable", "and so is one about to end"
+        await say("hearing")
         _, n = await say("run", 1_000_270, 4.1, -33.2, 25)
         assert n.state == "3" and n.attributes["gap"] is None, ("one may have been missed while there was no sound", n)
         _, n = await say("run", 1_000_360, 4.1, -33.2, 25)
