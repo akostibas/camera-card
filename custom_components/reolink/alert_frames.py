@@ -157,7 +157,8 @@ async def start_feeds(hass: HomeAssistant, host, mains: set[int]) -> list[rollin
         for stream in ("sub", "main") if ch in mains else ("sub",):
             if (ch, stream) in FEEDS or not (url := await host.api.get_rtsp_stream_source(ch, stream)):
                 continue
-            FEEDS[ch, stream] = rolling.Feed(f"ch{ch} {stream}", lambda u=url: u).start()
+            FEEDS[ch, stream] = rolling.Feed(f"ch{ch} {stream}", lambda u=url: u,
+                                               rolling.EARS.setdefault(ch, []) if stream == "sub" else None).start()
             started.append(FEEDS[ch, stream])
             await asyncio.sleep(2)  # the NVR refused streams all opened in the same instant (2026-12-03)
     return started

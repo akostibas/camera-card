@@ -34,7 +34,13 @@ call, capped by `state_checks.daily_limit` apart from the alerts. `uv run alerts
 `python3 custom_components/reolink/describer/state.py SETTINGS.yaml CAMERA PICTURE` tries it by hand (paid). To choose
 questions and spots that work on your cameras, see [docs/tuning.md](docs/tuning.md).
 
-Both need `custom_components/reolink`: Home Assistant's own Reolink integration with our changes
+A camera's microphone can tell when a machine is running (a pump, a fan): one that hums at a steady pitch.
+`sounds:` in the settings lists what to hear (shape in `alerts/example.yaml`), and each becomes
+`binary_sensor.<name>`, on while it runs, and `sensor.<name>_runs`, how many times it has. It uses the picture
+feed already open, costs nothing, and keeps no sound. The numbers differ by machine and camera: the
+[listen-for-a-sound](.claude/skills/listen-for-a-sound/SKILL.md) skill walks an agent (or you) through finding them.
+
+All of these need `custom_components/reolink`: Home Assistant's own Reolink integration with our changes
 on top, which plays NVR clips, keeps the recording lists fast, and serves what the card and alerts
 ask for. Copy the folder into Home Assistant's `config/custom_components/` and restart; it takes the
 place of the built-in integration, and deleting it brings the built-in one back. It is a copy of one

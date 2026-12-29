@@ -1,0 +1,142 @@
+"""A machine is heard through a camera feed, and what only sounds a bit like it isn't. All sound here is made up.
+
+uv run --no-project --python 3.14 --with homeassistant==2026.12.2 --with reolink-aio==0.23.3 --with numpy \
+    --with av --with PyTurboJPEG --with ha-ffmpeg python custom_components/test_sounds.py   (needs ffmpeg)
+"""
+import asyncio
+import subprocess
+import sys
+import tempfile
+import time
+import wave
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+from custom_components.reolink import rolling, sounds  # noqa: E402
+
+CFG = {"tone": 120, "loudness": -44, "stands_out": 18, "sharp_edges": 10, "at_least": 3}
+rng = np.random.default_rng(1)
+
+
+def hum(secs: float, on: list, rate: int = 1000, tone: float = 120, db: float = -33, noise: float = -60) -> np.ndarray:
+    """Noise with a tone at db during each (from, to)."""
+    t = np.arange(int(secs * rate)) / rate
+    gate = sum(((t >= a) & (t < b)).astype(float) for a, b in on) if on else 0
+    return (rng.normal(0, 10 ** (noise / 20), len(t)) + gate * 10 ** (db / 20) * np.sin(2 * np.pi * tone * t)).astype(np.float32)
+
+
+def heard(x: np.ndarray, piece: int = 64, **cfg) -> list:
+    lis = sounds.Listener(**CFG | cfg)
+    return [e for i in range(0, len(x), piece) for e in lis.hear(x[i:i + piece])]
+
+
+def runs(x, **cfg):
+    return [(round(e[1], 1), round(e[2], 1)) for e in heard(x, **cfg) if e[0] == "run"]
+
+
+got = runs(hum(90, [(20, 24.5), (57, 61.5)]))
+assert len(got) == 2 and all(abs(s - a) < 0.3 and abs(d - 4.5) < 0.4 for (s, d), a in zip(got, (20, 57))), got
+assert runs(hum(40, [(20, 22)])) == [], "shorter than at_least"
+assert runs(hum(40, [(20, 24.5)], db=-50)) == [], "too quiet: another machine at the same pitch"
+assert runs(hum(40, [(20, 24.5)], tone=123)) == [], "another pitch"
+assert len(runs(hum(40, [(20, 24.5)], rate=4000, tone=1000), tone=1000)) == 1, "a higher machine, at a higher sampling rate"
+assert len(runs(hum(120, [], db=0) + hum(120, [(30, 120)], db=-55, noise=-90) + hum(120, [(70, 74.5)], noise=-90))) == 1, "over another machine's hum"
+t = np.arange(60_000) / 1000
+swell = hum(60, []) + (10 ** (-33 / 20) * np.exp(-((t - 30) / 9) ** 2) * np.sin(2 * np.pi * 120 * t)).astype(np.float32)
+assert runs(swell) == [], "fades in and out: something passing by"
+sweep = hum(60, []) + (10 ** (-33 / 20) * np.sin(2 * np.pi * np.cumsum(90 + t) / 1000)).astype(np.float32)
+assert runs(sweep) == [], "an engine sliding through the pitch"
+
+stuck = heard(hum(300, [(20, 290)]))
+assert [e[0] for e in stuck] == ["on", "off", "run"] and 269 < stuck[2][2] < 271, ("on the whole time it runs", stuck)
+live = sounds.Listener(**CFG)
+assert [e[0] for e in live.hear(hum(24, [(20, 30)]))] == ["on"], "on while it's still running, 4s in"
+
+# a listener that fails is dropped, and the camera's pictures keep coming
+with tempfile.TemporaryDirectory() as d:
+    wav, mp4 = str(Path(d, "a.wav")), str(Path(d, "a.mp4"))
+    with wave.open(wav, "wb") as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(16000)
+        w.writeframes((hum(40, [(20, 24.5)], rate=16000) * 32767).astype("<i2").tobytes())
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=gray:s=320x240:r=10:d=40", "-i", wav, "-c:v", "libx264",
+                    "-g", "40", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "32k", "-shortest", mp4], check=True)
+    told, calls = [], []
+
+    def broken(now, frame):
+        calls.append(frame)
+        raise ValueError("no")
+
+    ear = sounds.Ear(CFG, lambda what, at, *more: told.append((what, at, *more)))
+    ears = [broken, ear]
+    feed = rolling.Feed("test", lambda: mp4, ears).start()
+    end = time.time() + 20
+    while time.time() < end and not any(x[0] == "run" for x in told):
+        time.sleep(0.05)
+    feed.stop()
+    assert [x[0] for x in told[:4]] == ["off", "on", "off", "run"] and abs(told[3][2] - 4.5) < 0.4, told
+    assert len(calls) == 1 and ears == [ear], "the broken one was dropped"
+    assert feed.covers(time.time()), "pictures held all the while"
+    assert time.time() - ear.heard < 20
+    assert [round(x) for x in sounds.runs({"camera": "x", **CFG}, mp4)[0]][:3] in ([20, 4, -33], [20, 5, -33]), "and from a recording"
+
+# a microphone switched off sends pure silence
+import av  # noqa: E402
+
+ear = sounds.Ear(CFG, lambda *a: None)
+f = av.AudioFrame.from_ndarray(np.zeros((1, 1600), np.int16), format="s16", layout="mono")
+f.sample_rate = 16000
+ear(time.time(), f)
+assert ear.heard == 0, "silence isn't hearing"
+
+
+
+async def in_home_assistant() -> None:
+    """The two sensors follow what the listener says, and say nothing when there's no sound."""
+    import logging
+    from types import SimpleNamespace
+
+    from homeassistant import loader
+    from homeassistant.bootstrap import async_load_base_functionality
+    from homeassistant.config_entries import ConfigEntries
+    from homeassistant.core import HomeAssistant
+    from homeassistant.helpers.dispatcher import async_dispatcher_send
+    from homeassistant.helpers.entity_component import EntityComponent
+
+    with tempfile.TemporaryDirectory() as conf:
+        Path(conf, "camera_alerts.yaml").write_text("sounds:\n  fan: {camera: Shed, tone: 120, name: Shed fan}\n")
+        hass = HomeAssistant(conf)
+        loader.async_setup(hass)
+        hass.config_entries = ConfigEntries(hass, {})
+        await async_load_base_functionality(hass)
+        api = SimpleNamespace(channels=[3], camera_name=lambda ch: "Shed")
+        entry = SimpleNamespace(runtime_data=SimpleNamespace(host=SimpleNamespace(api=api, unique_id="nvr")))
+        for domain, made in (("binary_sensor", sounds.async_running_sensors), ("sensor", sounds.async_run_sensors)):
+            await EntityComponent(logging.getLogger(domain), domain, hass).async_add_entities(await made(hass, entry))
+
+        async def say(what, at=0, *run):
+            async_dispatcher_send(hass, f"{sounds.SIGNAL}_fan", what, at, *run)
+            await hass.async_block_till_done()
+            return hass.states.get("binary_sensor.fan").state, hass.states.get("sensor.fan_runs")
+
+        assert hass.states.get("binary_sensor.fan").state == "unavailable", "until sound comes"
+        assert hass.states.get("binary_sensor.fan").attributes["friendly_name"] == "Shed fan"
+        assert (await say("hearing"))[0] == "off" and (await say("on"))[0] == "on" and (await say("hearing"))[0] == "on"
+        assert (await say("off"))[0] == "off"
+        _, n = await say("run", 1_000_000, 4.04, -33.2, 25)
+        assert n.state == "1" and n.attributes["seconds"] == 4.0 and n.attributes["loudness"] == -33 and n.attributes["gap"] is None, n
+        _, n = await say("run", 1_000_090, 4.1, -33.2, 25)
+        assert n.state == "2" and n.attributes["gap"] == 90 and n.attributes["last_run"].startswith("1970-01-12T13:48:10"), n
+        await say("on")
+        assert (await say("deaf"))[0] == "unavailable" and (await say("hearing"))[0] == "off", "a run cut off by silence is over"
+        await hass.async_stop(force=True)
+
+
+asyncio.run(in_home_assistant())
+
+names = {"garage": 0, "shed": 3}
+assert sounds.errors({}, names) == [] and sounds.errors({"sounds": {"fan": {"camera": "Shed", "tone": 120}}}, names) == []
+errs = sounds.errors({"sounds": {"My Fan": {"camera": "Attic", "tone": True}}}, names)
+assert len(errs) == 3 and "lower-case" in errs[0] and "no camera called Attic" in errs[1] and "tone is a number" in errs[2], errs
+print("sounds: ok")
