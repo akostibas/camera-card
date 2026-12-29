@@ -4,7 +4,7 @@ Not part of upstream HA: added by camera-card. Works on a recording still in pro
 Keyframes only (~1 per 2s) because decoding the full 4K stream takes ~10s on a small host; this takes ~1s.
 With `focus` (a detection sensor), returns only `pictures` keyframes, chosen from while that sensor was on.
 
-HeldBox, held_frames: the same from the cameras' last minute, held in memory (rolling.py): no waiting on the NVR.
+held_box, held_frames: the same from the cameras' last minute, held in memory (rolling.py): no waiting on the NVR.
 
 reolink.box_frames: the same for a view's box (camera-card#45): how much the box changed, from the small
 stream, and the keyframes from when it did. No keyframes when nothing in the box changed.
@@ -95,16 +95,13 @@ def _keyframe_scores(files: list[str], box: list[float]) -> list[float]:
     return changed(stills(files, box), base=2)  # the two keyframes before the detection: PRE is 6s
 
 
-def _nearest(feed: rolling.Feed, want: list[float]) -> dict[int, tuple[float, object]]:
-    """Index in want (wall seconds, in order) -> the (wall, frame) held closest to it. What's between two far
-    apart isn't decoded."""
+def _nearest(src: rolling.Feed, want: list[float]) -> dict[int, tuple[float, object]]:
+    """Index in want (wall seconds, in order) -> the (wall, frame) held closest to it."""
     near: dict[int, tuple[float, object]] = {}
-    runs = [0, *(j for j in range(1, len(want)) if want[j] - want[j - 1] > 2), len(want)]
-    for a, b in zip(runs, runs[1:]):
-        for w, f in feed.frames(want[a] - 0.5, want[b - 1] + 0.5):
-            for j in range(a, b):
-                if j not in near or abs(w - want[j]) < abs(near[j][0] - want[j]):
-                    near[j] = (w, f)
+    for w, f in src.frames(want[0] - 0.5, want[-1] + 0.5):
+        for j, t in enumerate(want):
+            if j not in near or abs(w - t) < abs(near[j][0] - t):
+                near[j] = (w, f)
     return near
 
 
@@ -124,53 +121,43 @@ def held_frames(ch: int, t0: float, t1: float, pictures: int, width: int = 1280)
     return [_save(frames[w], f"{out}/h{i:02d}.jpg", width) for i, w in enumerate(sorted(frames))]
 
 
-class HeldBox:
-    """box_frames from the feed in memory, from t0 (wall seconds) on: ask for the scores as often as you like while a
-    visit goes on, as each second of video is decoded once (#87). Blocking, and for one thread at a time."""
-
-    def __init__(self, feed: rolling.Feed, box: list[float], t0: float):
-        self._feed, self._box, self._t0 = feed, box, t0
-        self._reader = rolling.Reader(feed, t0)
-        self._looks: list[np.ndarray] = []  # FPS a second from t0
-
-    def scores(self, t1: float) -> list[float] | None:
-        """How much the box changed at each look up to t1; None if the feed doesn't hold t0."""
-        for w, f in self._reader.more():
-            if (new := int((w - self._t0) * FPS) + 1 - len(self._looks)) > 0:  # more than one: the feed skipped
-                self._looks += [rolling.grey_box(f, self._box, SIDE)] * new
-        looks = self._looks[:max(1, round((t1 - self._t0) * FPS))]
-        return changed(np.stack(looks)) if looks else None
-
-    def pictures(self, t1: float, parent: Path, width: int = 1920, pictures: int = 6, gate: float = GATE) -> dict | None:
-        """What box_frames gives, up to t1; None if the feed doesn't hold t0."""
-        if (scores := self.scores(t1)) is None:
-            return None
-        none = {"scores": scores, "files": [], "times": [], "best": None}
-        chosen: list[int] = []
-        for i in sorted((i for i, sc in enumerate(scores) if sc >= gate), key=lambda i: -scores[i]):
-            if all(abs(i - j) >= FPS for j in chosen):  # a second apart: neighbours show the same thing
-                chosen.append(i)
-        chosen = sorted(chosen[:pictures])
-        near = _nearest(self._feed, [self._t0 + i / FPS for i in chosen]) if chosen else {}
-        if not near:
-            return none
-        out, kept = _folder(parent), sorted(near)
-        files = [_save(near[j][1], f"{out}/m{j:02d}.jpg", width) for j in kept]
-        kscores = [scores[chosen[j]] for j in kept]
-        return none | {"files": files, "times": [near[j][0] - self._t0 for j in kept], "kscores": kscores,
-                       "best": files[kscores.index(max(kscores))]}
+def held_box(feed: rolling.Feed, t0: float, t1: float, box: list[float],
+             parent: Path, width: int = 1920, pictures: int = 6, gate: float = GATE) -> dict | None:
+    """box_frames from the feed in memory, t0..t1 in wall seconds; None if it hasn't them.
+    With pictures 0, only the scores: cheap enough to ask every few seconds while a visit goes on."""
+    got = [(w, rolling.grey_box(f, box, SIDE)) for w, f in feed.frames(t0, t1)]
+    if not got:
+        return None
+    walls = np.array([w for w, _ in got])
+    scores = changed(np.stack([got[int(np.abs(walls - t).argmin())][1] for t in np.arange(t0, t1, 1 / FPS)]))
+    hits = [i for i, sc in enumerate(scores) if sc >= gate]
+    if not hits or not pictures:
+        return {"scores": scores, "files": [], "times": [], "best": None}
+    chosen: list[int] = []
+    for i in sorted(hits, key=lambda i: -scores[i]):
+        if all(abs(i - j) >= FPS for j in chosen):  # a second apart: neighbours show the same thing
+            chosen.append(i)
+    chosen = sorted(chosen[:pictures])
+    want = [t0 + i / FPS for i in chosen]
+    near = _nearest(feed, want)
+    out, files, kept = _folder(parent), [], sorted(near)
+    for j in kept:
+        files.append(_save(near[j][1], f"{out}/m{j:02d}.jpg", width))
+    if not files:
+        return {"scores": scores, "files": [], "times": [], "best": None}
+    best = max(range(len(files)), key=lambda k: scores[chosen[kept[k]]])
+    return {"scores": scores, "files": files, "times": [near[j][0] - t0 for j in kept],
+            "kscores": [scores[chosen[j]] for j in kept], "best": files[best]}
 
 
-async def start_feeds(hass: HomeAssistant, host, full: set[int]) -> list[rolling.Feed]:
-    """Hold one stream of every camera in FEEDS, for everything that needs one: the full one of each channel in
-    `full`, the small one of the rest."""
+async def start_feeds(hass: HomeAssistant, host) -> list[rolling.Feed]:
+    """Hold every camera's small stream in FEEDS, the one that everything needing that camera shares (#87)."""
     await RELAY.start(hass)
     started = []
     for ch in host.api.channels:
-        stream = "main" if ch in full else "sub"
-        if ch in FEEDS or not (url := await host.api.get_rtsp_stream_source(ch, stream)):
+        if ch in FEEDS or not (url := await host.api.get_rtsp_stream_source(ch, "sub")):
             continue
-        FEEDS[ch] = rolling.Feed(f"ch{ch} {stream}", lambda u=url: u, rolling.EARS.setdefault(ch, [])).start()
+        FEEDS[ch] = rolling.Feed(f"ch{ch}", lambda u=url: u, rolling.EARS.setdefault(ch, [])).start()
         started.append(FEEDS[ch])
         await asyncio.sleep(2)  # the NVR refused streams all opened in the same instant (2026-12-03)
     return started

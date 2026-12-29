@@ -2,8 +2,7 @@
 
 A boxed view looks here first: the seconds around a detection are ready at once, where the NVR lists a
 fresh recording only ~75s later. Packets are kept compressed (~0.3 Mbit/s small, ~3 full); they are
-decoded only when someone asks: a second of the full stream takes a Raspberry Pi 5 ~0.27s, of the small
-one ~0.01s (2026-12-29). Each feed reconnects by itself; a feed down a minute is logged.
+decoded only when someone asks. Each feed reconnects by itself; a feed down a minute is logged.
 """
 import io
 import logging
@@ -18,8 +17,7 @@ import numpy as np
 log = logging.getLogger(__name__)
 KEEP = 60  # seconds held: keyframes came up to 7s apart (2026-12-03), and a box looks back 6s
 QUIET = 60  # seconds without a packet before a feed is logged as down
-SMALL = 640  # how wide the cameras' small streams are
-EARS: dict[int, list] = {}  # channel -> who hears its feed's sound (sounds.py): called (wall seconds, av.AudioFrame or None)
+EARS: dict[int, list] = {}  # channel -> who hears its small stream's sound (sounds.py): called (wall seconds, av.AudioFrame or None)
 
 
 class Feed:
@@ -29,7 +27,6 @@ class Feed:
         self.name, self._url = name, url
         self._ears = [] if ears is None else ears  # shared, so one can start listening to a feed already up
         self._packets: deque = deque()  # (wall seconds, bytes, pts, keyframe)
-        self._count = 0  # packets ever held, so a Reader knows which it has had
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self.codec = None  # (name, extradata, time_base) of the stream now held
@@ -106,14 +103,13 @@ class Feed:
     def _hold(self, now: float, data: bytes, pts: int, key: bool) -> None:
         with self._lock:
             self._packets.append((now, data, pts, key))
-            self._count += 1
             self.last = now
-            self._tell(("video", data, pts, key))
             while self._packets and self._packets[0][0] < now - KEEP:
                 self._packets.popleft()
+            self._tell(("video", data, pts, key))
 
     def _tell(self, piece) -> None:
-        for tap in self._taps:
+        for tap in list(self._taps):
             tap(piece)
 
     def listen(self, tap) -> tuple[list, tuple, tuple | None]:
@@ -135,14 +131,37 @@ class Feed:
 
     def frames(self, t0: float, t1: float):
         """(wall seconds, av.VideoFrame) for t0..t1, decoded from the keyframe before t0. Blocking."""
-        for at, f in Reader(self, t0).more(t1 + 2, last=True):  # decoders hold a frame or two back
-            if at > t1:
-                return
-            yield at, f
+        with self._lock:
+            packets, codec = list(self._packets), self.codec
+        if not codec:
+            return
+        starts = [i for i, (w, _, _, k) in enumerate(packets) if k and w <= t0]
+        if not starts:
+            return
+        name, extra, tb = codec
+        dec = av.CodecContext.create(name, "r")
+        if extra:
+            dec.extradata = extra
+        k_wall, _, k_pts, _ = packets[starts[-1]]
+        w = k_wall
+        for w, data, pts, _ in packets[starts[-1]:]:
+            if w > t1 + 2:  # decoders hold a frame or two back
+                break
+            pk = av.Packet(data)
+            pk.pts, pk.time_base = pts, tb
+            for f in dec.decode(pk):
+                # by the stream's own clock from the keyframe: packets arrive in bursts
+                at = k_wall + float((f.pts - k_pts) * tb) if f.pts is not None else w
+                if t0 <= at <= t1:
+                    yield at, f
+        else:  # ran out of packets: the frames the decoder held back
+            for f in dec.decode(None):
+                at = k_wall + float((f.pts - k_pts) * tb) if f.pts is not None else w
+                if t0 <= at <= t1:
+                    yield at, f
 
-    def latest(self, width: int = 1280, small: bool = False) -> tuple[float, bytes] | None:
-        """(wall seconds, JPEG) of the newest frame held, or None before any. Blocking: decodes from a keyframe.
-        small: a thumbnail, and from the full stream its newest keyframe (2s old at most), for a tenth of the work."""
+    def latest(self, width: int = 1280) -> tuple[float, bytes] | None:
+        """(wall seconds, JPEG) of the newest frame held, or None before any. Blocking: decodes from a keyframe."""
         with self._lock:
             key = next((w for w, _, _, k in reversed(self._packets) if k), None)
         if key is None:
@@ -150,67 +169,22 @@ class Feed:
         last = None
         # to the end, not to a time: frames go by the camera's clock, and packets can arrive seconds late (#76)
         for last in self.frames(key, math.inf):
-            if small and last[1].width >= 2 * SMALL:
-                break
+            pass
         if last is None:
             return None
         at, f = last
-        w = min(SMALL if small else width, f.width)
+        w = min(width, f.width)
         out = io.BytesIO()
         f.reformat(width=w, height=round(w * f.height / f.width / 2) * 2).to_image().save(out, "JPEG", quality=80)
         return at, out.getvalue()
 
 
-class Reader:
-    """A feed's frames from t0 on, each decoded once however often it's asked for more (#87)."""
-
-    def __init__(self, feed: Feed, t0: float):
-        self._feed, self._t0, self._dec = feed, t0, None
-
-    def more(self, until: float = math.inf, last: bool = False):
-        """(wall seconds, av.VideoFrame) of the packets come by `until` since the last call. Blocking.
-        last: nobody will ask again, so the frames the decoder holds back come too."""
-        with self._feed._lock:
-            packets, codec, first = list(self._feed._packets), self._feed.codec, self._feed._count - len(self._feed._packets)
-        if self._dec is None:
-            starts = [i for i, (w, _, _, k) in enumerate(packets) if k and w <= self._t0]
-            if not codec or not starts:
-                return
-            self._codec, self._next = codec, first + starts[-1]
-            self._dec = av.CodecContext.create(codec[0], "r")
-            if codec[1]:
-                self._dec.extradata = codec[1]
-            self._wall, _, self._pts, _ = packets[starts[-1]]
-        elif codec != self._codec or self._next < first:  # another stream now, or a minute since the last call
-            return
-        for w, data, pts, _ in packets[self._next - first:]:
-            if w > until:
-                return
-            self._next += 1
-            pk = av.Packet(data)
-            pk.pts, pk.time_base = pts, codec[2]
-            yield from self._timed(self._dec.decode(pk), w)
-        if last and packets:
-            yield from self._timed(self._dec.decode(None), packets[-1][0])
-
-    def _timed(self, frames, w: float):
-        for f in frames:
-            # by the stream's own clock from the keyframe: packets arrive in bursts
-            at = self._wall + float((f.pts - self._pts) * self._codec[2]) if f.pts is not None else w
-            if at >= self._t0:
-                yield at, f
-
-
 def grey_box(frame, box: list[float], side: int) -> np.ndarray:
-    """The box of a decoded frame as side x side grey levels, as box_change.looks gives them. A full-size one is
-    averaged down to the small stream's size first: the gate was set on that, and single pixels are noisier."""
+    """The box of a decoded frame as side x side grey levels, as box_change.looks gives them."""
     g = frame.to_ndarray(format="gray")
     h, w = g.shape
     x0, y0, x1, y1 = box
     crop = g[int(h * y0):max(int(h * y1), int(h * y0) + 1), int(w * x0):max(int(w * x1), int(w * x0) + 1)]
-    if (n := min(w // SMALL, *crop.shape)) > 1:
-        ch, cw = crop.shape[0] // n, crop.shape[1] // n
-        crop = crop[:ch * n, :cw * n].reshape(ch, n, cw, n).mean(axis=(1, 3)).round().astype(np.uint8)
     ys = (np.arange(side) + 0.5) * crop.shape[0] / side
     xs = (np.arange(side) + 0.5) * crop.shape[1] / side
     return crop[ys.astype(int)][:, xs.astype(int)]

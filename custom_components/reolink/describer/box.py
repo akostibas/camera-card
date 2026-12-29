@@ -22,10 +22,10 @@ from state import crop, p_yes
 
 
 def asked(cfg):
-    """{event: its question}, for the events the model answers. COMPAT: a lone `ask` is event "yes" until 2027-01-04."""
-    if "events" not in cfg:
-        return {"yes": str(cfg["ask"]).strip()} if cfg.get("ask") else {}
-    return {k: str(ev["ask"]).strip() for k, ev in (cfg["events"] or {}).items() if (ev or {}).get("ask")}
+    """{event: its questions}, for the events the model answers. COMPAT: a lone `ask` is event "yes" until 2027-01-04."""
+    events = cfg["events"] or {} if "events" in cfg else {"yes": {"ask": cfg.get("ask")}}
+    return {k: [str(q).strip() for q in (ev["ask"] if isinstance(ev["ask"], list) else [ev["ask"]])]
+            for k, ev in events.items() if (ev or {}).get("ask")}
 
 
 def check(settings, view, files, post=post, spend=None):
@@ -33,6 +33,7 @@ def check(settings, view, files, post=post, spend=None):
     cfg = views(settings)[view]
     sure = (settings.get("thresholds") or {}).get("sure", 0.5)
     qs = asked(cfg)
+    each = {f"{k}_{i}" if i else k: q for k, asks in qs.items() for i, q in enumerate(asks)}
     if not files or not qs:
         return {"yes": dict.fromkeys(qs, False), "p": dict.fromkeys(qs)}, 0  # nothing to look at, or to ask
     with tempfile.TemporaryDirectory() as tmp:
@@ -44,10 +45,11 @@ def check(settings, view, files, post=post, spend=None):
             if not ok:
                 return {"warning": warning}, 3
         scene = cfg.get("scene")
-        args = [x for c in cut for x in ("--file", c)] + [x for k, q in qs.items() for x in ("--yesno", f"{k}={q}")]
+        args = [x for c in cut for x in ("--file", c)] + [x for k, q in each.items() for x in ("--yesno", f"{k}={q}")]
         answers = post(args + ([f"The scene: {scene}"] if scene else []), timeout=20)
-    p = {k: round(p_yes(answers[k]), 3) for k in qs}
-    return {"yes": {k: v >= sure for k, v in p.items()}, "p": p}, 0
+    # an event is as likely as the least likely of its questions: they're answered apart, and all must be yes
+    p = {k: round(min(p_yes(answers[f"{k}_{i}" if i else k]) for i in range(len(asks))), 3) for k, asks in qs.items()}
+    return {"yes": {k: v >= ((cfg.get("events") or {}).get(k) or {}).get("sure", sure) for k, v in p.items()}, "p": p}, 0
 
 
 if __name__ == "__main__":

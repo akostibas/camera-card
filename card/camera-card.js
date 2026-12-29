@@ -1166,7 +1166,7 @@ function mount(host, config) {
     if (Date.now() - (noLatest.get(ch) || 0) > 60000) {
       img.dataset.busy = Date.now();
       try {
-        const r = await host.hass.fetchWithAuth(`/api/reolink/latest/${ch}?small=1`);
+        const r = await host.hass.fetchWithAuth(`/api/reolink/latest/${ch}`);
         if (r.ok) {
           const old = img.getAttribute('src') || '';
           img.src = URL.createObjectURL(await r.blob());

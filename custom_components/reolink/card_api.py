@@ -196,10 +196,10 @@ def _write_still(path: Path, jpg: bytes) -> None:
 
 
 class LatestView(HomeAssistantView):
-    """GET /api/reolink/latest/{ch}[?small=1]: the camera's newest frame, from the last minute held in memory (#43).
+    """GET /api/reolink/latest/{ch}: the camera's newest frame, from the last minute held in memory (#43).
 
-    At once, where a snapshot from the camera takes 2-4s. small=1 (the grid, every few seconds) is a thumbnail,
-    far cheaper to make from a full-size feed. 404 when none is held, so the card falls back to the camera's own picture.
+    At once, where a snapshot from the camera takes 2-4s. 404 when its feed isn't held, so the card falls back
+    to the camera's own picture.
     """
 
     requires_auth = True
@@ -208,7 +208,7 @@ class LatestView(HomeAssistantView):
 
     def __init__(self, hass: HomeAssistant) -> None:
         self.hass = hass
-        self._recent: dict[tuple[int, bool], tuple[float, bytes]] = {}  # (made, JPEG): a grid of phones asks often
+        self._recent: dict[int, tuple[float, bytes]] = {}  # (made, JPEG): a grid of phones asks often
 
     async def get(self, request: web.Request, ch: str) -> web.Response:
         from .alert_frames import FEEDS  # numpy and av: only once someone asks
@@ -217,14 +217,13 @@ class LatestView(HomeAssistantView):
             channel = int(ch)
         except ValueError:
             return web.Response(status=HTTPStatus.BAD_REQUEST, text="channel is a number")
-        small = bool(request.query.get("small"))
-        made, jpg = self._recent.get((channel, small), (0.0, b""))
+        made, jpg = self._recent.get(channel, (0.0, b""))
         if time.time() - made > 1:
             feed = FEEDS.get(channel)
-            got = await self.hass.async_add_executor_job(lambda: feed.latest(small=small)) if feed else None
+            got = await self.hass.async_add_executor_job(feed.latest) if feed else None
             if not got or time.time() - got[0] > 10:  # a feed that stalled: its picture would lie
                 return web.Response(status=HTTPStatus.NOT_FOUND, text="no recent picture held")
-            made, jpg = self._recent[channel, small] = (time.time(), got[1])
+            made, jpg = self._recent[channel] = (time.time(), got[1])
         return web.Response(body=jpg, content_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 

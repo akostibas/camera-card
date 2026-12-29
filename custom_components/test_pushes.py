@@ -134,8 +134,8 @@ async def main(part: str) -> None:
         pushes.LAG = pushes.OVERLAP = 0
         held = []
 
-        async def start_feeds(hass, host, mains):  # no camera streams here: boxes fall back to the recording
-            held.append(mains)
+        async def start_feeds(hass, host):  # no camera streams here: boxes fall back to the recording
+            held.append(host)
             return []
         alert_frames.start_feeds = start_feeds
 
@@ -389,7 +389,7 @@ async def main(part: str) -> None:
             assert box_why()["to"] == ["me"]
             assert [n for n, _ in calls].count("verdict") == 1, "only the camera's own view tunes"
             assert looked[-1] == (5, pushes.PRE + 2, [0, 0.5, 0.5, 1]), "from before the detection, never the live picture"
-            assert held == [{5}], "the boxed camera's one feed is its full stream (#87)"
+            assert len(held) == 1, "the cameras' feeds are opened once"
 
             spot["picked"] = {"spot.parks", "spot.moved"}
             assert await box_run("no") == (["Something moved in our spot"], ["spot.moved"]), "the free one: the box changed"
@@ -401,7 +401,7 @@ async def main(part: str) -> None:
 
             # The camera's one feed holds the moment (#87): looked for there, never in the recording
             clip = str(Path(d, "clip.mp4"))
-            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=0x707070:s=1280x960:r=20:d=12", "-vf",
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=0x707070:s=640x480:r=10:d=12", "-vf",
                             "drawbox=x=iw/8:y=ih*5/8:w=iw/4:h=ih/4:c=0x202020:t=fill:enable='between(t,6,7)'", "-c:v", "libx264",
                             "-g", "40", "-pix_fmt", "yuv420p", clip], check=True)
             feed, alert_frames.FRAME_DIR = rolling.Feed("test", lambda: ""), Path(d, "held")
@@ -417,7 +417,7 @@ async def main(part: str) -> None:
             assert len(looked) == recordings, "the recording wasn't asked for"
             sent = next(c["data"]["image"] for n, c in calls if n == "app" and c["title"] == "Our spot")
             with av.open(hass.config.path("alert-pictures", sent.rsplit("/", 1)[1])) as c:
-                assert c.streams.video[0].codec_context.width == 1280, "the phone's picture, from the full-size feed"
+                assert c.streams.video[0].codec_context.width == 640, "the phone's picture, from the same feed"
             del alert_frames.FEEDS[5]
 
             recorded = {"files": [], "best": None, "scores": [0.01], "times": []}

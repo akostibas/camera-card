@@ -55,7 +55,7 @@ VIEW_CARD = {"visitor": "doorbell"}  # a view's kind -> the card's
 VIEW_KEYS = ("camera", "channel", "name", "title", "watch", "captions", "look", "box", "ask_box", "events", "ask", "priority", "cooldown",
              "push", "scene", "actions_list", "tally", "max_actions", "action_min", "animals_list", "vehicles_list",
              "vehicle_actions_list", "car_names", "door_check", "fallback", "state", "every_motion", "model")
-EVENT_KEYS = ("name", "ask", "emoji", "from", "silence")
+EVENT_KEYS = ("name", "ask", "sure", "emoji", "from", "silence")
 
 
 def unknown(where: str, cfg: dict, known: tuple, errors: list[str]) -> None:
@@ -244,7 +244,12 @@ def box_events(key: str, cfg: dict, title: str, errors: list[str]) -> list[dict]
             errors.append(f"{key}: event {k} needs a name, as people will pick it")
         else:
             unknown(f"{key}: event {k}", ev, EVENT_KEYS, errors)
-            ask = str(ev.get("ask") or "").strip()
+            asks, sure = ev.get("ask") or [], ev.get("sure")
+            ask = " And: ".join(str(q).strip() for q in (asks if isinstance(asks, list) else [asks]))
+            if "box" not in cfg and (isinstance(asks, list) and asks or sure is not None):
+                errors.append(f"{key}: event {k}: several questions, and its own sure, are for a view with a box")
+            if sure is not None and not (isinstance(sure, (int, float)) and 0 < sure <= 1):
+                errors.append(f"{key}: event {k}: sure is how likely a yes must be, from 0 to 1, not {sure}")
             emoji = str(ev.get("emoji") or "").strip()
             src = {"from": str(ev["from"]).strip().lower()} if ev.get("from") else {}
             if len(emoji) > EMOJI_MAX:
@@ -483,18 +488,18 @@ def async_setup_pushes(hass, config_entry) -> None:
         feed, t0 = alert_frames.FEEDS.get(e["channel"]), at.timestamp() - PRE
         if not feed or not feed.covers(t0):
             return None
-        box = alert_frames.HeldBox(feed, e["box"], t0)
         end = at.timestamp() + max(e["watch"].get(kind, 0), 2)
         parent = alert_frames.FRAME_DIR / f"ch{e['channel']}"
         while True:
             t1 = min(time.time() - 1, end)  # a second for the last packets to arrive
-            if (scores := await hass.async_add_executor_job(box.scores, t1)) is None:
+            got = await hass.async_add_executor_job(alert_frames.held_box, feed, t0, t1, e["box"], parent, 1920, 0)
+            if got is None:
                 return None
-            hits = [i for i, sc in enumerate(scores) if sc >= alert_frames.GATE]
+            hits = [i for i, sc in enumerate(got["scores"]) if sc >= alert_frames.GATE]
             if t1 >= end or (hits and t1 - (t0 + hits[-1] / alert_frames.FPS) >= SETTLE):
                 break
             await asyncio.sleep(1)
-        got = await hass.async_add_executor_job(box.pictures, t1, parent)
+        got = await hass.async_add_executor_job(alert_frames.held_box, feed, t0, t1, e["box"], parent)
         log.info("Alert %s: looked in the camera's last minute, %.0fs after the detection%s", e["key"],
                  time.time() - at.timestamp(), f"; pictures in {Path(got['files'][0]).parent}" if got and got["files"] else "")
         return got
@@ -812,8 +817,8 @@ def async_setup_pushes(hass, config_entry) -> None:
             log.error("%s: %s", SETTINGS_FILE, err)
         if not found:
             return
-        # one stream of every camera, the full one where a box needs sharp pictures (#87)
-        feeds = await alert_frames.start_feeds(hass, host, {e["channel"] for e in found if "box" in e})
+        # every camera's small stream: boxes now, and pictures without waiting on a camera later
+        feeds = await alert_frames.start_feeds(hass, host)
         config_entry.async_on_unload(lambda: alert_frames.stop_feeds(feeds))
         reg = er.async_get(hass)
 
@@ -1022,6 +1027,11 @@ if __name__ == "__main__":  # python3 pushes.py
     assert errs == ["mail: ask_box is [left, top, right, bottom], fractions from 0 to 1, not [0.5, 0, 0.2, 1]"], errs
     assert errors == ["mail: event Bad Key: name it with lower-case letters, digits and _",
                       "mail: event unnamed needs a name, as people will pick it"], errors
+    asks = {"mail": {"name": "The mail came", "ask": ["A carrier?", "At the box?"], "sure": 0.45}}
+    found, errs = views({"views": {"mail": {"camera": 5, "box": [0, 0, 1, 1], "watch": ["person"], "events": asks}}})
+    assert not errs and found[0]["events"][0]["ask"] == "A carrier? And: At the box?", errs
+    assert views({"views": {"yard": {"camera": 5, "events": {"mail": asks["mail"] | {"from": "person"}}}}})[1] == \
+        ["yard: event mail: several questions, and its own sure, are for a view with a box"]
     found, errors = views(example, {"doorbell": 5, "garage": 0, "side yard": 3, "crawl space": 2})
     assert [v["id"] for v in found[4]["events"]] == ["parking.moved", "parking.parks"], found[4]
 
