@@ -263,6 +263,7 @@ class ReolinkVODMediaSource(MediaSource):
     async def async_warm(self) -> None:
         """Pre-load the last WARM_DAYS finished days, so scrolling back doesn't wait on the NVR."""
         saved = await self.hass.async_add_executor_job(_load_vod_cache)
+        starting = True  # today's lists are being fetched, and the NVR answers one search at a time (#84)
         while True:
             entries = self.hass.config_entries.async_loaded_entries(DOMAIN)
             added = 0
@@ -296,7 +297,7 @@ class ReolinkVODMediaSource(MediaSource):
                     for day in days:
                         key = (entry.entry_id, channel, WARM_STREAM, day.year, day.month, day.day, None)
                         known = key in _FINISHED_DAY_VODS
-                        if known and key != oldest_key:
+                        if known and (starting or key != oldest_key):
                             continue
                         try:
                             await self._async_day_vods(*key, again=known)
@@ -319,6 +320,7 @@ class ReolinkVODMediaSource(MediaSource):
                 except Exception:  # noqa: BLE001 - keep warming; only restarts lose out
                     _LOGGER.warning("Saving %s failed", _VOD_CACHE_FILE, exc_info=True)
                 _LOGGER.debug("Warmed %s recording lists", added)
+            starting = starting and not entries
             # retry soon until the integration is loaded, then hourly picks up each new day
             await asyncio.sleep(3600 if entries else 5)
 
