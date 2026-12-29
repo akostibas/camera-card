@@ -221,6 +221,7 @@ async def async_running_sensors(hass, config_entry) -> list:
     from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
     from homeassistant.core import callback
     from homeassistant.helpers.dispatcher import async_dispatcher_connect
+    from homeassistant.helpers.event import async_call_later
 
     host_id = config_entry.runtime_data.host.unique_id
 
@@ -230,7 +231,7 @@ async def async_running_sensors(hass, config_entry) -> list:
         _attr_available = False
 
         def __init__(self, key: str, cfg: dict) -> None:
-            self._key = key
+            self._key, self._late, self._ending = key, 0.0, None
             self._attr_unique_id = f"{host_id}_sound_{key}"
             self._attr_name = _title(key, cfg)
             self.entity_id = f"binary_sensor.{key}"
@@ -238,12 +239,28 @@ async def async_running_sensors(hass, config_entry) -> list:
 
         async def async_added_to_hass(self) -> None:
             self.async_on_remove(async_dispatcher_connect(self.hass, f"{SIGNAL}_{self._key}", self._got))
+            self.async_on_remove(lambda: self._ending and self._ending())
+
+        @callback
+        def _over(self, _now=None) -> None:
+            self._ending = None
+            self._attr_is_on = False
+            self.async_write_ha_state()
 
         @callback
         def _got(self, what: str, at: float, *run: float) -> None:
+            if what == "off" and self._attr_is_on:
+                # "on" comes at_least seconds late, "off" under one: evened out, the history shows a run's true length
+                if not self._ending:
+                    self._ending = async_call_later(self.hass, max(0, at + self._late - time.time()), self._over)
+                return
+            if what == "on" and self._ending:
+                self._ending()
+                self._over()
             was = (self._attr_available, self._attr_is_on)
             if what in ("on", "off"):
                 self._attr_is_on = what == "on"
+                self._late = time.time() - at
             elif what in ("hearing", "deaf"):
                 self._attr_available = what == "hearing"
                 self._attr_is_on = bool(self._attr_is_on) and self._attr_available
