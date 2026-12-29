@@ -35,6 +35,8 @@ views:
   pets: {{camera: Yard, watch: {{animal: 1}}, events: {{rat: {{name: Rat, from: animal, ask: "A rat?"}},
     bug: {{name: Bugs, from: animal, ask: "A bug?", silence: true}}}}}}
   attic: {{camera: Attic, watch: {{person: 2, animal: 2, motion: 2}}, every_motion: true}}
+  porch: {{camera: Porch, watch: {{visitor: 0, animal: 1, motion: 0}}}}
+  gate: {{camera: Gate, watch: {{visitor: 0, person: 2, motion: 2}}, every_motion: true}}
 thresholds: {{sure: 0.5, maybe: 0.3}}
 """
 BOX = """import json, pathlib, sys
@@ -71,10 +73,10 @@ async def main(part: str) -> None:
             async with camera["lock"]:
                 await asyncio.sleep(camera["slow"])
                 snaps.append((ch, stream))
-            return b"jpeg"
-        api = SimpleNamespace(channels=[1, 2, 5], is_nvr=True, supported=lambda ch, f: True, camera_uid=lambda ch: f"UID{ch}",
-                              camera_name=lambda ch: {1: "Yard", 2: "Attic", 5: "Doorbell"}[ch], get_snapshot=snapshot,
-                              ai_supported=lambda ch, t: True, is_doorbell=lambda ch: ch == 5)
+            return b"jpeg%d" % len(snaps)
+        api = SimpleNamespace(channels=[1, 2, 3, 4, 5], is_nvr=True, supported=lambda ch, f: True, camera_uid=lambda ch: f"UID{ch}",
+                              camera_name=lambda ch: {1: "Yard", 2: "Attic", 3: "Porch", 4: "Gate", 5: "Doorbell"}[ch], get_snapshot=snapshot,
+                              ai_supported=lambda ch, t: True, is_doorbell=lambda ch: ch in (3, 4, 5))
         listed: list = []
 
         async def request_vod_files(ch, since, end, **kwargs):  # the NVR's list of a day's recordings
@@ -94,6 +96,10 @@ async def main(part: str) -> None:
                ("binary_sensor", "NVR_UID1_motion"): "binary_sensor.yard_motion",
                ("binary_sensor", "NVR_UID1_pet"): "binary_sensor.yard_animal",
                ("binary_sensor", "NVR_UID2_motion"): "binary_sensor.attic_motion",
+               ("binary_sensor", "NVR_UID3_visitor"): "binary_sensor.porch_visitor",
+               ("binary_sensor", "NVR_UID3_motion"): "binary_sensor.porch_motion",
+               ("binary_sensor", "NVR_UID3_pet"): "binary_sensor.porch_animal",
+               ("binary_sensor", "NVR_UID4_visitor"): "binary_sensor.gate_visitor",
                ("binary_sensor", "NVR_UID2_pet"): "binary_sensor.attic_animal",
                ("binary_sensor", "NVR_UID2_person"): "binary_sensor.attic_person",
                ("sensor", "NVR_UID2_day_night_state"): "sensor.attic_day_night_state",
@@ -141,7 +147,7 @@ async def main(part: str) -> None:
         async def targets(hass, view, kind, at):  # someone ticked the bell, people, motion and street cars; not yard cars
             asked.append((view["key"], kind))
             me = {"me": [(0, mine["pace"])]}
-            if view["key"] in ("spot", "pets", "attic"):
+            if view["key"] in ("spot", "pets", "attic", "gate"):
                 return me if kind in spot["picked"] else {}
             return {} if (view["key"], kind) == ("yard", "vehicle") else me
         prefs.async_pushers = targets
@@ -233,6 +239,58 @@ async def main(part: str) -> None:
             assert await during(0.5) == ["nothing"], "in its pictures: one look"
             assert await during(3.0) == ["nothing", "sent"], "after them: its own look"
 
+        if part == "rings":
+            # A ring never waits for, or loses to, another alert from its view (#79)
+            def turn(eid, to="on"):
+                hass.states.async_set(eid, to)
+
+            async def together(*events, wait=12):
+                """Each (seconds in, sensor) comes on; (kind, seconds in, picture's bytes) of what's sent, in order."""
+                calls.clear()
+                snaps.clear()
+                for _, eid in events:
+                    turn(eid, "off")
+                await hass.async_block_till_done()
+                t0, sent = time.monotonic(), []
+                for at, eid in events:
+                    await asyncio.sleep(max(0, t0 + at - time.monotonic()))
+                    turn(eid, "off")
+                    await hass.async_block_till_done()
+                    turn(eid)
+                while time.monotonic() - t0 < wait and len(sent) < len(events):
+                    await asyncio.sleep(0.05)
+                    for _, c in [c for c in calls if c[0] == "app"][len(sent):]:
+                        shot = Path(hass.config.path("alert-pictures", c["data"]["image"].rsplit("/", 1)[1])).read_bytes()
+                        sent.append((c["message"].split()[3], time.monotonic() - t0, shot))
+                await asyncio.sleep(0.3)
+                assert len([c for c in calls if c[0] == "app"]) == len(sent), "nothing more is sent"
+                return sent
+            Path(d, "slow").touch()  # the describer takes 2.5 s
+            alone = (await together((0, "binary_sensor.porch_visitor")))[0][1]
+            sent = await together((0, "binary_sensor.porch_motion"), (1.2, "binary_sensor.porch_visitor"))
+            assert sorted(k for k, *_ in sent) == ["Motion", "Visitor"], ("a ring while motion is being described", sent)
+            rang = next(t for k, t, _ in sent if k == "Visitor") - 1.2
+            assert rang < alone + 1, f"the ring waited: {rang:.1f}s, {alone:.1f}s on its own"
+            sent = {k: shot for k, _, shot in await together((0, "binary_sensor.porch_animal"), (0.6, "binary_sensor.porch_visitor"))}
+            assert set(sent) == {"Animal", "Visitor"} and sent["Animal"] == b"jpeg1" != sent["Visitor"], \
+                f"each alert keeps its own pictures: {sent}"
+            assert [k for k, *_ in await together((0, "binary_sensor.porch_visitor"), (1.2, "binary_sensor.porch_visitor"))] \
+                == ["Visitor"] * 2, "a second ring too"
+            got = await together((0, "binary_sensor.porch_motion"), (1.2, "binary_sensor.porch_visitor"),
+                                 (3.1, "binary_sensor.porch_animal"), wait=6)
+            assert [k for k, *_ in got] == ["Motion", "Visitor"], ("one alert's end doesn't open the view while the ring's is going", got)
+            Path(d, "slow").unlink()
+
+            # Where the AI decides what each motion was (#63), a ring is still a ring, whoever it sees
+            Path(d, "seen").write_text(json.dumps({"person": "yes", "vehicle": "no", "animal": "no"}))
+            for picked in ({"doorbell"}, {"person"}, {"doorbell", "person"}):
+                spot["picked"] = picked
+                got = await fire("binary_sensor.gate_visitor", 15)
+                assert [n for n, _ in got].count("app") == 1, (f"picked {picked}", got)
+            mine["pace"] = "first"  # two alerts, then quiet: one that's both a ring and a person counts once
+            assert [[n for n, _ in await fire("binary_sensor.gate_visitor", 15)].count("app") for _ in range(3)] == [1, 1, 0]
+            Path(d, "seen").unlink()
+
         if part == "alerts":
             got = await fire("binary_sensor.door_visitor", 15)
             assert [n for n, _ in got] == ["verdict", "app", "keep"] and snaps == [(5, "main")], ("watch 0: one picture, at once", got, snaps)
@@ -272,7 +330,7 @@ async def main(part: str) -> None:
             sent = Path(d, "files").read_text().split()
             assert sent[:pushes.LEAD] == early["files"] and len(sent) == pushes.LEAD + pushes.MAX_FRAMES <= 16, sent
             picture = Path(hass.config.path("alert-pictures", got[1][1]["data"]["image"].rsplit("/", 1)[1]))
-            assert picture.read_bytes() == b"jpeg", "the phone's picture is still the live one"
+            assert picture.read_bytes() == b"jpeg1", "the phone's picture is still the live one"
             looks = len(before)
             await fire("binary_sensor.door_visitor", 15)
             assert len(before) == looks and "early" not in Path(d, "files").read_text(), "a ring never waits for them"
@@ -446,7 +504,7 @@ async def main(part: str) -> None:
     print(f"{part}: ok")
 
 
-PARTS = ("alerts", "boxes and kinds", "motion and visits", "false alarms")
+PARTS = ("alerts", "boxes and kinds", "motion and visits", "false alarms", "rings")
 if sys.argv[1:]:
     asyncio.run(main(sys.argv[1]))
 else:
