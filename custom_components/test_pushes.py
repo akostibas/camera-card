@@ -29,7 +29,7 @@ dashboard: cams/0
 describer: {describer}
 cooldown: 0
 views:
-  door: {{camera: Doorbell, watch: [visitor], priority: 1}}
+  door: {{camera: Doorbell, watch: [visitor]}}
   street: {{camera: doorbell, watch: {{vehicle: 1}}}}
   yard: {{camera: Yard, watch: {{person: 1, vehicle: 1, motion: 0}}}}
   spot: {{camera: Doorbell, name: Our spot, box: [0, 0.5, 0.5, 1], watch: {{vehicle: 1}}, events: {{
@@ -146,16 +146,16 @@ async def main(part: str) -> None:
             return early["files"]
         alert_frames.held_frames = held_frames
 
-        mine = {"pace": "all"}
+        mine = {"pace": "all", "level": "normal", "ring": "critical"}
 
         async def targets(hass, view, kind, at):  # someone ticked the bell, people, motion and street cars; not yard cars
             asked.append((view["key"], kind))
-            me = {"me": [(0, mine["pace"])]}
+            me = {"me": [prefs.Push(0, mine["pace"], mine["ring" if kind == "doorbell" else "level"])]}
             if view["key"] in ("spot", "pets", "attic", "gate"):
                 return me if kind in spot["picked"] else {}
             return {} if (view["key"], kind) == ("yard", "vehicle") else me
         prefs.async_pushers = targets
-        prefs.phones = lambda hass, who: ["mobile_app_pocket"] if who else []
+        prefs.phones = lambda hass, who: {"mobile_app_pocket": who["me"]} if who else {}
 
         async def names(hass, uids):
             return sorted(uids)
@@ -311,7 +311,22 @@ async def main(part: str) -> None:
             assert await alerts("binary_sensor.porch_visitor") == [1], "a courier's ring"
             spot["picked"] = {"person", "gate.parcel"}
             assert await alerts("binary_sensor.gate_visitor") == [0], "without the doorbell picked, it's one more person"
-            prefs.PACES["first"] = burst
+            prefs.PACES["first"], mine["pace"] = burst, "all"
+
+            # How hard it reaches the phone (#59): a ring as its own setting says, whatever was seen with it
+            async def level(eid, *picked):
+                spot["picked"] = set(picked)
+                return [c["data"]["push"]["interruption-level"] for n, c in await fire(eid, 15) if n == "app"]
+            assert await level("binary_sensor.gate_person", "person") == ["active"]
+            assert await level("binary_sensor.gate_visitor", "doorbell", "person") == ["critical"], "someone seen at a ring"
+            assert await level("binary_sensor.gate_visitor", "doorbell", "gate.parcel") == ["critical"], "a parcel, at a ring"
+            assert await level("binary_sensor.porch_visitor") == ["critical"], "a courier's ring"
+            assert await level("binary_sensor.gate_visitor", "person") == ["active"], "without the doorbell picked, it's one more person"
+            assert await level("binary_sensor.porch_animal") == ["active"], "an animal at the door isn't a ring"
+            mine |= {"level": "urgent", "ring": "quiet"}
+            assert await level("binary_sensor.porch_animal") == ["time-sensitive"]
+            Path(d, "rat").write_text("0")
+            assert await level("binary_sensor.porch_visitor") == ["passive"], "turned down on purpose"
             Path(d, "seen").unlink()
 
         if part == "alerts":

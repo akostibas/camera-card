@@ -117,8 +117,6 @@ sounds:
 #   look           describe (default): the model words it; plain: no model, "Person detected"
 #   captions       detections it describes in the card's feed when they don't alert anyone, and how many
 #                  seconds of their recording to describe, e.g. {person: 130}. Each one costs a model call
-#   priority       0 (default): breaks through Focus, but not a muted phone. 1: a critical alert, at full volume
-#                  through mute and Focus (iPhone asks each person to allow these once). Below 0: arrives quietly
 #   model          the model this view asks, where the household's `model` does worse at its question
 #
 # How to describe it:
@@ -179,7 +177,6 @@ views:
     camera: Doorbell
     name: Front step
     watch: {visitor: 0, animal: 3, motion: 0}  # someone is waiting at the door: alert at once
-    priority: 1
     scene: Doorbell camera looking out from the front door.
     actions_list:
       - delivering a package

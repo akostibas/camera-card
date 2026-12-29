@@ -15,6 +15,9 @@ opening anything.
   about once, not once per detection.
 - **Less missed.** Fewer real visitors, pests, or open doors that never reach
   the phone.
+- **No louder than it's worth.** An alert interrupts someone only as much as
+  they've said it should: less that breaks into a meeting or a night's sleep,
+  without anyone else in the house losing what they rely on.
 - **More said in the push.** More often, reading the alert is enough and the
   footage stays closed.
 - **More honest about doubt.** A vague alert that is right beats a specific
@@ -32,7 +35,9 @@ A change that breaks one of these is a regression, whatever else it improves:
 
 - If the model is down or slow, a plain alert still arrives.
 - Someone at the door is never kept waiting while footage is examined.
-- Every doorbell ring reaches the phone, and is heard even when it's muted.
+- Every doorbell ring reaches the phone, and is heard even when it's muted,
+  unless its owner turned rings themselves down. Quieting anything else never
+  quiets the bell.
 - Nothing is stated as fact below its confidence bar.
 
 ## Not progress

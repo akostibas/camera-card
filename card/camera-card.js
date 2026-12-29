@@ -165,7 +165,7 @@ svg.f{fill:currentColor;stroke:none}
 .pwhen{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin-top:10px;font-size:14px}
 .pwhen label{display:flex;align-items:center;gap:6px}
 .pwhen select,.pwhen input{flex:none;font:inherit;font-weight:400;color:inherit;background:var(--cell2);border:.5px solid var(--sep);border-radius:8px;padding:4px 6px}
-.pwhen .pnote{flex-basis:100%;margin:0}
+.pwhen .pnote{flex-basis:100%;margin:-10px 0 4px}
 .pline{flex-basis:100%;display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 .pline{padding-top:8px;border-top:.5px solid var(--sep)}
 .pdays{display:flex;gap:3px;flex-basis:calc(100% - 38px)}
@@ -387,16 +387,17 @@ const viewOf = (vs, ch, k) => (k.includes('.') ? vs.find((v) => v.key === k.spli
 // What a view offers to pick: a boxed view its events, any other the camera's kinds and its own (#44).
 // A kind people only silence (bugs) isn't one: it's a group's checkbox instead.
 const offers = (v) => [...v.box ? [] : v.kinds, ...(v.events || []).filter((x) => !x.silence).map((x) => x.id)];
+const NEW_GROUP = () => ({ feed: [...FEED_DEFAULT], push: [], silence: [], pace: 'all', level: 'normal', ring: 'critical' });
 // Saved groups, minus views that are gone. A view can be in several groups (#37); nothing saved yet is one
 // group with every view, and a view in no group shows and pushes nothing (the palette marks it).
 function groupsFor(prefs, vs) {
   const keys = vs.map((v) => v.key), saved = prefs?.groups || [];
-  if (!saved.length) return [{ name: 'All cameras', feed: [...FEED_DEFAULT], push: [], silence: [], views: [...keys] }];
+  if (!saved.length) return [{ name: 'All cameras', views: [...keys], ...NEW_GROUP() }];
   return saved.map((g) => {
     const views = (g.views || []).filter((k) => keys.includes(k));
     // COMPAT: remove after 2027-01-03 (groups of cameras, saved before views): each takes its cameras' views
     for (const v of vs) if ((g.cams || []).includes(v.ch) && !views.includes(v.key)) views.push(v.key);
-    return { name: g.name, feed: [...g.feed], push: [...g.push || []], silence: [...g.silence || []], views, pace: g.pace || 'all', ...g.when ? { when: copyWhen(g.when) } : {}, ...g.false_alarms ? { false_alarms: true } : {} };
+    return { name: g.name, feed: [...g.feed], push: [...g.push || []], silence: [...g.silence || []], views, pace: g.pace || 'all', level: g.level || 'normal', ring: g.ring || 'critical', ...g.when ? { when: copyWhen(g.when) } : {}, ...g.false_alarms ? { false_alarms: true } : {} };
   });
 }
 const copyWhen = (w) => w.map((r) => ({ days: [...r.days], ...r.hours ? { hours: [...r.hours] } : {} }));
@@ -1334,6 +1335,14 @@ function mount(host, config) {
   const busy = (n, m) => `Up to ${n} alerts, then quiet until ${m} minutes go by with nothing.`;
   const PACE = { all: ['Every alert', 'Every alert, however busy.'],
     fewer: ['Quieter when busy', busy(5, 10)], first: ['Quietest when busy', busy(2, 20)] };
+  // How hard a group's alerts reach a phone (#59). A ring has its own, so turning the rest down can't mute it
+  const LEVEL = { quiet: ['Quiet', 'No sound, and the screen stays dark.'],
+    normal: ['Normal', 'Mute and Focus silence it.'],
+    urgent: ['Urgent', 'Gets through Focus, but makes no sound when the phone is muted.'],
+    critical: ['Critical', 'Sounds even when the phone is muted or in Focus. iPhone asks once to allow it.'] };
+  const loud = (g, k, label) => `<label>${label}<select data-loud="${k}">${Object.entries(LEVEL).map(([v, [t]]) => `<option value="${v}"${g[k] === v ? ' selected' : ''}>${t}</option>`).join('')}</select></label>`
+    + `<div class="pnote" data-lnote="${k}">${LEVEL[g[k]][1]}</div>`;
+  const rings = (g) => g.push.includes('doorbell') && canPush(g).has('doorbell');
   const paceNote = (g) => PACE[g.pace || 'all'][1] + ((g.pace || 'all') !== 'all' && canPush(g).has('doorbell') ? " Doorbell rings aren't limited." : '');
   const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
   const DOW = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']; // the integration's 0 to 6
@@ -1348,13 +1357,15 @@ function mount(host, config) {
     + `<label>Push<select data-sched><option value="">Any time</option><option value="set"${g.when ? ' selected' : ''}>On a schedule</option></select></label>`
     + (g.when ? g.when.map(line).join('') + (g.when.length < 7 ? '<button class="padd" data-addline>+ Add times</button>' : '') : '')
     + `<label>How often<select data-pace>${Object.entries(PACE).map(([k, [t]]) => `<option value="${k}"${g.pace === k ? ' selected' : ''}>${t}</option>`).join('')}</select></label>`
-    + `<div class="pnote" data-pnote>${paceNote(g)}</div></div>`;
+    + `<div class="pnote" data-pnote>${paceNote(g)}</div>`
+    + loud(g, 'level', 'How loud') + (rings(g) ? loud(g, 'ring', 'Doorbell rings') : '') + '</div>';
   plist.addEventListener('change', (e) => {
     const t = e.target, pg = t.closest('.pg'); if (!pg) return;
     const g = draft[+pg.dataset.g], r = g.when?.[+t.closest('.pline')?.dataset.r];
     if (t.matches('[data-sched]')) { keepNames(); if (t.value) g.when = [{ days: [...ALLWEEK], hours: [...HOURS] }]; else delete g.when; drawPrefs(); }
     else if (t.matches('[data-span]')) { keepNames(); if (t.value) r.hours = [...HOURS]; else delete r.hours; drawPrefs(); }
     else if (t.matches('[data-pace]')) { g.pace = t.value; pg.querySelector('[data-pnote]').textContent = paceNote(g); }
+    else if (t.matches('[data-loud]')) { const k = t.dataset.loud; g[k] = t.value; pg.querySelector(`[data-lnote="${k}"]`).textContent = LEVEL[t.value][1]; }
     else if (t.matches('[data-h]') && t.value) {
       const [h, m] = t.value.split(':').map(Number), i = +t.dataset.h, next = [...r.hours];
       next[i] = h * 60 + m;
@@ -1363,7 +1374,7 @@ function mount(host, config) {
   });
   // Names are typed into inputs that aren't redrawn: read them back before anything redraws.
   const keepNames = () => plist.querySelectorAll('.pg header input').forEach((x, i) => { draft[i].name = x.value; });
-  const newGroup = (views = []) => { draft.push({ name: `Group ${draft.length + 1}`, views, feed: [...FEED_DEFAULT], push: [], silence: [], pace: 'all' }); };
+  const newGroup = (views = []) => { draft.push({ name: `Group ${draft.length + 1}`, views, ...NEW_GROUP() }); };
   // A view alerts on what it covers, once the household's alert settings word it (the integration's views).
   const canPush = (g) => new Set(S.views.filter((v) => v.push && g.views.includes(v.key)).flatMap(offers));
   plist.addEventListener('click', (e) => {
@@ -1400,6 +1411,7 @@ function mount(host, config) {
       const f = draft[+k.closest('.pg').dataset.g][k.dataset.col], x = k.dataset.kind;
       f.includes(x) ? f.splice(f.indexOf(x), 1) : f.push(x);
       k.setAttribute('aria-pressed', f.includes(x));
+      if (x === 'doorbell' && k.dataset.col === 'push') { keepNames(); drawPrefs(); } // shows or hides how loud rings are
     } else if (d) {
       keepNames();
       draft.splice(+d.dataset.del, 1); // its views stay in the palette

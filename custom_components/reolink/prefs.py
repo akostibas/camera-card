@@ -8,6 +8,7 @@ Home Assistant app on each of that person's phones (#33).
 # HA is imported inside the async functions so the self-check can run without it.
 import logging
 import re
+from typing import NamedTuple
 
 STORE_KEY = "reolink_prefs"
 KINDS = ("person", "vehicle", "animal", "doorbell", "motion", "sched")
@@ -18,6 +19,9 @@ CARD_KIND = {"Person": "person", "Vehicle": "vehicle", "Animal": "animal", "Visi
 VIEW_KIND = {"person": "person", "vehicle": "vehicle", "animal": "animal", "visitor": "doorbell", "motion": "motion"}
 # How often a group buzzes a phone (#34): every alert, or up to N, then quiet until it's had a lull of S seconds
 PACES = {"all": None, "fewer": (5, 600), "first": (2, 1200)}
+# How hard a group's alerts reach a phone (#59), least first; a doorbell ring has its own, so muting it is on purpose
+LEVELS = ("quiet", "normal", "urgent", "critical")
+LEVEL, RING = "normal", "critical"
 DAY = 24 * 60
 WEEK = list(range(7))  # Monday is 0
 MAX_WHEN = 7
@@ -25,6 +29,14 @@ MAX_GROUPS = 12
 NAME_MAX = 40
 KEY_MAX = 80
 EVENT_ID = re.compile(r"[\w-]{1,80}\.[a-z0-9_]{1,30}")  # a box's own event (#47): view.event
+
+
+class Push(NamedTuple):
+    """A group of someone's that pushes a detection."""
+
+    group: int
+    pace: str = "all"
+    level: str = LEVEL
 
 
 def _kinds(picked, allowed) -> list[str]:
@@ -76,12 +88,17 @@ def clean(body) -> dict:
         pace = g.get("pace") or "all"
         if pace not in PACES:
             raise ValueError(f"pace: one of {', '.join(PACES)}")
+        loud = {k: g.get(k) or usual for k, usual in (("level", LEVEL), ("ring", RING))}
+        if not set(loud.values()) <= set(LEVELS):
+            raise ValueError(f"level and ring: one of {', '.join(LEVELS)}")
+        loud = {k: v for k, v in loud.items() if v != {"level": LEVEL, "ring": RING}[k]}
         silence = _kinds(g.get("silence"), ())
         # kept only when true: false alarms are silenced unless a group asks for them (#78)
         falses = {"false_alarms": True} if g.get("false_alarms") is True else {}
         out.append({"name": str(g["name"]).strip()[:NAME_MAX] or "Cameras", "views": views,
                     "feed": _kinds(g["feed"], KINDS), "push": _kinds(g.get("push"), PUSH_KINDS)}
-                   | ({"silence": silence} if silence else {}) | falses | ({"when": when} if when else {}) | ({"pace": pace} if pace != "all" else {}) | ({"cams": cams} if cams else {}))
+                   | ({"silence": silence} if silence else {}) | falses | ({"when": when} if when else {}) | ({"pace": pace} if pace != "all" else {}) | loud
+                   | ({"cams": cams} if cams else {}))
     return {"groups": out}
 
 
@@ -100,9 +117,10 @@ def in_when(rows, at) -> bool:
     return False
 
 
-def pushing(prefs: dict, view: dict, kind: str, at=None) -> list[tuple[int, str]]:
-    """(index, pace) of each group that pushes this kind from this view ({key, channel}) at this house time."""
-    return [(i, g.get("pace", "all")) for i, g in enumerate((prefs or {}).get("groups") or [])
+def pushing(prefs: dict, view: dict, kind: str, at=None) -> list[Push]:
+    """Each group that pushes this kind from this view ({key, channel}) at this house time."""
+    level = ("ring", RING) if kind == "doorbell" else ("level", LEVEL)
+    return [Push(i, g.get("pace", "all"), g.get(*level)) for i, g in enumerate((prefs or {}).get("groups") or [])
             if kind in g.get("push", []) and in_when(upgrade(g).get("when"), at)
             and (view["key"] in g.get("views", []) or view["channel"] in g.get("cams", []))]  # COMPAT: cams, as clean's
 
@@ -119,14 +137,23 @@ def no_false_alarms(prefs: dict) -> set[int]:
 
 
 def unsilenced(who: dict, hush: dict) -> dict:
-    """who ({user: [(group, pace)]}) without the groups hush ({user: groups}) silences."""
-    return {u: k for u, gs in who.items() if (k := [x for x in gs if x[0] not in hush.get(u, ())])}
+    """who ({user: [Push]}) without the groups hush ({user: groups}) silences."""
+    return {u: k for u, gs in who.items() if (k := [x for x in gs if x.group not in hush.get(u, ())])}
+
+
+def loudest(levels) -> str:
+    return max(levels, key=LEVELS.index)
 
 
 def unpaced(who: dict, rings=None) -> dict:
-    """who ({user: [(group, pace)]}) for a doorbell ring (#86): it reaches those in rings (none: everyone in who)
+    """who ({user: [Push]}) for a doorbell ring (#86): it reaches those in rings (none: everyone in who)
     however busy their groups are, and isn't one of the few alerts those get."""
-    return {u: [(i, "all") for i, _ in g] if rings is None or u in rings else g for u, g in who.items()}
+    return {u: [x._replace(pace="all") for x in g] if rings is None or u in rings else g for u, g in who.items()}
+
+
+def as_loud(who: dict, rings: dict) -> dict:
+    """who, for something seen at a ring (a courier): at least as loud as the ring is for those who get rings."""
+    return {u: [x._replace(level=loudest([x.level, *(r.level for r in rings.get(u, ()))])) for x in g] for u, g in who.items()}
 
 
 def wants_push(prefs: dict, view: dict, kind: str, at=None) -> bool:
@@ -140,25 +167,26 @@ class Pace:
         self._seen: dict[tuple[str, int], list] = {}  # (user, group): [alerts sent this burst, last detection]
 
     def heard(self, who: dict, now: float) -> None:
-        """A detection these groups push ({user: [(group, pace)]}), sent or not: it keeps a burst going."""
+        """A detection these groups push ({user: [Push]}), sent or not: it keeps a burst going."""
         for uid, groups in who.items():
-            for i, pace in groups:
+            for i, pace, _ in groups:
                 if PACES[pace]:
                     s = self._seen.setdefault((uid, i), [0, now])
                     if now - s[1] >= PACES[pace][1]:
                         s[0] = 0
                     s[1] = now
 
-    def take(self, who: dict) -> set[str]:
-        """Who gets this alert: anyone with a group not yet quiet; it counts against each of those groups."""
-        out = set()
+    def take(self, who: dict) -> dict[str, str]:
+        """Who gets this alert, each at the loudest of their groups not yet quiet; it counts against each of those."""
+        out: dict[str, str] = {}
         for uid, groups in who.items():
-            for i, pace in groups:
-                if not PACES[pace]:
-                    out.add(uid)
-                elif (s := self._seen.setdefault((uid, i), [0, 0.0]))[0] < PACES[pace][0]:
+            for i, pace, level in groups:
+                if PACES[pace]:
+                    s = self._seen.setdefault((uid, i), [0, 0.0])
+                    if s[0] >= PACES[pace][0]:
+                        continue
                     s[0] += 1
-                    out.add(uid)
+                out[uid] = loudest([level, out.get(uid, level)])
         return out
 
 
@@ -187,7 +215,7 @@ async def async_upgrade(store, lock) -> None:
             await store.async_save(new)
 
 
-async def async_pushers(hass, view: dict, kind: str, at=None) -> dict[str, list[tuple[int, str]]]:
+async def async_pushers(hass, view: dict, kind: str, at=None) -> dict[str, list[Push]]:
     """Who pushes this kind from this view at this time (house time; none: any), by user: their groups that do."""
     from homeassistant.util import dt as dt_util
 
@@ -234,20 +262,20 @@ async def async_shown(hass, view: dict) -> set[str]:
 
 async def async_push_targets(hass, view: dict, kind: str, at=None) -> list[str]:
     """notify services (mobile_app_*) of every phone whose owner pushes this kind from this view at this time."""
-    return phones(hass, await async_pushers(hass, view, kind, at))
+    return list(phones(hass, await async_pushers(hass, view, kind, at)))
 
 
-def phones(hass, who) -> list[str]:
-    """notify services (mobile_app_*) of these users' phones."""
+def phones(hass, who: dict) -> dict:
+    """notify service (mobile_app_*) of each of these users' phones -> what who has for its owner."""
     from homeassistant.util import slugify
 
-    out = []
+    out = {}
     for entry in hass.config_entries.async_entries("mobile_app"):
         svc = f"mobile_app_{slugify(entry.data.get('device_name', ''))}"
-        if entry.data.get("user_id") not in who:
+        if (uid := entry.data.get("user_id")) not in who:
             continue
         if hass.services.has_service("notify", svc):
-            out.append(svc)
+            out[svc] = who[uid]
         else:  # a retired phone still registered, usually
             logging.getLogger(__name__).info("Push skips %s: no notify.%s", entry.data.get("device_name"), svc)
     return out
@@ -358,8 +386,8 @@ if __name__ == "__main__":  # python3 prefs.py
         except (ValueError, KeyError):
             continue
         raise AssertionError(bad)
-    assert pushing(h, yard, "person", at(0, 8)) == [(0, "fewer")] and pushing(h, yard, "person", at(0, 23)) == [(1, "all")]
-    assert pushing(h, yard, "person", at(0, 6, 59)) == [(1, "all")] and pushing(h, yard, "person", at(0, 22)) == [(1, "all")], "to is not included"
+    assert pushing(h, yard, "person", at(0, 8)) == [Push(0, "fewer")] and pushing(h, yard, "person", at(0, 23)) == [Push(1)]
+    assert pushing(h, yard, "person", at(0, 6, 59)) == [Push(1)] and pushing(h, yard, "person", at(0, 22)) == [Push(1)], "to is not included"
     assert len(pushing(h, yard, "person")) == 2, "no time given: any time"
     weekend = clean({"groups": [group("w", [{"days": [5, 6]}])]})
     assert [wants_push(weekend, yard, "person", at(d, 12)) for d in WEEK] == [False] * 5 + [True] * 2
@@ -372,7 +400,7 @@ if __name__ == "__main__":  # python3 prefs.py
     old = group("old", None, hours=[420, 1320])
     assert clean({"groups": [old]})["groups"][0]["when"] == [{"days": WEEK, "hours": [420, 1320]}], "COMPAT"
     assert not wants_push({"groups": [old]}, yard, "person", at(0, 23)), "COMPAT"
-    pace, who = Pace(), {"me": [(0, "fewer")], "you": [(0, "all")]}
+    pace, who = Pace(), {"me": [Push(0, "fewer")], "you": [Push(0)]}
     sent = []
     for t in range(0, 300, 30):  # yardwork: through the gate every 30s
         pace.heard(who, t)
@@ -382,11 +410,29 @@ if __name__ == "__main__":  # python3 prefs.py
     assert "me" not in pace.take(who), "a lull shorter than 10 minutes: still quiet"
     pace.heard(who, 869 + 600)
     assert "me" in pace.take(who), "after 10 quiet minutes: the next one gets through"
-    two = {"me": [(0, "first"), (1, "all")]}
-    assert all(pace.take(two) == {"me"} for _ in range(5)), "another of my groups without a pace still pushes it"
-    ring = unpaced(who | {"them": [(0, "fewer")]}, {"me"})
-    assert ring == {"me": [(0, "all")], "you": [(0, "all")], "them": [(0, "fewer")]}, ring
-    assert unpaced({"me": [(0, "first"), (2, "all")]}) == {"me": [(0, "all"), (2, "all")]}
+    two = {"me": [Push(0, "first", "critical"), Push(1, "all", "quiet")]}
+    pace = Pace()
+    assert [pace.take(two)["me"] for _ in range(4)] == ["critical"] * 2 + ["quiet"] * 2, \
+        "the loudest of my groups that push it; once that one's had its few, the other still does, as quietly as it says"
+    ring = unpaced(who | {"them": [Push(0, "fewer")]}, {"me"})
+    assert ring == {"me": [Push(0)], "you": [Push(0)], "them": [Push(0, "fewer")]}, ring
+    assert unpaced({"me": [Push(0, "first"), Push(2)]}) == {"me": [Push(0), Push(2)]}
+
+    # How hard each alert reaches the phone (#59): normal unless the group says, and a ring has its own say
+    loud = clean({"groups": [group("a", None, push=["person", "doorbell"]), group("b", None, push=["person", "doorbell"], level="urgent", ring="quiet"),
+                             group("c", None, level="normal", ring="critical")]})
+    assert [(g.get("level"), g.get("ring")) for g in loud["groups"]] == [(None, None), ("urgent", "quiet"), (None, None)], loud
+    assert [x.level for x in pushing(loud, yard, "person")] == ["normal", "urgent", "normal"]
+    assert [x.level for x in pushing(loud, yard, "doorbell")] == ["critical", "quiet"]
+    for bad in ({"level": "loud"}, {"ring": "off"}):
+        try:
+            clean({"groups": [group("a", None, **bad)]})
+        except ValueError:
+            continue
+        raise AssertionError(bad)
+    courier = {"me": [Push(0)], "you": [Push(1, "all", "urgent")]}
+    assert as_loud(courier, {"me": [Push(0, "all", "critical")]}) == {"me": [Push(0, "all", "critical")], "you": courier["you"]}
+    assert as_loud({"me": [Push(1, "all", "urgent")]}, {"me": [Push(0, "all", "quiet")]}) == {"me": [Push(1, "all", "urgent")]}, "never quieter"
     assert card_views([{"key": "doorbell", "channel": 5, "title": "Front door", "kinds": ["visitor", "motion"]}]) == \
         [{"key": "doorbell", "ch": 5, "name": "Front door", "kinds": ["doorbell", "motion"], "look": "describe"}]
     ev = [{"key": "opened", "id": "mail.opened", "name": "Mailbox opened", "ask": "Mail?"}]
@@ -396,13 +442,13 @@ if __name__ == "__main__":  # python3 prefs.py
         "the card shows a box and its events (#43, #47)"
     p = clean({"groups": [{"name": "Mail", "views": ["mail"], "feed": ["mail.opened", "person", "nope", "mail.Bad"], "push": ["mail.opened"]}]})
     assert p["groups"][0]["feed"] == ["person", "mail.opened"] and p["groups"][0]["push"] == ["mail.opened"], p
-    assert pushing(p, {"key": "mail", "channel": 5}, "mail.opened") == [(0, "all")]
+    assert pushing(p, {"key": "mail", "channel": 5}, "mail.opened") == [Push(0)]
     p = clean({"groups": [{"name": "G", "views": ["garage"], "feed": ["animal"], "push": ["animal"], "silence": ["garage.bug", "nope"]},
                           {"name": "H", "views": ["garage"], "feed": [], "push": ["animal"]}]})
     assert p["groups"][0]["silence"] == ["garage.bug"] and "silence" not in p["groups"][1], p
     garage = {"key": "garage", "channel": 0}
     assert silencing(p, garage, "garage.bug") == {0} and silencing(p, yard, "garage.bug") == set()
-    assert unsilenced({"me": [(0, "all"), (1, "all")], "you": [(0, "fewer")]}, {"me": {0}, "you": {0}}) == {"me": [(1, "all")]}, \
+    assert unsilenced({"me": [Push(0), Push(1)], "you": [Push(0, "fewer")]}, {"me": {0}, "you": {0}}) == {"me": [Push(1)]}, \
         "a group that silences bugs drops out; my other group still pushes the animal"
     p = clean({"groups": [{"name": "Quiet", "views": ["attic"], "feed": [], "push": ["person"], "false_alarms": False},
                           {"name": "All", "views": ["attic"], "feed": [], "push": ["person"], "false_alarms": True}]})
