@@ -1,0 +1,16 @@
+#!/bin/sh
+# For `work` (.work.yaml): "<unix seconds><tab><label><tab><commit>", when Home Assistant last restarted for a deploy and
+# the card release it runs. The restart is what's rationed (#85), so one for another repo's changes counts too.
+# Public repo: the host lives in .dev-push.env (gitignored, in the main checkout), never in this file.
+set -eu
+cd "$(dirname "$0")/.."
+env=$(git rev-parse --path-format=absolute --git-common-dir)/../.dev-push.env
+# shellcheck source=/dev/null
+[ -f "$env" ] && . "$env"
+: "${HA_SSH:?last-shipped: put HA_SSH=<ssh name of the Home Assistant host> in .dev-push.env}"
+# No last-restart until the deploy repo's first restart that writes it: the card's own install time, then
+got=$(ssh -o BatchMode=yes -o ConnectTimeout=5 "$HA_SSH" 'cd /opt/homeassistant && v=config/custom_components/reolink/.camera-card-version &&
+  cat $v && { stat -c %Y last-restart 2>/dev/null || stat -c %Y $v; }') || { echo "last-shipped: can't read the installed release on $HA_SSH" >&2; exit 1; }
+ver=$(echo "$got" | sed -n 1p) at=$(echo "$got" | sed -n 2p)
+git rev-parse -q --verify "refs/tags/$ver" >/dev/null || git fetch -q --tags origin
+printf '%s\t%s\t%s\n' "$at" "$ver, Home Assistant last restarted $(date -r "$at" '+%a %H:%M')" "$(git rev-list -n1 "$ver")"

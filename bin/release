@@ -1,22 +1,24 @@
 #!/bin/sh
 # Release the card: tag vX.Y.Z on main, push the tag, and pin it in the deploy repo (branch, merge, push).
-# Usage: bin/release [-n] [--deploy] -m "summary" [vX.Y.Z]   (default: the next minor after the latest release)
+# Usage: bin/release [-n] [--deploy [--now]] -m "summary" [vX.Y.Z]   (default: the next minor after the latest release)
 #   -n        dry run: run every check, print every command, change nothing
-#   --deploy  also install the new pin on the Home Assistant host
+#   --deploy  also install the new pin on the Home Assistant host, with whatever else the deploy repo has ready for it
+#   --now     don't wait for the day's one restart (see .work.yaml for when that's right)
 # Public repo: where to deploy lives in .dev-push.env (gitignored), never in this file.
 set -eu
 cd "$(dirname "$0")/.."
 die() { echo "release: $*" >&2; exit 1; }
 
-dry='' deploy='' msg='' ver=''
+dry='' deploy='' now='' msg='' ver=''
 while [ $# -gt 0 ]; do
   case $1 in
     -n|--dry-run) dry=1 ;;
     --deploy) deploy=1 ;;
+    --now) now=1 ;;
     -m) [ $# -ge 2 ] || die "-m needs a summary"; msg=$2; shift ;;
-    -h|--help) sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     v[0-9]*) ver=$1 ;;
-    *) die "unknown argument '$1' (usage: bin/release [-n] [--deploy] -m \"summary\" [vX.Y.Z])" ;;
+    *) die "unknown argument '$1' (usage: bin/release [-n] [--deploy [--now]] -m \"summary\" [vX.Y.Z])" ;;
   esac
   shift
 done
@@ -91,14 +93,16 @@ run git -C "$INFRA_DIR" worktree remove "$wt"
 in_infra work merge "$branch" -m "Pin camera-card $tag: $msg"
 run git -C "$INFRA_DIR" push
 
-deploy_cmd="mise exec -- infra apply ansible --host \"$HA_HOST\" --tags camera-card --yes"
+# All of Home Assistant, not just the card: it restarts once a day, so what's ready shares that restart
+set -- mise exec -- infra apply ansible --host "$HA_HOST" --tags homeassistant --yes
+[ -z "$now" ] || set -- "$@" -- -e homeassistant_restart_now=true
 echo "== deploy"
 echo "Other agent sessions may be deploying to $HA_HOST: tell them before you deploy."
 if [ -n "$deploy" ]; then
   # mise: the deploy repo pins its own Go, and the current infra build lives under that toolchain
-  in_infra mise exec -- infra apply ansible --host "$HA_HOST" --tags camera-card --yes
+  in_infra "$@"
   [ -n "$dry" ] || echo "$HA_HOST now serves $tag; Home Assistant restarts (~1 min), then reload the dashboard"
 else
   echo "Next step, from $INFRA_DIR:"
-  echo "  $deploy_cmd"
+  echo "  $*"
 fi
