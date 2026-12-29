@@ -28,6 +28,7 @@ from .entity import (
     ReolinkChannelEntityDescription,
     ReolinkEntityDescription,
 )
+from .sounds import async_running_sensors  # camera-card
 from .util import ReolinkConfigEntry, ReolinkData
 
 PARALLEL_UPDATES = 0
@@ -359,6 +360,7 @@ async def async_setup_entry(
             )
             for index in api.baichuan.io_inputs(channel)
         )
+    entities.extend(await async_running_sensors(hass, config_entry))  # camera-card
 
     async_add_entities(entities)
 
