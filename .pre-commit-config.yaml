@@ -95,6 +95,12 @@ repos:
         entry: uv run --no-project --python 3.14 --with homeassistant==2026.12.2 --with reolink-aio==0.23.3 --with numpy --with av --with PyTurboJPEG --with ha-ffmpeg python custom_components/test_rolling.py
         files: ^custom_components/(reolink/(rolling|alert_frames|box_change)|test_rolling)\.py$
         pass_filenames: false
+    -   id: day-lists
+        name: the oldest day's recordings are ready before anyone asks
+        language: system
+        entry: uv run --no-project --python 3.14 --with homeassistant==2026.12.2 --with reolink-aio==0.23.3 --with numpy --with av --with PyTurboJPEG --with ha-ffmpeg python custom_components/test_day_lists.py
+        files: ^custom_components/(reolink/media_source|test_day_lists)\.py$
+        pass_filenames: false
     -   id: view-boxes
         name: view boxes ask only about the box
         language: system
