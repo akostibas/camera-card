@@ -1332,6 +1332,7 @@ function mount(host, config) {
   const busy = (n, m) => `Up to ${n} alerts, then quiet until ${m} minutes go by with nothing.`;
   const PACE = { all: ['Every alert', 'Every alert, however busy.'],
     fewer: ['Quieter when busy', busy(5, 10)], first: ['Quietest when busy', busy(2, 20)] };
+  const paceNote = (g) => PACE[g.pace || 'all'][1] + ((g.pace || 'all') !== 'all' && canPush(g).has('doorbell') ? " Doorbell rings aren't limited." : '');
   const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
   const DOW = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']; // the integration's 0 to 6
   const ALLWEEK = [0, 1, 2, 3, 4, 5, 6], HOURS = [7 * 60, 22 * 60];
@@ -1345,13 +1346,13 @@ function mount(host, config) {
     + `<label>Push<select data-sched><option value="">Any time</option><option value="set"${g.when ? ' selected' : ''}>On a schedule</option></select></label>`
     + (g.when ? g.when.map(line).join('') + (g.when.length < 7 ? '<button class="padd" data-addline>+ Add times</button>' : '') : '')
     + `<label>How often<select data-pace>${Object.entries(PACE).map(([k, [t]]) => `<option value="${k}"${g.pace === k ? ' selected' : ''}>${t}</option>`).join('')}</select></label>`
-    + `<div class="pnote" data-pnote>${PACE[g.pace || 'all'][1]}</div></div>`;
+    + `<div class="pnote" data-pnote>${paceNote(g)}</div></div>`;
   plist.addEventListener('change', (e) => {
     const t = e.target, pg = t.closest('.pg'); if (!pg) return;
     const g = draft[+pg.dataset.g], r = g.when?.[+t.closest('.pline')?.dataset.r];
     if (t.matches('[data-sched]')) { keepNames(); if (t.value) g.when = [{ days: [...ALLWEEK], hours: [...HOURS] }]; else delete g.when; drawPrefs(); }
     else if (t.matches('[data-span]')) { keepNames(); if (t.value) r.hours = [...HOURS]; else delete r.hours; drawPrefs(); }
-    else if (t.matches('[data-pace]')) { g.pace = t.value; pg.querySelector('[data-pnote]').textContent = PACE[t.value][1]; }
+    else if (t.matches('[data-pace]')) { g.pace = t.value; pg.querySelector('[data-pnote]').textContent = paceNote(g); }
     else if (t.matches('[data-h]') && t.value) {
       const [h, m] = t.value.split(':').map(Number), i = +t.dataset.h, next = [...r.hours];
       next[i] = h * 60 + m;

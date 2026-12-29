@@ -770,6 +770,8 @@ def async_setup_pushes(hass, config_entry) -> None:
             return
         if not who and not wanted:
             return
+        if trigger == "Visitor":
+            who, who_by = prefs.unpaced(who), {k: prefs.unpaced(w) for k, w in who_by.items()}
         ears = (who, *who_by.values())
         if _drop(e, trigger, (e["key"], trigger), at, camera, ears):
             return
@@ -786,6 +788,9 @@ def async_setup_pushes(hass, config_entry) -> None:
         except Exception as err:  # noqa: BLE001
             log.warning("Alert %s: couldn't tell whose phones want it: %s", e["key"], err)
             return
+        if trigger == "Visitor":  # only for those who pick the doorbell: to others it's whoever the AI saw
+            rings = who_saw["doorbell"]
+            who_saw, who_by = ({k: prefs.unpaced(w, rings) for k, w in by.items()} for by in (who_saw, who_by))
         ears = (*who_saw.values(), *who_by.values())
         # one clock: the camera's motion and its tags come together, and the AI says what it was
         if _drop(e, trigger, (e["key"], "*"), at, camera, ears):
