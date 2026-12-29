@@ -1,5 +1,6 @@
 // Checks the card opens without waiting for older recordings (#74), and that an alert's link opens live view while
-// it's fresh and its recording later (#26), with its row in the list before there is one (#77): `node card/test_open.mjs`. Needs Chrome; costs nothing.
+// it's fresh and its recording later (#26), with its row in the list before there is one (#77), and that a filter matching
+// nothing says how far back it has looked (#83): `node card/test_open.mjs`. Needs Chrome; costs nothing.
 // Made-up cameras answer at once and older recordings are held back, so it checks order, not speed.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -13,11 +14,11 @@ if (!CHROME) { console.error('test_open: no Chrome found; install it, or set CHR
 const card = readFileSync(process.argv[2] || new URL('camera-card.js', import.meta.url), 'utf8'); // another card.js can be given, to compare
 
 // Runs in the page. T.older holds each request for older recordings until T.release(). Yesterday, a person then a car
-// are seen in each recording. The Porch's is around its alert, and listed only for those who ask for a fresh list.
+// are seen in each recording. With ?bugs, three cameras can spot bugs and only what's past a week is held. The Porch's is around its alert, and listed only for those who ask for a fresh list.
 function setUp() {
   const DAY = 864e5, day = (n) => new Date(Date.now() - n * DAY).toISOString().slice(0, 10), names = ['Gate', 'Yard', 'Porch', 'Shed', 'Attic', 'Barn'];
   if (location.search.includes('quick')) { const real = setInterval; window.setInterval = (f, ms) => real(f, ms / 20); } // its 30 s refresh, every 1.5 s
-  const T = window.T = { asked: [], recorded: false, sent: [], query: location.search, older: [], alone: [], plays: [], release: null }, held = new Promise((ok) => { T.release = ok; });
+  const T = window.T = { asked: [], recorded: false, sent: [], query: location.search, older: [], alone: [], plays: [], release: null, fail: null }, held = new Promise((ok, no) => { T.release = ok; T.fail = () => no(new Error('timed out')); }), bugs = location.search.includes('bugs');
   const states = {}, entities = {}, devices = {};
   names.forEach((name, i) => { const e = `camera.${name.toLowerCase()}_fluent`; states[e] = { attributes: {} }; entities[e] = { platform: 'reolink', device_id: `d${i}` }; devices[`d${i}`] = { name }; });
   const clip = (ch, d) => ({ ch, start: `${d}T00:10:00Z`, end: `${d}T00:10:30Z`, tags: ['person'], id: `x|e|${ch}|sub|f${ch}${d}|1|2` });
@@ -25,11 +26,11 @@ function setUp() {
   const hass = {
     states, entities, devices, user: {}, config: { time_zone: 'UTC' },
     async callApi(method, path) {
-      if (path === 'reolink/prefs') return {};
+      if (path === 'reolink/prefs') return bugs ? { views: [0, 1, 4].map((ch) => ({ key: `v${ch}`, ch, name: names[ch], kinds: ['animal'], events: [{ id: `v${ch}.bug`, name: 'Bugs', from: 'animal', silence: true, emoji: '🐛' }] })) } : {};
       if (path.startsWith('reolink/play')) { T.plays.push(decodeURIComponent(path.split('id=')[1])); return new Promise(() => {}); }
       const q = new URL(path, location.href).searchParams, from = q.get('from'), to = q.get('to') || from, one = q.get('channels'), days = [];
       for (let n = 0; n <= 40; n++) if (day(n) >= from && day(n) <= to) days.push(day(n));
-      if (one) T.alone.push(one); else if (from < day(0)) { T.older.push(days.length); await held; }
+      if (one) T.alone.push(one); else if (from < day(0)) { T.older.push(days.length); if (!bugs || days.length > 7) await held; }
       const recordings = days.flatMap((d) => names.map((_, ch) => clip(ch, d))).filter((c) => !one || c.ch === +one);
       const late = +new URLSearchParams(T.query).get('at') * 1000, s = (ms) => new Date(late + ms).toISOString();
       if (one === '2' && q.has('fresh') && s(0).slice(0, 10) === from) recordings.push({ ...clip(2, from), start: s(-8e3), end: s(2e4), id: 'x|e|2|sub|late|1|2' });
@@ -47,6 +48,7 @@ function setUp() {
   T.link = (query) => { history.pushState(null, '', `/${query}`); dispatchEvent(new Event('location-changed')); };
   T.tap = (s) => r.querySelector(s).click();
   T.look = () => ({
+    kinds: [...r.querySelectorAll('#kinds .chip')].map((x) => [x.title || x.textContent, x.getAttribute('aria-pressed')]), end: r.querySelector('#more').textContent, today: r.querySelector('#feed section[data-day="0"] .tt')?.innerText || '',
     first: r.querySelector('#feed .row')?.innerText || '', glass: r.querySelectorAll('#feed .sw b svg').length, asked: T.asked, all: [...r.querySelectorAll('#feed .row')].map((x) => x.innerText),
     alone: T.alone, plays: T.plays, query: location.search, title: r.querySelector('#vcam').textContent, from: r.querySelector('#tel').textContent, said: r.querySelector('#toast.show')?.textContent || '',
     on: [...r.querySelectorAll('#feed .row.on')].map((x) => x.dataset.play),
@@ -85,9 +87,12 @@ try {
   const now = Math.floor(Date.now() / 1000), midnight = now - now % 86400 - 86400; // yesterday's
   const alert = (cam, at) => `?live=camera.${cam}_fluent&at=${at}`;
   const sent = (ch, t) => `&sent=${encodeURIComponent(JSON.stringify([[ch, t]]))}`;
-  const [grid, link, fresh, late, unlisted, none, waits, already, never] = await Promise.all(['', '?live=camera.yard_fluent', alert('yard', now - 60),
+  const weekAgo = new Date(Date.now() - 7 * 864e5).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  const tabs = []; // one at a time: Chrome refuses connections past 10 at once
+  for (const query of ['', '?live=camera.yard_fluent', alert('yard', now - 60),
     alert('yard', midnight + 620), alert('porch', now - 600), alert('yard', midnight + 43200),
-    `${alert('barn', now - 20)}${sent(5, now - 20)}&quick`, '?quick', `?x${sent(3, now - 900)}`].map(open));
+    `${alert('barn', now - 20)}${sent(5, now - 20)}&quick`, '?quick', `?x${sent(3, now - 900)}`, '?bugs', '?bugs']) tabs.push(await open(query));
+  const [grid, link, fresh, late, unlisted, none, waits, already, never, rare, stuck] = tabs;
   await waits.front();
   await Promise.all([
     (async () => { // a quiet day: today's few clips don't fill the list, so it asks for older ones
@@ -168,8 +173,31 @@ try {
       assert.match(s.first, /A man is at the door\.[^]*no recording/, 'an alert that never got a recording stays, and says so');
       assert.equal(s.glass, 0, 'without the hourglass');
     })(),
+    (async () => { // a filter nothing matches searches back to the oldest recording
+      let s = await rare.until((x) => x.days.length && x.kinds.length > 5);
+      assert.deepEqual(s.kinds.slice(-2), [['Rang the doorbell', 'false'], ['Bugs', 'false']], 'three cameras that spot bugs share one button (#82)');
+      await rare.run(`T.tap('#kinds [title="Bugs"]')`);
+      s = await rare.until((x) => x.end.includes('back to'));
+      assert.equal(s.end, `Nothing matching back to ${weekAgo}. Loading…`, 'it says how far back it has looked');
+      assert.match(s.today, /Nothing matching yet/, "and doesn't say today had no activity");
+      assert.deepEqual(s.kinds.at(-1), ['Bugs', 'true'], 'its button is pressed');
+      await rare.release();
+      s = await rare.until((x) => x.end.includes('everything'));
+      assert.match(s.end, /^That's everything/, 'and says when it has seen it all');
+      await rare.run(`T.tap('#kinds [title="Bugs"]')`);
+      s = await rare.until((x) => x.rows.length);
+      assert.deepEqual([s.kinds[0], s.kinds.at(-1)], [['All', 'true'], ['Bugs', 'false']], 'a second tap lets go of every camera');
+    })(),
+    (async () => { // ... and says so when it can't
+      await stuck.until((x) => x.days.length && x.kinds.length > 5);
+      await stuck.run(`T.tap('#kinds [title="Bugs"]')`);
+      await stuck.until((x) => x.end.includes('back to'));
+      await stuck.run('T.fail()');
+      const s = await stuck.until((x) => x.end.includes("Couldn't"));
+      assert.equal(s.end, `Nothing matching back to ${weekAgo}. Couldn't load older recordings (timed out). Retrying…`);
+    })(),
   ]);
-  console.log('opens without waiting, alerts at their moment and in the list: ok');
+  console.log('opens without waiting, alerts at their moment and in the list, long searches say where they are: ok');
 } finally {
   const gone = new Promise((ok) => { chrome.exitCode === null ? chrome.once('exit', ok) : ok(); });
   chrome.kill(); srv.close(); srv.closeAllConnections();

@@ -406,13 +406,21 @@ function feedOf(gs) {
   for (const g of gs) for (const v of g.views) m.set(v, new Set([...m.get(v) || [], ...g.feed]));
   return m;
 }
+// Views' own kinds by name: several views can each have a Bugs, which people see as one
+function byName(evs) {
+  const m = new Map();
+  for (const x of evs) m.set(x.name, [...m.get(x.name) || [], x]);
+  return [...m];
+}
 // The kinds people only silence (bugs) a group's views offer, by name: one checkbox each, covering every view's.
 // A view added later to a group that silences them is silenced too.
 function hushes(g, vs) {
-  const m = new Map();
-  for (const v of vs) if (g.views.includes(v.key)) for (const x of v.events || []) if (x.silence) m.set(x.name, [...m.get(x.name) || [], x]);
-  return [...m].map(([name, evs]) => ({ name, emoji: evs.find((x) => x.emoji)?.emoji || '', ids: evs.map((x) => x.id), on: evs.some((x) => (g.silence || []).includes(x.id)) }));
+  return byName(vs.filter((v) => g.views.includes(v.key)).flatMap((v) => v.events || []).filter((x) => x.silence))
+    .map(([name, evs]) => ({ name, emoji: evs.find((x) => x.emoji)?.emoji || '', ids: evs.map((x) => x.id), on: evs.some((x) => (g.silence || []).includes(x.id)) }));
 }
+// The filter buttons for views' own kinds (#82): one per name, those people only silence last
+const eventChips = (vs) => byName(vs.flatMap((v) => v.events || [])).map(([name, evs]) => ({ name, ids: evs.map((x) => x.id), icon: (evs.find((x) => x.emoji) || evs[0]).id, silence: evs.every((x) => x.silence) }))
+  .sort((a, b) => a.silence - b.silence);
 const withHush = (g, vs) => ({ ...g, silence: hushes(g, vs).filter((h) => h.on).flatMap((h) => h.ids) });
 // Each view's silenced kinds (bugs): those every one of its groups silences, as any other group still shows them
 function hushOf(gs) {
@@ -727,7 +735,7 @@ function mount(host, config) {
     el.dataset.day = i;
     const n = d.inDay.length, hid = hiddenOn(i);
     const untg = !S.tags.size && (hid || S.showHidden) ? `<button class="untg" data-untagged>${S.showHidden ? 'Hide them again' : `+ ${hid} hidden by your settings`}</button>` : '';
-    el.innerHTML = `<div class="dh"><div class="tt">${dayName(i)}<span>${n ? `${n} clip${n > 1 ? 's' : ''}` : i ? 'No clips' : 'No activity yet'}</span></div>${ribbonHTML(d, i)}${untg}</div>`
+    el.innerHTML = `<div class="dh"><div class="tt">${dayName(i)}<span>${n ? `${n} clip${n > 1 ? 's' : ''}` : S.tags.size ? `Nothing matching${i ? '' : ' yet'}` : i ? 'No clips' : 'No activity yet'}</span></div>${ribbonHTML(d, i)}${untg}</div>`
       + d.units.map((u) => u.length > 1 ? burstHTML(u) : rowHTML(u[0])).join('');
     el.querySelectorAll('[data-still]').forEach((s) => stillIO.observe(s));
     return el;
@@ -748,15 +756,18 @@ function mount(host, config) {
       rendering = null;
       const recheck = () => { moreIO.unobserve(more); moreIO.observe(more); }; // still near the bottom?
       failed ? setTimeout(recheck, 5000) : recheck();
+      return failed;
     });
     return rendering;
   }
+  // Days without a match aren't listed until the next match, so a long search says how far back it is (#83)
+  const looked = () => S.quiet ? `${S.tags.size ? 'Nothing matching' : 'No clips'} back to ${md(dayStart(S.quiet.to))}. ` : '';
   async function doRender(upTo, gen) {
       try {
         let n = 0;
         while (S.next <= S.days && (n < 30 || S.next <= upTo)) {
           if (S.next > S.loaded) {
-            more.className = 'end'; more.textContent = 'Loading…';
+            more.className = 'end'; more.textContent = `${looked()}Loading…`;
             await loadOlder(upTo);
             if (gen !== S.gen) return;
           }
@@ -773,7 +784,7 @@ function mount(host, config) {
         }
         markPlaying();
       } catch (e) {
-        more.className = 'end'; more.textContent = `Couldn't load older recordings (${errText(e)}). Retrying…`;
+        more.className = 'end'; more.textContent = `${looked()}Couldn't load older recordings (${errText(e)}). Retrying…`;
         return true;
       }
   }
@@ -822,7 +833,8 @@ function mount(host, config) {
     if (keepDay) jumpToDay(keepDay);
   }
   async function renderTo(i) { // keep going until day i is on screen, even behind a render in flight
-    do await renderMore(i); while (S.next <= Math.min(i, S.days) && !more.textContent.startsWith("Couldn't"));
+    let failed;
+    do failed = await renderMore(i); while (S.next <= Math.min(i, S.days) && !failed);
   }
   // Views can be edited while the card is open, here or on another screen
   async function refreshViews() {
@@ -1190,19 +1202,22 @@ function mount(host, config) {
   grid.addEventListener('click', (e) => { const t = e.target.closest('[data-cam]'); if (t) goLive(+t.dataset.cam); });
   function drawFilters() {
     const el = $('#filters'), kinds = { person: 'People', vehicle: 'Cars', animal: 'Animals', doorbell: 'Rang the doorbell' };
-    const events = S.views.flatMap((v) => v.events || []);
-    for (const t of S.tags) if (!kinds[t] && !events.some((x) => x.id === t)) S.tags.delete(t);
+    const chips = eventChips(S.views), ids = chips.flatMap((c) => c.ids);
+    for (const t of S.tags) if (!kinds[t] && !ids.includes(t)) S.tags.delete(t);
+    for (const c of chips) if (c.ids.some((x) => S.tags.has(x))) c.ids.forEach((x) => S.tags.add(x)); // a view added since
     el.querySelectorAll('[data-tag]:not([data-tag=""])').forEach((x) => x.remove());
     $('#kinds').insertAdjacentHTML('beforeend', [...Object.entries(kinds).map(([k, n]) => [k, n, emoji(EMOJI[k])]),
-      ...events.map((x) => [x.id, x.name, eventIcon(x.id)])]
+      ...chips.map((c) => [c.ids.join('|'), c.name, eventIcon(c.icon)])]
       .map(([k, n, icon]) => `<button class="chip" data-tag="${esc(k)}" aria-label="${esc(n)}" title="${esc(n)}">${icon}</button>`).join(''));
-    el.querySelectorAll('[data-tag]').forEach((x) => x.setAttribute('aria-pressed', x.dataset.tag ? S.tags.has(x.dataset.tag) : !S.tags.size));
+    pressKinds();
   }
+  const picked = (x) => x.dataset.tag.split('|').some((t) => S.tags.has(t));
+  const pressKinds = () => $('#filters').querySelectorAll('[data-tag]').forEach((x) => x.setAttribute('aria-pressed', x.dataset.tag ? picked(x) : !S.tags.size));
   $('#filters').addEventListener('click', (e) => {
     const b = e.target.closest('[data-tag]'); if (!b) return;
-    const t = b.dataset.tag;
-    if (!t) S.tags.clear(); else S.tags.has(t) ? S.tags.delete(t) : S.tags.add(t);
-    $('#filters').querySelectorAll('[data-tag]').forEach((x) => x.setAttribute('aria-pressed', x.dataset.tag ? S.tags.has(x.dataset.tag) : !S.tags.size));
+    const on = picked(b);
+    if (!b.dataset.tag) S.tags.clear(); else for (const t of b.dataset.tag.split('|')) on ? S.tags.delete(t) : S.tags.add(t);
+    pressKinds();
     rebuild();
   });
   const dateEl = $('#date'), bdate = $('#bdate');
