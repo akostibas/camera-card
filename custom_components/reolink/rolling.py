@@ -33,6 +33,8 @@ class Feed:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self.codec = None  # (name, extradata, time_base) of the stream now held
+        self._sound_codec = None  # the same of its sound, if it has any
+        self._taps: list = []  # who gets each piece as it arrives: listen()
         self.last = 0.0
         self._thread = threading.Thread(target=self._run, name=f"rolling {name}", daemon=True)
 
@@ -50,16 +52,21 @@ class Feed:
                 with av.open(self._url(), options={"rtsp_transport": "tcp", "timeout": "5000000"}, timeout=10) as c:
                     st = c.streams.video[0]
                     codec = (st.codec_context.name, bytes(st.codec_context.extradata or b""), st.time_base)
+                    au = next((a for a in c.streams.audio if a.codec_context.name == "aac"), None)
                     with self._lock:
                         if codec != self.codec:
                             self._packets.clear()
                         self.codec = codec
+                        self._sound_codec = au and ("aac", bytes(au.codec_context.extradata or b""), au.time_base)
+                        self._tell(None)
                     self._sound(time.time(), None)
                     for p in c.demux(st, *c.streams.audio[:1]):
                         if self._stop.is_set():
                             return
                         if p.stream.type == "audio":
                             self._sound(time.time(), p)
+                            if p.stream is au and p.size:
+                                self._tell(("audio", bytes(p), p.pts, False))
                             continue
                         if not p.size or p.pts is None:
                             continue
@@ -74,6 +81,8 @@ class Feed:
                 if not told and time.time() - down_since > QUIET:
                     log.warning("Camera feed %s down for a minute: %s", self.name, str(err).split("rtsp://")[0])
                     told = True
+            finally:
+                self._tell(None)
             if down_since is None:
                 down_since = time.time()
             self._stop.wait(5)
@@ -99,8 +108,25 @@ class Feed:
             self._packets.append((now, data, pts, key))
             self._count += 1
             self.last = now
+            self._tell(("video", data, pts, key))
             while self._packets and self._packets[0][0] < now - KEEP:
                 self._packets.popleft()
+
+    def _tell(self, piece) -> None:
+        for tap in self._taps:
+            tap(piece)
+
+    def listen(self, tap) -> tuple[list, tuple, tuple | None]:
+        """(packets since the newest keyframe, codec, sound's codec), and from then on tap(("video" or "audio", bytes, pts,
+        keyframe)) for each piece as it arrives, from the feed's own thread; None when the stream ends or starts afresh."""
+        with self._lock:
+            self._taps.append(tap)
+            at = next((i for i in range(len(self._packets) - 1, -1, -1) if self._packets[i][3]), len(self._packets))
+            return list(self._packets)[at:], self.codec, self._sound_codec
+
+    def unlisten(self, tap) -> None:
+        with self._lock:
+            self._taps.remove(tap)
 
     def covers(self, t0: float) -> bool:
         """Holds a keyframe at or before t0, so t0 onward can be decoded."""

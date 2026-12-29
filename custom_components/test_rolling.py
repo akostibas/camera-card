@@ -103,6 +103,7 @@ with tempfile.TemporaryDirectory() as d:
         pass
     alert_frames.FEEDS.clear()
     alert_frames.asyncio, alert_frames.rolling.Feed = SimpleNamespace(sleep=no_wait), Quiet
+    alert_frames.RELAY = SimpleNamespace(start=no_wait)  # test_relay.py has it
     feeds = asyncio.run(alert_frames.start_feeds(None, SimpleNamespace(api=SimpleNamespace(channels=[1, 5, 9], get_rtsp_stream_source=url)), {5}))
     assert {ch: f._url() for ch, f in alert_frames.FEEDS.items()} == {1: "rtsp://1/sub", 5: "rtsp://5/main"}
     assert all(alert_frames.FEEDS[ch]._ears is rolling.EARS[ch] for ch in (1, 5))

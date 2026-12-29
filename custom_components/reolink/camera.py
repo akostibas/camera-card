@@ -20,6 +20,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util import dt as dt_util
 
 from .entity import ReolinkChannelCoordinatorEntity, ReolinkChannelEntityDescription
+from .relay import RELAY
 from .util import ReolinkConfigEntry, ReolinkData, raise_translated_error
 
 _LOGGER = logging.getLogger(__name__)
@@ -186,6 +187,9 @@ class ReolinkCamera(ReolinkChannelCoordinatorEntity, Camera):
     @override
     async def stream_source(self) -> str | None:
         """Return the source of the stream."""
+        # camera-card: the feed Home Assistant already holds, not one more from the recorder (#87)
+        if self.entity_description.stream == "sub" and (url := RELAY.url(self._channel)):
+            return url
         return await self._host.api.get_stream_source(
             self._channel, self.entity_description.stream
         )

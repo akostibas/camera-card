@@ -32,12 +32,13 @@ from . import rolling
 from .box_change import FPS, GATE, SIDE, changed, looks, moments, stills
 from .const import DOMAIN
 from .keyframe_pick import pick, windows
+from .relay import RELAY
 from .util import get_host
 
 FRAME_DIR = Path("/cache/alert_frames")  # HDD mount; the container's /tmp is on the SD card
 TIMEOUT = 20  # a long playback cut can hold CUT_LOCK; give up so the alert still goes out
 KEEP = 30 * 60  # seconds a call's pictures stay; the slowest reader is describe.py, well under a minute
-FEEDS: dict[int, rolling.Feed] = {}  # channel -> the one stream of it start_feeds holds (#87)
+FEEDS: dict[int, rolling.Feed] = RELAY.feeds  # channel -> the one stream of it start_feeds holds (#87)
 
 
 def _prune(parent: Path) -> None:
@@ -163,6 +164,7 @@ class HeldBox:
 async def start_feeds(hass: HomeAssistant, host, full: set[int]) -> list[rolling.Feed]:
     """Hold one stream of every camera in FEEDS, for everything that needs one: the full one of each channel in
     `full`, the small one of the rest."""
+    await RELAY.start(hass)
     started = []
     for ch in host.api.channels:
         stream = "main" if ch in full else "sub"
