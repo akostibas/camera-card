@@ -6,7 +6,7 @@ one kept beside it, and the integration reloaded so alerts use the new settings 
 # HA is imported inside async_setup_admin so the self-check at the bottom runs without it.
 
 KNOWN = {"views", "thresholds", "daily_limit", "tuning", "dashboard", "state_checks", "describer", "notify",
-         "describing", "cooldown", "price_per_million", "whereabouts", "model", "cameras"}  # COMPAT: remove "cameras" after 2027-01-03, with pushes.section
+         "describing", "cooldown", "price_per_million", "whereabouts", "model", "sounds", "cameras"}  # COMPAT: remove "cameras" after 2027-01-03, with pushes.section
 MAX_BYTES = 256_000
 MONTH = 30
 
@@ -70,10 +70,12 @@ def check(text: str, names: dict | None = None, able: dict | None = None) -> lis
 
     try:
         from .pushes import views
+        from .sounds import errors as sound_errors
         from .tuning import errors as tuning_errors
         from .whereabouts import errors as whereabouts_errors
     except ImportError:  # run as a script, for the self-check
         from pushes import views
+        from sounds import errors as sound_errors
         from tuning import errors as tuning_errors
         from whereabouts import errors as whereabouts_errors
 
@@ -101,6 +103,7 @@ def check(text: str, names: dict | None = None, able: dict | None = None) -> lis
             for f in ((v or {}).get("state") or {}).get("facts") or {}}
     errors += whereabouts_errors(settings, kept)
     errors += tuning_errors(settings.get("tuning"), names)
+    errors += sound_errors(settings, names)
     return errors
 
 
@@ -232,6 +235,8 @@ if __name__ == "__main__":  # python3 admin.py
     assert "veiws: not a section these settings have (typo?)" in errs and "views: needed, or no camera alerts anyone" in errs, errs
     errs = check(example + "\n  porch: {camera: Garage, watch: [visitor]}\n", names, {0: {"person", "motion"}, 5: {"visitor"}})
     assert any("porch: its camera can't detect visitor" in e for e in errs), errs
+    errs = check(example.replace("    tone: 120", "    tone: low\n    pitch: 120"), names)
+    assert errs == ["sounds: sump_pump: pitch isn't a setting here (typo?)", "sounds: sump_pump: tone is a number from 40 to 7000"], errs
     assert check("x" * (MAX_BYTES + 1))[0].startswith("too long")
     errs = check(example + "\ndescribing: maybe\ncooldown: -1\nprice_per_million: free\n", names)
     assert errs == ["describing: true or false", "cooldown: a whole number, 0 or more",

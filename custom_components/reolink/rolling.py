@@ -17,13 +17,15 @@ import numpy as np
 log = logging.getLogger(__name__)
 KEEP = 60  # seconds held: keyframes came up to 7s apart (2026-12-03), and a box looks back 6s
 QUIET = 60  # seconds without a packet before a feed is logged as down
+EARS: dict[int, list] = {}  # channel -> who hears its small stream's sound (sounds.py): called (wall seconds, av.AudioFrame or None)
 
 
 class Feed:
     """One stream of one camera, kept in a thread of its own. `url` is a callable: the address can change."""
 
-    def __init__(self, name: str, url):
+    def __init__(self, name: str, url, ears: list | None = None):
         self.name, self._url = name, url
+        self._ears = [] if ears is None else ears  # shared, so one can start listening to a feed already up
         self._packets: deque = deque()  # (wall seconds, bytes, pts, keyframe)
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -49,9 +51,13 @@ class Feed:
                         if codec != self.codec:
                             self._packets.clear()
                         self.codec = codec
-                    for p in c.demux(st):
+                    self._sound(time.time(), None)
+                    for p in c.demux(st, *c.streams.audio[:1]):
                         if self._stop.is_set():
                             return
+                        if p.stream.type == "audio":
+                            self._sound(time.time(), p)
+                            continue
                         if not p.size or p.pts is None:
                             continue
                         now = time.time()
@@ -68,6 +74,22 @@ class Feed:
             if down_since is None:
                 down_since = time.time()
             self._stop.wait(5)
+
+    def _sound(self, now: float, packet) -> None:
+        """Pass a piece of sound on (None: the stream starts afresh). Whatever goes wrong, the pictures keep coming."""
+        if not self._ears:
+            return
+        try:
+            frames = packet.decode() if packet else [None]
+        except av.FFmpegError:
+            return  # one bad packet
+        for ear in list(self._ears):
+            try:
+                for f in frames:
+                    ear(now, f)
+            except Exception:  # noqa: BLE001
+                log.exception("Camera feed %s: a listener failed and is off until the integration reloads", self.name)
+                self._ears.remove(ear)
 
     def _hold(self, now: float, data: bytes, pts: int, key: bool) -> None:
         with self._lock:
