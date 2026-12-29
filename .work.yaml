@@ -6,9 +6,13 @@ board:
   initiative_planned_cap: 1
   initiative_in_progress_cap: 1   # initiatives in review have no cap
 
-# deploy:
-#   batch_after: "17:00"    # local time; before this, changes wait
-#   stale_catch_up: false   # true = deploy any time if nothing shipped yesterday or today
-#   last_shipped: bin/last-shipped   # prints "<unix seconds><tab><label>", nothing if never
-#   notices: ""             # optional command whose output is shown with the advice
-#   override_hint: ""       # optional, how to deploy anyway
+# Every release restarts Home Assistant, and the cameras and alerts are gone meanwhile: one restart a day, with whatever is
+# ready (#85). The deploy repo holds everything else that restarts it to the same rule.
+deploy:
+  command: bin/release --deploy   # work deploy -- -m "what this release changes"
+  batch_after: "17:00"
+  stale_catch_up: false
+  last_shipped: bin/last-shipped
+  override_hint: >-
+    only if something live is broken and won't sort itself out, or the owner asks to see it now:
+    work deploy --force -- --now -m "summary"
