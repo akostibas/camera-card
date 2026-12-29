@@ -35,8 +35,9 @@ views:
   pets: {{camera: Yard, watch: {{animal: 1}}, events: {{rat: {{name: Rat, from: animal, ask: "A rat?"}},
     bug: {{name: Bugs, from: animal, ask: "A bug?", silence: true}}}}}}
   attic: {{camera: Attic, watch: {{person: 2, animal: 2, motion: 2}}, every_motion: true}}
-  porch: {{camera: Porch, watch: {{visitor: 0, animal: 1, motion: 0}}}}
-  gate: {{camera: Gate, watch: {{visitor: 0, person: 2, motion: 2}}, every_motion: true}}
+  porch: {{camera: Porch, watch: {{visitor: 0, animal: 1, motion: 0}}, events: {{courier: {{name: Courier, from: visitor, ask: "A courier?"}}}}}}
+  gate: {{camera: Gate, watch: {{visitor: 0, person: 2, motion: 2}}, every_motion: true, events: {{
+    parcel: {{name: Parcel, from: person, ask: "A parcel?"}}}}}}
 thresholds: {{sure: 0.5, maybe: 0.3}}
 """
 BOX = """import json, pathlib, sys
@@ -100,6 +101,7 @@ async def main(part: str) -> None:
                ("binary_sensor", "NVR_UID3_motion"): "binary_sensor.porch_motion",
                ("binary_sensor", "NVR_UID3_pet"): "binary_sensor.porch_animal",
                ("binary_sensor", "NVR_UID4_visitor"): "binary_sensor.gate_visitor",
+               ("binary_sensor", "NVR_UID4_person"): "binary_sensor.gate_person",
                ("binary_sensor", "NVR_UID2_pet"): "binary_sensor.attic_animal",
                ("binary_sensor", "NVR_UID2_person"): "binary_sensor.attic_person",
                ("sensor", "NVR_UID2_day_night_state"): "sensor.attic_day_night_state",
@@ -287,8 +289,27 @@ async def main(part: str) -> None:
                 spot["picked"] = picked
                 got = await fire("binary_sensor.gate_visitor", 15)
                 assert [n for n, _ in got].count("app") == 1, (f"picked {picked}", got)
-            mine["pace"] = "first"  # two alerts, then quiet: one that's both a ring and a person counts once
-            assert [[n for n, _ in await fire("binary_sensor.gate_visitor", 15)].count("app") for _ in range(3)] == [1, 1, 0]
+
+            # ... and always comes through, however few alerts its group gets (#86)
+            async def alerts(eid, times=1):
+                return [[n for n, _ in await fire(eid, 15)].count("app") for _ in range(times)]
+            burst, mine["pace"] = prefs.PACES["first"], "first"
+            prefs.PACES["first"] = (2, 7)  # two alerts, then quiet until 7 seconds without a detection
+            assert await alerts("binary_sensor.gate_visitor", 3) == [1] * 3
+            got = await alerts("binary_sensor.gate_person", 3)
+            assert got == [1, 1, 0], ("rings used none of the two up", got, calls)
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < 7:
+                assert await alerts("binary_sensor.gate_visitor") == [1], "a ring in the quiet"
+                await asyncio.sleep(1)
+            assert await alerts("binary_sensor.gate_person", 3) == [1, 1, 0], "nor made the quiet last longer"
+            Path(d, "rat").write_text("0.9")  # sure yes to the views' own events, which the group picks too
+            spot["picked"] = {"doorbell", "gate.parcel"}
+            assert await alerts("binary_sensor.gate_visitor") == [1], "a ring with a parcel"
+            assert await alerts("binary_sensor.porch_visitor") == [1], "a courier's ring"
+            spot["picked"] = {"person", "gate.parcel"}
+            assert await alerts("binary_sensor.gate_visitor") == [0], "without the doorbell picked, it's one more person"
+            prefs.PACES["first"] = burst
             Path(d, "seen").unlink()
 
         if part == "alerts":
@@ -307,8 +328,9 @@ async def main(part: str) -> None:
 
             # Just the first few (#34): two alerts, then the burst goes on described but silent
             mine["pace"] = "first"
-            sent = [[n for n, _ in await fire("binary_sensor.door_visitor", 15)] for _ in range(3)]
+            sent = [[n for n, _ in await fire("binary_sensor.yard_person", 15)] for _ in range(3)]
             assert sent == [["verdict", "app", "keep"]] * 2 + [["verdict", "keep"]], sent
+            assert "app" in [n for n, _ in await fire("binary_sensor.door_visitor", 15)], "but a ring comes through (#86)"
             mine["pace"] = "all"
 
             assert await fire("binary_sensor.yard_vehicle", 0.5) == [], "nobody ticked it: left to unpushed.py"

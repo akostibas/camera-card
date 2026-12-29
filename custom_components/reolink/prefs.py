@@ -123,6 +123,12 @@ def unsilenced(who: dict, hush: dict) -> dict:
     return {u: k for u, gs in who.items() if (k := [x for x in gs if x[0] not in hush.get(u, ())])}
 
 
+def unpaced(who: dict, rings=None) -> dict:
+    """who ({user: [(group, pace)]}) for a doorbell ring (#86): it reaches those in rings (none: everyone in who)
+    however busy their groups are, and isn't one of the few alerts those get."""
+    return {u: [(i, "all") for i, _ in g] if rings is None or u in rings else g for u, g in who.items()}
+
+
 def wants_push(prefs: dict, view: dict, kind: str, at=None) -> bool:
     return bool(pushing(prefs, view, kind, at))
 
@@ -378,6 +384,9 @@ if __name__ == "__main__":  # python3 prefs.py
     assert "me" in pace.take(who), "after 10 quiet minutes: the next one gets through"
     two = {"me": [(0, "first"), (1, "all")]}
     assert all(pace.take(two) == {"me"} for _ in range(5)), "another of my groups without a pace still pushes it"
+    ring = unpaced(who | {"them": [(0, "fewer")]}, {"me"})
+    assert ring == {"me": [(0, "all")], "you": [(0, "all")], "them": [(0, "fewer")]}, ring
+    assert unpaced({"me": [(0, "first"), (2, "all")]}) == {"me": [(0, "all"), (2, "all")]}
     assert card_views([{"key": "doorbell", "channel": 5, "title": "Front door", "kinds": ["visitor", "motion"]}]) == \
         [{"key": "doorbell", "ch": 5, "name": "Front door", "kinds": ["doorbell", "motion"], "look": "describe"}]
     ev = [{"key": "opened", "id": "mail.opened", "name": "Mailbox opened", "ask": "Mail?"}]
