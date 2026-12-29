@@ -480,22 +480,21 @@ def async_setup_pushes(hass, config_entry) -> None:
     async def _held(e: dict, kind: str, at) -> dict | None:
         """A box's moments of change from the camera's last minute in memory, asked once the box has
         settled or the watch is over. None when the feed doesn't hold the moment: then the recording."""
-        sub, main = alert_frames.FEEDS.get((e["channel"], "sub")), alert_frames.FEEDS.get((e["channel"], "main"))
-        t0 = at.timestamp() - PRE
-        if not sub or not sub.covers(t0):
+        feed, t0 = alert_frames.FEEDS.get(e["channel"]), at.timestamp() - PRE
+        if not feed or not feed.covers(t0):
             return None
+        box = alert_frames.HeldBox(feed, e["box"], t0)
         end = at.timestamp() + max(e["watch"].get(kind, 0), 2)
         parent = alert_frames.FRAME_DIR / f"ch{e['channel']}"
         while True:
             t1 = min(time.time() - 1, end)  # a second for the last packets to arrive
-            got = await hass.async_add_executor_job(alert_frames.held_box, sub, main, t0, t1, e["box"], parent, 1920, 0)
-            if got is None:
+            if (scores := await hass.async_add_executor_job(box.scores, t1)) is None:
                 return None
-            hits = [i for i, sc in enumerate(got["scores"]) if sc >= alert_frames.GATE]
+            hits = [i for i, sc in enumerate(scores) if sc >= alert_frames.GATE]
             if t1 >= end or (hits and t1 - (t0 + hits[-1] / alert_frames.FPS) >= SETTLE):
                 break
             await asyncio.sleep(1)
-        got = await hass.async_add_executor_job(alert_frames.held_box, sub, main, t0, t1, e["box"], parent)
+        got = await hass.async_add_executor_job(box.pictures, t1, parent)
         log.info("Alert %s: looked in the camera's last minute, %.0fs after the detection%s", e["key"],
                  time.time() - at.timestamp(), f"; pictures in {Path(got['files'][0]).parent}" if got and got["files"] else "")
         return got
@@ -813,7 +812,7 @@ def async_setup_pushes(hass, config_entry) -> None:
             log.error("%s: %s", SETTINGS_FILE, err)
         if not found:
             return
-        # every camera's small stream: boxes now, and pictures without waiting on a camera later
+        # one stream of every camera, the full one where a box needs sharp pictures (#87)
         feeds = await alert_frames.start_feeds(hass, host, {e["channel"] for e in found if "box" in e})
         config_entry.async_on_unload(lambda: alert_frames.stop_feeds(feeds))
         reg = er.async_get(hass)

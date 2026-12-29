@@ -14,13 +14,15 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import av
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from homeassistant.core import HomeAssistant, SupportsResponse  # noqa: E402
 from homeassistant.helpers import entity_registry as er  # noqa: E402
 from homeassistant.util import dt as dt_util  # noqa: E402
 
-from custom_components.reolink import alert_frames, media_source, prefs, pushes  # noqa: E402
+from custom_components.reolink import alert_frames, media_source, prefs, pushes, rolling  # noqa: E402
 
 SETTINGS = """
 dashboard: cams/0
@@ -369,10 +371,10 @@ async def main(part: str) -> None:
             camera["slow"] = 0.0
 
         # A box's events (#39, #47): looked for in its recording (#45); a no alerts nobody, a yes alerts as the event
-        async def box_run(answer, wait=15):
+        async def box_run(answer, wait=15, after=1.5):
             Path(d, "answer").write_text(answer)
             await fire("binary_sensor.door_vehicle", wait)
-            await asyncio.sleep(1.5)  # the box's watch and question run beside the street's alert
+            await asyncio.sleep(after)  # the box's watch and question run beside the street's alert
             spot_apps = [c["message"] for n, c in calls if n == "app" and c["title"] == "Our spot"]
             return spot_apps, [c["event"] for n, c in calls if n == "keep" and "event" in c]
 
@@ -387,7 +389,7 @@ async def main(part: str) -> None:
             assert box_why()["to"] == ["me"]
             assert [n for n, _ in calls].count("verdict") == 1, "only the camera's own view tunes"
             assert looked[-1] == (5, pushes.PRE + 2, [0, 0.5, 0.5, 1]), "from before the detection, never the live picture"
-            assert held == [{5}], "the boxed camera's full stream is held too"
+            assert held == [{5}], "the boxed camera's one feed is its full stream (#87)"
 
             spot["picked"] = {"spot.parks", "spot.moved"}
             assert await box_run("no") == (["Something moved in our spot"], ["spot.moved"]), "the free one: the box changed"
@@ -396,6 +398,27 @@ async def main(part: str) -> None:
 
             spot["picked"], spot["shown"] = set(), {"spot.moved"}
             assert await box_run("yes") == ([], ["spot.moved"]), "in someone's feed only: kept, never pushed, nothing asked"
+
+            # The camera's one feed holds the moment (#87): looked for there, never in the recording
+            clip = str(Path(d, "clip.mp4"))
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=0x707070:s=1280x960:r=20:d=12", "-vf",
+                            "drawbox=x=iw/8:y=ih*5/8:w=iw/4:h=ih/4:c=0x202020:t=fill:enable='between(t,6,7)'", "-c:v", "libx264",
+                            "-g", "40", "-pix_fmt", "yuv420p", clip], check=True)
+            feed, alert_frames.FRAME_DIR = rolling.Feed("test", lambda: ""), Path(d, "held")
+            with av.open(clip) as c:
+                st = c.streams.video[0]
+                feed.codec, came = (st.codec_context.name, bytes(st.codec_context.extradata), st.time_base), time.time() - 7
+                for pk in c.demux(st):
+                    if pk.size:
+                        feed._hold(came + float(pk.pts * st.time_base), bytes(pk), pk.pts, pk.is_keyframe)
+            alert_frames.FEEDS[5], recordings = feed, len(looked)
+            spot["picked"], spot["shown"] = {"spot.parks"}, set()
+            assert await box_run("yes", after=5) == (["A car parks in our spot"], ["spot.parks"]), calls
+            assert len(looked) == recordings, "the recording wasn't asked for"
+            sent = next(c["data"]["image"] for n, c in calls if n == "app" and c["title"] == "Our spot")
+            with av.open(hass.config.path("alert-pictures", sent.rsplit("/", 1)[1])) as c:
+                assert c.streams.video[0].codec_context.width == 1280, "the phone's picture, from the full-size feed"
+            del alert_frames.FEEDS[5]
 
             recorded = {"files": [], "best": None, "scores": [0.01], "times": []}
             spot["picked"], spot["shown"] = {"spot.parks", "spot.moved"}, set()
