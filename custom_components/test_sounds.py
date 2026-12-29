@@ -130,6 +130,10 @@ async def in_home_assistant() -> None:
         assert n.state == "2" and n.attributes["gap"] == 90 and n.attributes["last_run"].startswith("1970-01-12T13:48:10"), n
         await say("on")
         assert (await say("deaf"))[0] == "unavailable" and (await say("hearing"))[0] == "off", "a run cut off by silence is over"
+        _, n = await say("run", 1_000_270, 4.1, -33.2, 25)
+        assert n.state == "3" and n.attributes["gap"] is None, ("one may have been missed while there was no sound", n)
+        _, n = await say("run", 1_000_360, 4.1, -33.2, 25)
+        assert n.attributes["gap"] == 90, n
         await hass.async_stop(force=True)
 
 

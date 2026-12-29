@@ -286,11 +286,13 @@ async def async_run_sensors(hass, config_entry) -> list:
 
         @callback
         def _got(self, what: str, at: float, *run: float) -> None:
+            if what == "deaf":
+                self._last = None
             if what != "run":
                 return
             seconds, loudness, _ = run
             self._attr_native_value += 1
-            # gap only between two runs heard since startup: one missed while restarting would double it
+            # no gap over a restart or a spell without sound: a run missed meanwhile would double it
             self._attr_extra_state_attributes = {"last_run": dt_util.utc_from_timestamp(at).isoformat(timespec="seconds"),
                                                  "seconds": round(seconds, 1), "loudness": round(loudness),
                                                  "gap": round(at - self._last) if self._last else None}
