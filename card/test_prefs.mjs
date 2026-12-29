@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 
 const src = readFileSync(new URL('camera-card.js', import.meta.url), 'utf8');
 const helpers = src.slice(src.indexOf('// ---- feed settings'), src.indexOf('class CameraCard'));
-const { groupsFor, feedOf, hushOf, hushes, withHush, shown, kindsOf, viewsFor, viewOf, offers, EVN, boxOf, moments, whyLines, detIndex, near } = new Function(`${helpers}; return { groupsFor, feedOf, hushOf, hushes, withHush, shown, kindsOf, viewsFor, viewOf, offers, EVN, boxOf, moments, whyLines, detIndex, near };`)();
+const { groupsFor, feedOf, hushOf, hushes, eventChips, withHush, shown, kindsOf, viewsFor, viewOf, offers, EVN, boxOf, moments, whyLines, detIndex, near } = new Function(`${helpers}; return { groupsFor, feedOf, hushOf, hushes, eventChips, withHush, shown, kindsOf, viewsFor, viewOf, offers, EVN, boxOf, moments, whyLines, detIndex, near };`)();
 
 const clip = (cam, tags, sched = false) => ({ cam, tags, sched });
 // The integration's views: the doorbell (5) seen as its step and the street; the yard (1) as one view
@@ -130,6 +130,9 @@ assert.deepEqual(offers(bugs[0]), ['animal', 'garage.rat'], 'bugs are silenced, 
 const bugGroup = { name: 'G', views: ['garage', 'crawl'], feed: ['animal'], push: [], silence: ['garage.bug'] };
 assert.deepEqual(hushes(bugGroup, bugs), [{ name: 'Bugs', emoji: '🐛', ids: ['garage.bug', 'crawl.bug'], on: true }]);
 assert.deepEqual(withHush(bugGroup, bugs).silence, ['garage.bug', 'crawl.bug'], 'a view added later is silenced too');
+// Filter buttons (#82): one per kind however many views share it, and what people only silence comes last
+assert.deepEqual(eventChips([...bugs, ...box]).map((c) => [c.name, c.ids, c.icon]), [['Rat', ['garage.rat'], 'garage.rat'],
+  ['Someone at the mailbox', ['mailbox.near'], 'mailbox.near'], ['Mailbox opened', ['mailbox.opened'], 'mailbox.opened'], ['Bugs', ['garage.bug', 'crawl.bug'], 'garage.bug']]);
 const bugClip = { cam: 0, tags: ['animal'], events: ['garage.bug'] }, ratClip = { cam: 0, tags: ['animal'], events: ['garage.rat'] };
 let hg = groupsFor({ groups: [withHush(bugGroup, bugs)] }, bugs);
 assert.ok(!shown(bugClip, feedOf(hg), bugs, hushOf(hg)) && shown(ratClip, feedOf(hg), bugs, hushOf(hg)));

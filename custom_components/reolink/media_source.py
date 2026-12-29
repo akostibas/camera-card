@@ -190,13 +190,15 @@ class ReolinkVODMediaSource(MediaSource):
         day: int,
         event: str | None = None,
         fresh: bool = False,
+        again: bool = False,
     ) -> list:
         """Return a day's VOD files: cached for good once the day is over, else see _latest.
 
-        fresh waits for an update rather than answering from the last fetch.
+        fresh waits for an update rather than answering from the last fetch. again searches a finished
+        day anew; others are answered from its last list meanwhile, and still are if that fails.
         """
         cache_key = (config_entry_id, channel, stream, year, month, day, event)
-        if (vod_files := _FINISHED_DAY_VODS.get(cache_key)) is not None:
+        if not again and (vod_files := _FINISHED_DAY_VODS.get(cache_key)) is not None:
             return vod_files
         host = get_host(self.hass, config_entry_id)
         start = dt.datetime(year, month, day, hour=0, minute=0, second=0)
@@ -277,27 +279,30 @@ class ReolinkVODMediaSource(MediaSource):
                     except Exception:  # noqa: BLE001 - next pass retries
                         _LOGGER.warning("Day list for channel %s failed; warming the last %s days", channel, WARM_DAYS, exc_info=True)
                         have = set()
+                    oldest_key = None
                     if have:
-                        # The NVR overwrites oldest first: drop days before its oldest. Its oldest day may be
-                        # part overwritten, so it isn't kept or warmed; viewing it searches it fresh.
+                        # The NVR overwrites oldest first: drop days before its oldest. Its oldest day may be part
+                        # overwritten, so that's searched again every pass: live, six cameras took 13 s (#83).
                         oldest = OLDEST_DAY[(entry.entry_id, channel)] = min(have)
+                        oldest_key = (entry.entry_id, channel, WARM_STREAM, oldest.year, oldest.month, oldest.day, None)
                         for key in [k for k in _FINISHED_DAY_VODS
-                                    if k[:2] == (entry.entry_id, channel) and dt.date(*k[3:6]) <= oldest]:
+                                    if k[:2] == (entry.entry_id, channel) and dt.date(*k[3:6]) <= oldest and k != oldest_key]:
                             del _FINISHED_DAY_VODS[key]
                             added += dt.date(*key[3:6]) < oldest  # dropping the oldest day alone needn't resave
-                        days = sorted((d for d in have if oldest < d < today), reverse=True)
+                        days = sorted((d for d in have if d < today), reverse=True)
                     else:
                         days = [today - dt.timedelta(days=n) for n in range(1, WARM_DAYS + 1)]
                     # ponytail: one search at a time, newest first; a user's query waits behind at most one
                     for day in days:
                         key = (entry.entry_id, channel, WARM_STREAM, day.year, day.month, day.day, None)
-                        if key in _FINISHED_DAY_VODS:
+                        known = key in _FINISHED_DAY_VODS
+                        if known and key != oldest_key:
                             continue
                         try:
-                            await self._async_day_vods(*key)
+                            await self._async_day_vods(*key, again=known)
                         except Exception:  # noqa: BLE001 - NVR hiccup; next pass retries
                             _LOGGER.debug("Warming %s failed", key, exc_info=True)
-                        added += 1
+                        added += not known  # a refreshed oldest day alone needn't resave
             # backstop in case the day list stays broken: nothing the NVR holds is a year old
             for key in [k for k in _FINISHED_DAY_VODS if dt.date(*k[3:6]) < dt.date.today() - dt.timedelta(days=365)]:
                 del _FINISHED_DAY_VODS[key]
