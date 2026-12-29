@@ -45,7 +45,7 @@ HOUSE = {"describing": True, "daily_limit": 500, "cooldown": 60, "price_per_mill
 CRITICAL = {"name": "default", "critical": 1, "volume": 1.0}  # iOS: sounds through silent and Focus
 DESCRIBE_TIMEOUT = 60
 PICTURES = "alert-pictures"  # under the config folder, served only to those logged in (#58): not www/
-FRAMES = "camera-alert-frames"  # under the config folder: a view's pictures from its latest watch
+FRAMES = "camera-alert-frames"  # under the config folder: a view's pictures from its latest watch, or watches side by side
 KEEP_PICTURES = 2 * 86400
 FLIP = 60  # seconds either side: a motion this near the camera turning day or night is likely that (#63)
 VIEW_CARD = {"visitor": "doorbell"}  # a view's kind -> the card's
@@ -365,6 +365,7 @@ def async_setup_pushes(hass, config_entry) -> None:
     import logging
     import sys
     import time
+    from contextlib import contextmanager
 
     import yaml
 
@@ -383,7 +384,8 @@ def async_setup_pushes(hass, config_entry) -> None:
     log = logging.getLogger(__name__)
     path = hass.config.path(SETTINGS_FILE)
     pace = prefs.Pace()
-    busy: set[str] = set()  # one alert per view at a time; triggers meanwhile are the same moment, dropped
+    # One alert per view at a time; triggers meanwhile are the same moment, dropped. Only a ring starts another beside it (#79).
+    busy: dict[str, list[int]] = {}  # view -> its alerts under way, numbered so each has pictures of its own
     missed: dict[str, tuple] = {}  # view -> the latest detection dropped while it was busy: (trigger, at, camera)
     visits = Visits(HOUSE["cooldown"])
     hosts: dict = {}  # the NVR, once set up
@@ -439,7 +441,7 @@ def async_setup_pushes(hass, config_entry) -> None:
         """Pictures from the live stream over `seconds`: they never wait on the NVR having recorded (#38).
         Each is asked for on time without waiting for the last, and the watch ends on time: one taken in
         turn ran a 5 s watch to 17 s (seen 2026-12-03)."""
-        folder = Path(hass.config.path(FRAMES, e["key"]))
+        folder = Path(hass.config.path(FRAMES, e.get("folder", e["key"])))
         loop = asyncio.get_running_loop()
         start = loop.time()
 
@@ -585,6 +587,17 @@ def async_setup_pushes(hass, config_entry) -> None:
             await _service(DOMAIN, "keep_description", {"channel": e["channel"], "time": at.isoformat(), "text": "", "event": v["id"]})
         await _why(**box, to=await prefs.async_names(hass, alerted))
 
+    @contextmanager
+    def _looking(e: dict):
+        """Marks a view busy for one alert; gives the view with a folder no other alert under way is using."""
+        going = busy.setdefault(e["key"], [])
+        n = next(i for i in range(len(going) + 1) if i not in going)
+        going.append(n)
+        try:
+            yield e | {"folder": f"{e['key']}-{n}"} if n else e
+        finally:
+            going.remove(n)
+
     async def _run_box(settings: dict, e: dict, trigger: str, at, camera: str | None) -> None:
         """Look in the box when anyone picks one of its events, to push or to see in their feed."""
         try:
@@ -599,13 +612,10 @@ def async_setup_pushes(hass, config_entry) -> None:
         for who in who_by.values():
             if who:
                 pace.heard(who, time.time())
-        if e["key"] in busy or visits.same((e["key"], trigger), at.timestamp()):
+        if busy.get(e["key"]) or visits.same((e["key"], trigger), at.timestamp()):
             return
-        busy.add(e["key"])
-        try:
+        with _looking(e):
             await _box_alert(settings, e, trigger, at, camera, who_by, wanted)
-        finally:
-            busy.discard(e["key"])
 
     async def _alert(settings: dict, e: dict, trigger: str, at, camera: str | None, who: dict,
                      wanted: list | None = None, who_by: dict | None = None, who_saw: dict | None = None, hush: dict | None = None,
@@ -642,10 +652,11 @@ def async_setup_pushes(hass, config_entry) -> None:
         heard = who
         if who_saw is not None and not plain:  # what the AI saw, else what set the camera off
             heard, who = {}, {}
-            for k in saw or [prefs.CARD_KIND[trigger]]:
+            own = [prefs.CARD_KIND[trigger]]
+            for k in own + saw if trigger == "Visitor" else saw or own:  # a ring is one, whoever it sees (#79)
                 for w, into in ((who_saw.get(k, {}), heard), (unheard(who_saw.get(k, {}), k), who)):
-                    for u, g in w.items():
-                        into[u] = into.get(u, []) + g
+                    for u, g in w.items():  # a group that picks both counts one alert towards its burst
+                        into[u] = into.get(u, []) + [x for x in g if x not in into.get(u, [])]
         else:
             who = unheard(who, prefs.CARD_KIND[trigger])
         # Unseen motion has nothing to judge, and one picture can't show a car moving (the street's questions
@@ -723,20 +734,21 @@ def async_setup_pushes(hass, config_entry) -> None:
         return False
 
     async def _look(settings: dict, e: dict, trigger: str, at, *args, **kwargs) -> None:
-        busy.add(e["key"])
+        later = None
         try:
-            silenced = await _alert(settings, e, trigger, at, *args, **kwargs)
+            with _looking(e) as own:
+                silenced = await _alert(settings, own, trigger, at, *args, **kwargs)
         finally:
-            busy.discard(e["key"])
-            later = missed.pop(e["key"], None)
+            if trigger != "Visitor":  # never silenced, so what it held back is for the alert beside it to look at
+                later = missed.pop(e["key"], None)
         # one that came after a false alarm's pictures were taken could be someone real: it gets its own look (#78)
         if silenced and later and (later[1] - at).total_seconds() > e["watch"].get(KIND_OF[trigger], 0):
             await _run(settings, e, *later)
 
     def _drop(e: dict, trigger: str, clock: tuple[str, str], at, camera: str | None, ears: tuple) -> bool:
-        """Whether a detection gets no look of its own: the same visit, or its view is being looked at."""
+        """Whether a detection gets no look of its own: the same visit, or its view is being looked at. A ring always does."""
         same = _same_visit(e, trigger, clock, at)
-        if e["key"] in busy:  # not heard yet: that look may find nothing (#78)
+        if busy.get(e["key"]) and trigger != "Visitor":  # not heard yet: that look may find nothing (#78)
             missed[e["key"]] = (trigger, at, camera)
             return True
         if same:  # a burst goes on as long as the detections do
