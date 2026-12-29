@@ -1,4 +1,5 @@
-"""The oldest day's recording list is ready before anyone asks, and kept right as the NVR overwrites it (#83). Free.
+"""The oldest day's recording list is ready before anyone asks, and kept right as the NVR overwrites it (#83), without
+holding up today's after a restart (#84). Free.
 
 uv run --no-project --python 3.14 --with homeassistant==2026.12.2 --with reolink-aio==0.23.3 --with numpy \
     --with av --with PyTurboJPEG --with ha-ffmpeg python custom_components/test_day_lists.py
@@ -42,11 +43,12 @@ class Nvr:
 async def main() -> None:
     nvr, passes = Nvr(), asyncio.Queue()
     entry = SimpleNamespace(entry_id="nvr")
+    loaded = [entry]
 
     async def run(fn, *a):
         return fn(*a)
 
-    hass = SimpleNamespace(async_add_executor_job=run, config_entries=SimpleNamespace(async_loaded_entries=lambda _: [entry]))
+    hass = SimpleNamespace(async_add_executor_job=run, config_entries=SimpleNamespace(async_loaded_entries=lambda _: list(loaded)))
 
     async def footage(_bc, _ch, today):
         return {day(n) for n in range((today - nvr.oldest).days + 1)}
@@ -100,14 +102,16 @@ async def main() -> None:
     assert nvr.searched == [(0, day(3)), (1, day(3))], nvr.searched
     assert min(dt.date(*k[3:6]) for k in ms._FINISHED_DAY_VODS) == day(3), "its list goes too"
 
-    warmer.cancel()  # Home Assistant restarts, and the NVR is slow to answer
-    nvr.hold = asyncio.Event()
-    nvr.searched.clear()
+    warmer.cancel()  # Home Assistant restarts, and the cameras take a moment to load
+    loaded.clear()
     warmer = restart()
-    while not nvr.searched:
-        await asyncio.sleep(0)
-    assert len(await asyncio.wait_for(ask(0, day(3)), 1)) == 2, "the oldest day is ready at once, from the saved lists"
-    nvr.hold.set()
+    go = await one_pass()
+    loaded.append(entry)
+    go = await one_pass(go)
+    assert not nvr.searched, f"nothing is searched while today's lists are being fetched (#84): {nvr.searched}"
+    assert len(await ask(0, day(3))) == 2 and not nvr.searched, "the oldest day is ready at once, from the saved lists"
+    await one_pass(go)
+    assert nvr.searched == [(0, day(3)), (1, day(3))], f"and searched again on the next pass: {nvr.searched}"
     warmer.cancel()
 
 
