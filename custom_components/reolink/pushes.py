@@ -38,11 +38,13 @@ LAG = 22  # seconds the NVR's recording runs behind live (~20, measured 2026-12-
 TRIES = 7  # 10s apart: a recording that just began wasn't listed until ~75s after the detection (2026-12-03)
 SETTLE = 3  # seconds a box stays still after it changed before it's asked about: the hand is gone  # pictures from a watch, all in one call
 LOOKS = ("describe", "plain")
-DEFAULTS = {"priority": 0}
 # What the card's Describing tab (#46) changes: top-level lines, so the rest of the file stays as written.
 # cooldown: quiet seconds before a camera's next detection of a kind is a new visit (#65)
 HOUSE = {"describing": True, "daily_limit": 500, "cooldown": 60, "price_per_million": 0.10}
-CRITICAL = {"name": "default", "critical": 1, "volume": 1.0}  # iOS: sounds through silent and Focus
+# Each of prefs.LEVELS as iOS takes it: normal obeys mute and Focus, urgent only mute, critical neither (#59)
+IOS = {"quiet": {"interruption-level": "passive", "sound": "none"}, "normal": {"interruption-level": "active"},
+       "urgent": {"interruption-level": "time-sensitive"},
+       "critical": {"interruption-level": "critical", "sound": {"name": "default", "critical": 1, "volume": 1.0}}}
 DESCRIBE_TIMEOUT = 60
 PICTURES = "alert-pictures"  # under the config folder, served only to those logged in (#58): not www/
 FRAMES = "camera-alert-frames"  # under the config folder: a view's pictures from its latest watch, or watches side by side
@@ -172,8 +174,9 @@ def views(settings: dict, names: dict | None = None, able: dict | None = None) -
                 continue
         if "cooldown" in cfg:  # COMPAT: remove after 2027-01-17 (each view's own, before #65); unknown() then says it
             errors.append(f"{key}: cooldown is one setting for the whole house now, at the top of the file")
-        e = {**DEFAULTS, **{k: cfg[k] for k in DEFAULTS if k in cfg}}
-        e |= {"key": key, "channel": ch, "look": look, "watch": {}, "captions": captions if look == "describe" else {},
+        if "priority" in cfg:  # COMPAT: remove after 2027-01-29 (each view's own, before #59); unknown() then says it
+            errors.append(f"{key}: priority does nothing now: each person picks how loud their alerts are in the card's Settings")
+        e = {"key": key, "channel": ch, "look": look, "watch": {}, "captions": captions if look == "describe" else {},
               "title": cfg.get("name") or cfg.get("title") or key.replace("_", " ").capitalize()}
         if box is not None:
             e |= {"box": box, "events": events, "captions": {}}  # the camera's own view captions
@@ -299,16 +302,14 @@ def verdict_data(channel: int, trigger: str, out: dict | None) -> dict:
     return {"channel": channel, "trigger": trigger} | {k: seen.get(k) or "" for k in ("person", "vehicle", "animal")}
 
 
-def app_notification(e: dict, text: str, image: str | None, page: str | None) -> dict:
-    """The same alert for the Home Assistant app (#33): picture, a tap opens the live view, priority as iOS levels."""
+def app_notification(e: dict, text: str, image: str | None, page: str | None, level: str) -> dict:
+    """The same alert for the Home Assistant app (#33): picture, a tap opens the live view, as loud as its owner says."""
     data: dict = {}
     if image:
         data["image"] = image
     if page:
         data |= {"url": page, "clickAction": page}  # iOS reads url, Android clickAction
-    # Pushover's quiet priorities as passive; its emergency one (1 and up) as critical
-    level = "critical" if e["priority"] >= 1 else "time-sensitive" if e["priority"] >= 0 else "passive"
-    data["push"] = {"interruption-level": level} | ({"sound": CRITICAL} if level == "critical" else {})
+    data["push"] = IOS[level]
     return {"title": e["title"], "message": text, "data": data}
 
 
@@ -542,9 +543,9 @@ def async_setup_pushes(hass, config_entry) -> None:
                 image = f"/api/reolink/alert-picture/{name}"
             except OSError as err:
                 log.warning("Alert %s: no picture for the app: %s", e["key"], err)
-        for svc in targets:
-            sent = await _service("notify", svc, app_notification(e, text, image, page))
-            log.info("Alert %s (%s) %s notify.%s", e["key"], trigger, "sent through" if sent else "NOT sent through", svc)
+        for svc, level in targets.items():
+            sent = await _service("notify", svc, app_notification(e, text, image, page, level))
+            log.info("Alert %s (%s) %s notify.%s, %s", e["key"], trigger, "sent through" if sent else "NOT sent through", svc, level)
         config_entry.async_create_background_task(
             hass, media_source.async_list_soon(hass, config_entry.entry_id, e["channel"], at), "reolink alert recording")
 
@@ -584,7 +585,7 @@ def async_setup_pushes(hass, config_entry) -> None:
             who = {u: g for u, g in who_by.get(v["id"], {}).items() if u not in taken}
             taken |= set(who)
             if who and (targets := prefs.phones(hass, got_it := pace.take(who))):
-                alerted |= got_it
+                alerted |= set(got_it)
                 log.info("Alert %s (%s): %s", e["key"], trigger, v["name"])
                 await _send(settings, e, trigger, at, camera, targets, v["name"], got["best"])
         for v in happened:
@@ -684,7 +685,7 @@ def async_setup_pushes(hass, config_entry) -> None:
             mine = {u: g for u, g in who_by.get(v["id"], {}).items() if u not in taken}
             taken |= set(mine)
             if mine and (targets := prefs.phones(hass, got := pace.take(mine))):
-                to |= got
+                to |= set(got)
                 log.info("Alert %s (%s): %s", e["key"], trigger, label)
                 await _send(settings, e, trigger, at, camera, targets, f"{label}. {text}", snapshot)
                 sent = True
@@ -698,7 +699,7 @@ def async_setup_pushes(hass, config_entry) -> None:
         if rest and not targets:
             log.info("Alert %s (%s): not pushed, everyone's quiet in this burst: %s", e["key"], trigger, text)
         if targets:
-            to |= got
+            to |= set(got)
             log.info("Alert %s (%s): %s", e["key"], trigger, text)
             await _send(settings, e, trigger, at, camera, targets, text, snapshot)
             sent = True
@@ -775,7 +776,7 @@ def async_setup_pushes(hass, config_entry) -> None:
         if not who and not wanted:
             return
         if trigger == "Visitor":
-            who, who_by = prefs.unpaced(who), {k: prefs.unpaced(w) for k, w in who_by.items()}
+            who, who_by = prefs.unpaced(who), {k: prefs.unpaced(prefs.as_loud(w, who)) for k, w in who_by.items()}
         ears = (who, *who_by.values())
         if _drop(e, trigger, (e["key"], trigger), at, camera, ears):
             return
@@ -794,7 +795,7 @@ def async_setup_pushes(hass, config_entry) -> None:
             return
         if trigger == "Visitor":  # only for those who pick the doorbell: to others it's whoever the AI saw
             rings = who_saw["doorbell"]
-            who_saw, who_by = ({k: prefs.unpaced(w, rings) for k, w in by.items()} for by in (who_saw, who_by))
+            who_saw, who_by = ({k: prefs.unpaced(prefs.as_loud(w, rings), rings) for k, w in by.items()} for by in (who_saw, who_by))
         ears = (*who_saw.values(), *who_by.values())
         # one clock: the camera's motion and its tags come together, and the AI says what it was
         if _drop(e, trigger, (e["key"], "*"), at, camera, ears):
@@ -891,11 +892,12 @@ if __name__ == "__main__":  # python3 pushes.py
     }}, names)
     assert [e["key"] for e in found] == ["front_door", "street", "side_yard"]
     assert found[0] == {"key": "front_door", "channel": 5, "kinds": ["animal", "visitor"], "watch": {"animal": 3, "visitor": 0},
-                        "captions": {}, "look": "describe", "title": "Front door", "priority": 1}
+                        "captions": {}, "look": "describe", "title": "Front door"}
     assert found[1]["watch"] == {"person": 5, "vehicle": 10} and found[1]["captions"] == {"person": 130}, "default seconds"
     assert found[2]["kinds"] == list(KINDS) and found[2]["look"] == "plain", "a view without watch takes the rest"
     assert found[2]["title"] == "Side yard"
-    assert errors == ["side_yard: push does nothing now: each person picks what reaches their phone in the card's Settings",
+    assert errors == ["front_door: priority does nothing now: each person picks how loud their alerts are in the card's Settings",
+                      "side_yard: push does nothing now: each person picks what reaches their phone in the card's Settings",
                       "attic: no camera called Attic (the NVR has doorbell, side yard)"], errors
     assert route(found, 5, "vehicle")["key"] == "street" and route(found, 5, "visitor")["key"] == "front_door"
     assert route(found, 5, "motion") is None, "nobody watches it: no alert"
@@ -913,7 +915,7 @@ if __name__ == "__main__":  # python3 pushes.py
 
     # COMPAT: remove after 2027-01-03 (views written under cameras: before #38)
     old, errs = views({"cameras": {
-        "doorbell": {"channel": 5, "title": "Front door", "clip": False, "priority": 1},
+        "doorbell": {"channel": 5, "title": "Front door", "clip": False},
         "street": {"channel": 5, "kinds": ["person", "vehicle"], "clip": False, "clip_seconds": 130, "describe": ["person"]},
         "garage": {"channel": 0, "clip_seconds": 60, "describe": "event"},
     }})
@@ -933,12 +935,13 @@ if __name__ == "__main__":  # python3 pushes.py
     assert verdict_data(3, "Person", None)["person"] == ""
 
     side = found[2]
-    a = app_notification(side, "Someone was spotted.", "/api/reolink/alert-picture/side_yard-1.jpg", "/cams/0?live=camera.side_yard_fluent")
+    a = app_notification(side, "Someone was spotted.", "/api/reolink/alert-picture/side_yard-1.jpg", "/cams/0?live=camera.side_yard_fluent", "urgent")
     assert a == {"title": "Side yard", "message": "Someone was spotted.",
                  "data": {"image": "/api/reolink/alert-picture/side_yard-1.jpg", "url": "/cams/0?live=camera.side_yard_fluent",
                           "clickAction": "/cams/0?live=camera.side_yard_fluent", "push": {"interruption-level": "time-sensitive"}}}
-    assert app_notification(side | {"priority": -1}, "x", None, None)["data"] == {"push": {"interruption-level": "passive"}}
-    assert app_notification(found[0], "Someone rang.", None, None)["data"] == {"push": {"interruption-level": "critical", "sound": CRITICAL}}
+    from prefs import LEVELS
+    assert tuple(IOS) == LEVELS and [app_notification(side, "x", None, None, k)["data"]["push"]["interruption-level"] for k in LEVELS] \
+        == ["passive", "active", "time-sensitive", "critical"]
     assert views({"views": {"a": {"camera": 1, "cooldown": 0}}})[1] == ["a: cooldown is one setting for the whole house now, at the top of the file"]
 
     v = Visits(60)

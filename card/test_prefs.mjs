@@ -22,6 +22,10 @@ assert.equal(viewOf(vs, 5, 'sched').key, 'doorbell'); // what no view lists: the
 let gs = groupsFor(null, vs);
 assert.deepEqual(gs.map((g) => g.views), [['cam0', 'yard', 'doorbell', 'street']]);
 assert.deepEqual(gs[0].push, []); // nothing pushes to a phone until its owner asks
+assert.deepEqual([gs[0].level, gs[0].ring], ['normal', 'critical']);
+// How loud (#59): saved before there was a choice, alerts are ordinary and rings get through anything
+const vol = (g) => { const [x] = groupsFor({ groups: [{ name: 'A', views: [], feed: [], ...g }] }, vs); return [x.level, x.ring]; };
+assert.deepEqual([vol({}), vol({ level: 'urgent', ring: 'quiet' })], [['normal', 'critical'], ['urgent', 'quiet']]);
 let fd = feedOf(gs);
 assert.ok(shown(clip(5, ['vehicle']), fd, vs));
 assert.ok(shown(clip(5, []), fd, vs)); // motion only
