@@ -81,21 +81,29 @@ class Listener:
             return out
         if len(s) < self.k + 3 * LOOKS:
             return out
-        now, before = s[-self.k:], s[-self.k - 3 * LOOKS:-self.k - LOOKS]
+        now = s[-self.k:]
         level = float(np.median(now[:, 1]))
-        rise, off = level - np.median(before[:, 1]), abs(np.median(now[:, 2]) - self.tone)
+        back = self.k - 1
+        while s[-back - 1, 1] <= level - 6:  # 6 dB down is where half a look's second has the hum: its edge
+            back -= 1
+        while back + 1 < len(s) and s[-back - 2, 1] > level - 6:
+            back += 1
+        edge = len(s) - back - 1
+        if back < self.k - 1 or edge < 2 * LOOKS:
+            return out
+        # Judged at its edge, however long ago that was: noise as it starts would otherwise hide the whole run (#88).
+        before = np.median(s[max(0, edge - 3 * LOOKS):edge - LOOKS, 1])
+        rise = min(level, np.median(s[edge + 4:edge + 4 + LOOKS, 1])) - before
+        off = abs(np.median(now[:, 2]) - self.tone)
         slid = abs(np.median(now[:self.k // 2, 2]) - np.median(now[self.k // 2:, 2]))  # an engine changing speed
         if (level >= self.loudness and np.median(now[:, 0]) >= self.stands_out and rise >= self.sharp and slid <= 1 and (now[:, 1] > level - 6).mean() >= 0.8
                 # a motor's own turning can sit within 1 Hz of its hum and pull the pitch: then only very sharp edges do
                 and (off <= 0.35 or (off <= 1.5 and rise >= 2 * self.sharp))):
-            back = self.k - 1
-            while s[-back - 1, 1] <= level - 6:  # 6 dB down is where half a look's second has the hum: its edge
-                back -= 1
-            while back + 1 < len(s) and s[-back - 2, 1] > level - 6:
-                back += 1
-            if back >= self.k - 1:
-                self._on = {"start": self._at(back), "level": level, "out": float(np.median(now[:, 0]))}
-                out.append(("on", self._on["start"]))
+            start = self._at(back)
+            if self._ended and start < self._ended["end"]:  # it hadn't stopped, only dipped after a loud start
+                start, self._ended = self._ended["start"], None
+            self._on = {"start": start, "level": level, "out": float(np.median(now[:, 0]))}
+            out.append(("on", start))
         return out
 
     def _long(self) -> bool:
@@ -231,7 +239,7 @@ async def async_running_sensors(hass, config_entry) -> list:
         _attr_available = False
 
         def __init__(self, key: str, cfg: dict) -> None:
-            self._key, self._late, self._ending = key, 0.0, None
+            self._key, self._late, self._ending, self._from = key, 0.0, None, 0.0
             self._attr_unique_id = f"{host_id}_sound_{key}"
             self._attr_name = _title(key, cfg)
             self.entity_id = f"binary_sensor.{key}"
@@ -256,11 +264,15 @@ async def async_running_sensors(hass, config_entry) -> list:
                 return
             if what == "on" and self._ending:
                 self._ending()
+                self._ending = None
+                if abs(at - self._from) < 0.5:  # the same run after all
+                    return
                 self._over()
             was = (self._attr_available, self._attr_is_on)
             if what in ("on", "off"):
                 self._attr_is_on = what == "on"
                 self._late = time.time() - at
+                self._from = at if what == "on" else self._from
             elif what in ("hearing", "deaf"):
                 self._attr_available = what == "hearing"
                 self._attr_is_on = bool(self._attr_is_on) and self._attr_available

@@ -49,6 +49,13 @@ assert runs(swell) == [], "fades in and out: something passing by"
 sweep = hum(60, []) + (10 ** (-33 / 20) * np.sin(2 * np.pi * np.cumsum(90 + t) / 1000)).astype(np.float32)
 assert runs(sweep) == [], "an engine sliding through the pitch"
 
+noisy = hum(60, [(30, 38)], db=-37)
+noisy[30_200:34_000] += rng.normal(0, 10 ** (-18 / 20), 3800).astype(np.float32)
+assert any(e[0] == "on" and 29 < e[1] < 36 for e in heard(noisy, at_least=2.5)), "noise as it starts doesn't hide the rest of its run"
+assert not any(e[0] == "on" for e in heard(noisy - hum(60, [(30, 38)], db=-37, noise=-90), at_least=2.5)), "nor is the noise taken for it"
+surge = hum(60, [(30, 38)], db=-39) + hum(60, [(30, 32.8)], db=-25, noise=-90)
+assert len(got := runs(surge, at_least=2.5)) == 1 and abs(got[0][0] - 30) < 0.4 and abs(got[0][1] - 8) < 0.6, ("one run, though it starts louder than it goes on", got)
+
 stuck = heard(hum(300, [(20, 290)]))
 assert [e[0] for e in stuck] == ["on", "off", "run"] and 269 < stuck[2][2] < 271, ("on the whole time it runs", stuck)
 live = sounds.Listener(**CFG)
@@ -144,6 +151,17 @@ async def in_home_assistant() -> None:
         stop = hass.bus.async_listen("state_changed", callback(lambda e: seen.append(e.data["new_state"].state)))
         await say("on", time.time() - 0.1)
         assert seen == ["off", "on"] and await state_in(1.2) == "on", ("two runs, and the first one's off doesn't end the second", seen)
+        stop()
+        # it only dipped: told off, then on again from the same start
+        start = time.time() - 0.5
+        await say("off", time.time())
+        await state_in(1.2)
+        await say("on", start)
+        seen.clear()
+        stop = hass.bus.async_listen("state_changed", callback(lambda e: seen.append(e.data["new_state"].state)))
+        await say("off", time.time())
+        await say("on", start)
+        assert await state_in(1) == "on" and seen == [], ("one run doesn't show as two", seen)
         stop()
         await say("off", time.time() - 60)
         assert await state_in(0.05) == "off", "news from long ago is told at once"
