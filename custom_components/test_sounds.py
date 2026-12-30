@@ -49,6 +49,26 @@ assert runs(swell) == [], "fades in and out: something passing by"
 sweep = hum(60, []) + (10 ** (-33 / 20) * np.sin(2 * np.pi * np.cumsum(90 + t) / 1000)).astype(np.float32)
 assert runs(sweep) == [], "an engine sliding through the pitch"
 
+noisy = hum(60, [(30, 38)], db=-37)
+noisy[30_200:34_000] += rng.normal(0, 10 ** (-18 / 20), 3800).astype(np.float32)
+assert any(e[0] == "on" and 29 < e[1] < 36 for e in heard(noisy, at_least=2.5)), "noise as it starts doesn't hide the rest of its run"
+assert not any(e[0] == "on" for e in heard(noisy - hum(60, [(30, 38)], db=-37, noise=-90), at_least=2.5)), "nor is the noise taken for it"
+surge = hum(60, [(30, 38)], db=-39) + hum(60, [(30, 32.8)], db=-25, noise=-90)
+assert len(got := runs(surge, at_least=2.5)) == 1 and abs(got[0][0] - 30) < 0.4 and abs(got[0][1] - 8) < 0.6, ("one run, though it starts louder than it goes on", got)
+
+def maybes(x, **cfg):
+    return [round(e[1]) for e in heard(x, at_least=2.5, **cfg) if e[0] == "maybe"]
+
+
+muddied = hum(60, [(30, 36)], db=-37)
+muddied[27_000:29_000] += rng.normal(0, 10 ** (-12 / 20), 2000).astype(np.float32)  # a rumble just before it: no jump to hear
+assert not any(e[0] == "on" for e in heard(muddied, at_least=2.5)) and [abs(t - 36) < 2 for t in maybes(muddied)] == [True], ("may have run", heard(muddied, at_least=2.5))
+assert maybes(hum(90, [(20, 24.5), (57, 61.5)])) == [], "runs heard clearly aren't also maybes"
+assert maybes(hum(90, [])) == [] and maybes(hum(60, [(20, 26)], db=-50)) == [] and maybes(hum(60, [(20, 26)], tone=123)) == [], "silence, and other machines"
+drone = hum(200, [(0, 200)], db=-37)
+drone[60_000:61_000] = 0
+assert maybes(drone) == [], "a hum that goes on and on isn't a run"
+
 stuck = heard(hum(300, [(20, 290)]))
 assert [e[0] for e in stuck] == ["on", "off", "run"] and 269 < stuck[2][2] < 271, ("on the whole time it runs", stuck)
 live = sounds.Listener(**CFG)
@@ -145,8 +165,23 @@ async def in_home_assistant() -> None:
         await say("on", time.time() - 0.1)
         assert seen == ["off", "on"] and await state_in(1.2) == "on", ("two runs, and the first one's off doesn't end the second", seen)
         stop()
+        # it only dipped: told off, then on again from the same start
+        start = time.time() - 0.5
+        await say("off", time.time())
+        await state_in(1.2)
+        await say("on", start)
+        seen.clear()
+        stop = hass.bus.async_listen("state_changed", callback(lambda e: seen.append(e.data["new_state"].state)))
+        await say("off", time.time())
+        await say("on", start)
+        assert await state_in(1) == "on" and seen == [], ("one run doesn't show as two", seen)
+        stop()
         await say("off", time.time() - 60)
         assert await state_in(0.05) == "off", "news from long ago is told at once"
+        before = hass.states.get("binary_sensor.fan")
+        await say("maybe", 1_000_000)
+        now = hass.states.get("binary_sensor.fan")
+        assert now.attributes["maybe"].startswith("1970-01-12T13:46:40") and now.last_changed == before.last_changed and now.state == before.state, now
         _, n = await say("run", 1_000_000, 4.04, -33.2, 25)
         assert n.state == "1" and n.attributes["seconds"] == 4.0 and n.attributes["loudness"] == -33 and n.attributes["gap"] is None, n
         _, n = await say("run", 1_000_090, 4.1, -33.2, 25)
