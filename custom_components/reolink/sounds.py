@@ -2,7 +2,8 @@
 
 Not part of upstream HA: added by camera-card. Read at startup from `sounds:` in /config/camera_alerts.yaml
 (shape in alerts/example.yaml). Each is binary_sensor.<key>, on while it runs, and sensor.<key>_runs, how many
-times it has. No sound is kept. To work out a sound's numbers: .claude/skills/listen-for-a-sound.
+times it has. The first's `maybe` is when something like it was last heard, too muddied to count: an alert about a
+silent machine should wait for that to be silent too (#88). No sound is kept. To work out a sound's numbers: .claude/skills/listen-for-a-sound.
 
   python3 sounds.py SETTINGS.yaml KEY RECORDING...   the runs it hears in recordings (needs av, numpy, pyyaml)
 """
@@ -18,6 +19,8 @@ DEFAULTS = {"loudness": -60, "stands_out": 18, "sharp_edges": 10, "at_least": 3}
 LIMITS = {"tone": (40, 7000), "loudness": (-100, 0), "stands_out": (6, 60), "sharp_edges": (3, 60), "at_least": (1, 600)}
 LOOKS = 8  # a second, each over one second of sound: 1 Hz steps in pitch
 NEAR, FAR = 7, 16  # Hz either side of the tone that it has to stand out from
+MAYBE = 4  # dB less than stands_out that still may be it
+STEADY = 30  # seconds: a hum longer than this is some other machine's, not a muddied run
 DEAF = 30  # seconds without sound before the sensor stops claiming to know
 SIGNAL = "reolink_sound"
 
@@ -36,17 +39,20 @@ class Listener:
         self._looks: deque = deque(maxlen=self.k + 10 * LOOKS)  # (dB over its neighbours, dB, Hz)
         self._on = None  # {start, level, out: how far it stands out} while it runs
         self._ended = None  # a run waiting to hear that it really went quiet
+        self._maybe = None  # [start, last look] of what may be it
+        self._off = 0  # the look its last run ended at
 
     def hear(self, x: np.ndarray) -> list[tuple]:
         """x: samples at self.rate. What happened, timed in seconds since the first sample:
-        ("on", start), ("off", end), and once the quiet after it is heard ("run", start, seconds, loudness, stands out)."""
+        ("on", start), ("off", end), and once the quiet after it is heard ("run", start, seconds, loudness, stands out).
+        ("maybe", end) is something like it that came and went, without an "on"."""
         self._x = np.concatenate([self._x, x])
         out = []
         while len(self._x) >= self.rate:
             self._looks.append(self._look(self._x[:self.rate]))
             self._x = self._x[self.hop:]
             self._n += 1
-            out += self._judge()
+            out += self._judge() + self._like()
         return out
 
     def _look(self, x: np.ndarray) -> tuple[float, float, float]:
@@ -74,7 +80,7 @@ class Listener:
             if quiet.all():
                 end = self._at(6)
                 self._ended = self._on | {"end": end, "look": self._n - 6}
-                self._on = None
+                self._on, self._off = None, self._n
                 out.append(("off", end))
             elif len(s) >= 5 * LOOKS:  # a long run's loudness may drift
                 self._on["level"] = float(np.median(s[-5 * LOOKS:-LOOKS, 1])) if self._long() else self._on["level"]
@@ -105,6 +111,22 @@ class Listener:
             self._on = {"start": start, "level": level, "out": float(np.median(now[:, 0]))}
             out.append(("on", start))
         return out
+
+    def _like(self) -> list[tuple]:
+        if self._on or self._n < self._off + self.k or len(self._looks) < self.k:
+            self._maybe = None
+            return []
+        now = np.array(self._looks)[-self.k:]
+        out, level, hz = np.median(now, axis=0)
+        slid = abs(np.median(now[:self.k // 2, 2]) - np.median(now[self.k // 2:, 2]))
+        if level >= self.loudness and out >= self.stands_out - MAYBE and abs(hz - self.tone) <= 0.35 and slid <= 1:
+            self._maybe = [self._maybe[0] if self._maybe else self._at(self.k - 1), self._n]
+        elif self._maybe and self._n >= self._maybe[1] + LOOKS:
+            (start, last), self._maybe = self._maybe, None
+            end = self._at(self._n - last)
+            if end - start < STEADY:
+                return [("maybe", end)]
+        return []
 
     def _long(self) -> bool:
         return self._at(0) - self._on["start"] > 10
@@ -230,6 +252,7 @@ async def async_running_sensors(hass, config_entry) -> list:
     from homeassistant.core import callback
     from homeassistant.helpers.dispatcher import async_dispatcher_connect
     from homeassistant.helpers.event import async_call_later
+    from homeassistant.util import dt as dt_util
 
     host_id = config_entry.runtime_data.host.unique_id
 
@@ -257,6 +280,10 @@ async def async_running_sensors(hass, config_entry) -> list:
 
         @callback
         def _got(self, what: str, at: float, *run: float) -> None:
+            if what == "maybe":
+                self._attr_extra_state_attributes = self._attr_extra_state_attributes | {"maybe": dt_util.utc_from_timestamp(at).isoformat(timespec="seconds")}
+                self.async_write_ha_state()
+                return
             if what == "off" and self._attr_is_on:
                 # "on" comes at_least seconds late, "off" under one: evened out, the history shows a run's true length
                 if not self._ending:
