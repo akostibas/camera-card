@@ -19,7 +19,7 @@ DEFAULTS = {"loudness": -60, "stands_out": 18, "sharp_edges": 10, "at_least": 3}
 LIMITS = {"tone": (40, 7000), "loudness": (-100, 0), "stands_out": (6, 60), "sharp_edges": (3, 60), "at_least": (1, 600)}
 LOOKS = 8  # a second, each over one second of sound: 1 Hz steps in pitch
 NEAR, FAR = 7, 16  # Hz either side of the tone that it has to stand out from
-MAYBE = 4  # dB less than stands_out that still may be it
+MAYBE = 4  # dB less than stands_out that still may be it, and is if it starts sharply enough
 STEADY = 30  # seconds: a hum longer than this is some other machine's, not a muddied run
 DEAF = 30  # seconds without sound before the sensor stops claiming to know
 SIGNAL = "reolink_sound"
@@ -102,7 +102,8 @@ class Listener:
         rise = min(level, np.median(s[edge + 4:edge + 4 + LOOKS, 1])) - before
         off = abs(np.median(now[:, 2]) - self.tone)
         slid = abs(np.median(now[:self.k // 2, 2]) - np.median(now[self.k // 2:, 2]))  # an engine changing speed
-        if (level >= self.loudness and np.median(now[:, 0]) >= self.stands_out and rise >= self.sharp and slid <= 1 and (now[:, 1] > level - 6).mean() >= 0.8
+        faint = MAYBE if off <= 0.35 and rise >= 2 * self.sharp else 0  # noise all through a run hides its hum, not its sharp start
+        if (level >= self.loudness and np.median(now[:, 0]) >= self.stands_out - faint and rise >= self.sharp and slid <= 1 and (now[:, 1] > level - 6).mean() >= 0.8
                 # a motor's own turning can sit within 1 Hz of its hum and pull the pitch: then only very sharp edges do
                 and (off <= 0.35 or (off <= 1.5 and rise >= 2 * self.sharp))):
             start = self._at(back)
