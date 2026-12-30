@@ -56,6 +56,20 @@ assert not any(e[0] == "on" for e in heard(noisy - hum(60, [(30, 38)], db=-37, n
 surge = hum(60, [(30, 38)], db=-39) + hum(60, [(30, 32.8)], db=-25, noise=-90)
 assert len(got := runs(surge, at_least=2.5)) == 1 and abs(got[0][0] - 30) < 0.4 and abs(got[0][1] - 8) < 0.6, ("one run, though it starts louder than it goes on", got)
 
+
+def muffled(before: float) -> np.ndarray:
+    """Five runs with noise all through each, so the hum stands out some 16 dB, and a quieter hum of the same pitch between them."""
+    on = [(a, a + 5) for a in range(30, 180, 30)]
+    x = hum(200, on, db=-37, noise=-62) + hum(200, [(a - 25, a) for a, _ in on], db=before, noise=-90)
+    for a, b in on:
+        x[a * 1000:b * 1000] += rng.normal(0, 10 ** (-29 / 20), 5000).astype(np.float32)
+    return x
+
+
+assert len(got := runs(muffled(-90), at_least=2.5)) == 5, ("noise all through a run doesn't hide one that starts sharply", got)
+assert len(got := runs(muffled(-50), at_least=2.5)) <= 1, ("but a fainter hum needs that sharp start", got)
+
+
 def maybes(x, **cfg):
     return [round(e[1]) for e in heard(x, at_least=2.5, **cfg) if e[0] == "maybe"]
 
