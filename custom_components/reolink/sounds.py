@@ -3,7 +3,9 @@
 Not part of upstream HA: added by camera-card. Read at startup from `sounds:` in /config/camera_alerts.yaml
 (shape in alerts/example.yaml). Each is binary_sensor.<key>, on while it runs, and sensor.<key>_runs, how many
 times it has. The first's `maybe` is when something like it was last heard, too muddied to count: an alert about a
-silent machine should wait for that to be silent too (#88). No sound is kept. To work out a sound's numbers: .claude/skills/listen-for-a-sound.
+silent machine should wait for that to be silent too (#88). A machine that ends each run in
+a rush of noise (`whoosh`) is counted by its hum or its rush: noise can drown out the one, and a sump pump's other was short,
+faint or missing in a storm (#89). No sound is kept. To work out a sound's numbers: .claude/skills/listen-for-a-sound.
 
   python3 sounds.py SETTINGS.yaml KEY RECORDING...   the runs it hears in recordings (needs av, numpy, pyyaml)
 """
@@ -16,7 +18,8 @@ import numpy as np
 # HA is imported inside the functions below so the listener runs without it.
 
 DEFAULTS = {"loudness": -60, "stands_out": 18, "sharp_edges": 10, "at_least": 3}
-LIMITS = {"tone": (40, 7000), "loudness": (-100, 0), "stands_out": (6, 60), "sharp_edges": (3, 60), "at_least": (1, 600)}
+LIMITS = {"tone": (40, 7000), "loudness": (-100, 0), "stands_out": (6, 60), "sharp_edges": (3, 60), "at_least": (1, 600), "whoosh": (-100, 0)}
+OPTIONAL = {"whoosh"}
 LOOKS = 8  # a second, each over one second of sound: 1 Hz steps in pitch
 NEAR, FAR = 7, 16  # Hz either side of the tone that it has to stand out from
 MAYBE = 4  # dB less than stands_out that still may be it, and is if it starts sharply enough
@@ -133,11 +136,65 @@ class Listener:
         return self._at(0) - self._on["start"] > 10
 
 
+class Rush:
+    """Hears a short rush of noise, such as a pipe emptying: every pitch from 2 to 7 kHz, loudest as it starts, then dying away."""
+
+    rate = 16000
+    BANDS = ((2000, 4000), (4000, 5500), (5500, 7000))  # Hz
+    FALL = 12  # dB under its loudest is where it starts and ends
+    LASTS = (0.5, 3)  # seconds; longer is rain, a hose or a vacuum
+    PEAKS = 3  # looks: it's loudest within these; what grows louder is something else
+    HOLDS = 9  # dB it may drop in the quarter second after its loudest; a bang drops more
+
+    def __init__(self, loudness: float):
+        self.loudness = loudness
+        n = self.rate // LOOKS
+        self._window = np.hanning(n)
+        hz = np.fft.rfftfreq(n, 1 / self.rate)
+        self._bands = [(hz >= lo) & (hz < hi) for lo, hi in self.BANDS]
+        self._x = np.zeros(0, np.float32)
+        self._n = 0  # looks taken
+        self._levels: deque = deque(maxlen=round(self.LASTS[1] + 1) * LOOKS)
+        self._top = None  # its loudest so far, while there's a sound loud enough
+
+    def hear(self, x: np.ndarray) -> list[tuple[float, float]]:
+        """x: samples at self.rate. (seconds since the first sample that it started, dB) of each, once it's over."""
+        self._x = np.concatenate([self._x, x])
+        out, n = [], len(self._window)
+        while len(self._x) >= n:
+            p = np.abs(np.fft.rfft(self._x[:n] * self._window)) ** 2 * 2 / (n * (self._window @ self._window))
+            level = min(float(10 * np.log10(p[b].sum() + 1e-12)) for b in self._bands)
+            self._x = self._x[n:]
+            self._n += 1
+            if self._top is not None and level < self._top - self.FALL:
+                it = []
+                for was in reversed(self._levels):
+                    if was < self._top - self.FALL:
+                        break
+                    it.insert(0, was)
+                top = it.index(self._top) if self._top in it else len(it)
+                if (self.LASTS[0] <= len(it) / LOOKS <= self.LASTS[1] and top < self.PEAKS
+                        and min(it[top:top + 1 + LOOKS // 4]) >= self._top - self.HOLDS):
+                    out.append(((self._n - 1 - len(it)) / LOOKS, self._top))
+                self._top = None
+            if level >= self.loudness:
+                self._top = max(level, self._top if self._top is not None else level)
+            self._levels.append(level)
+        return out
+
+
 class Ear:
-    """A Listener on a camera feed. The feed calls it with each piece of sound, or None when it reconnects."""
+    """A Listener on a camera feed. The feed calls it with each piece of sound, or None when it reconnects.
+
+    With a `whoosh`, a run is a hum, a rush, or a hum that ends in one."""
+
+    SETTLE = 5  # seconds after a rush by when its hum is known to be over
 
     def __init__(self, cfg: dict, tell):
         self._cfg, self._tell = {k: cfg.get(k, DEFAULTS.get(k)) for k in ("tone", *DEFAULTS)}, tell
+        self._whoosh = cfg.get("whoosh")
+        self._takes = 2 * self._cfg["at_least"]  # seconds: its last run heard whole, for one whose hum wasn't
+        self._rushed = 0.0  # when the last rush was
         self.heard = 0.0  # when sound last came; a camera with its microphone off sends pure silence
         self._fresh()
 
@@ -146,19 +203,69 @@ class Ear:
 
         self._ear, self._got = Listener(**self._cfg), 0
         self._resample = av.AudioResampler(format="flt", layout="mono", rate=self._ear.rate)
+        self._rush, self._got_rush, self._rushes = None if self._whoosh is None else Rush(self._whoosh), 0, []  # (when, dB) not yet counted
+        self._wide = self._rush and av.AudioResampler(format="flt", layout="mono", rate=self._rush.rate)
+        self._hum = None  # its latest: {start, end, run: (seconds, dB, stands out), told: whether it's been counted}
 
     def __call__(self, now: float, frame) -> None:
         if frame is None:
+            for rush in self._rushes:
+                self._ran(*rush)
             self._fresh()
             self._tell("off", now)
             return
+        if self._rush:
+            for f in self._wide.resample(frame):
+                x = f.to_ndarray().ravel()
+                self._got_rush += len(x)
+                self._rushes += [(now - self._got_rush / self._rush.rate + at, level) for at, level in self._rush.hear(x)]
         for f in self._resample.resample(frame):
             x = f.to_ndarray().ravel()
             self._got += len(x)
             if np.any(x):
                 self.heard = time.time()
             for what, at, *more in self._ear.hear(x):
-                self._tell(what, now - self._got / self._ear.rate + at, *more)
+                self._heard(what, now - self._got / self._ear.rate + at, *more)
+        while self._rushes and now >= self._rushes[0][0] + self.SETTLE:
+            self._ran(*self._rushes.pop(0))
+
+    def _heard(self, what: str, at: float, *more: float) -> None:
+        """What its hum did."""
+        if what == "on" and not (self._hum and abs(at - self._hum["start"]) < 0.5):
+            self._hum = {"start": at, "end": None, "run": None, "told": False}
+        elif what in ("on", "off") and self._hum:
+            self._hum["end"] = at if what == "off" else None
+        if what == "run" and self._rush and abs(at - self._hum["start"]) < 0.5:
+            self._hum["run"] = more
+            if self._hum["told"] or any(self._ends(when) for when, _ in self._rushes):
+                return
+            self._hum["told"] = True
+            more = [*more, None]
+        self._tell(what, at, *more)
+
+    def _ends(self, when: float) -> bool:
+        """Whether a rush then is the end of its latest hum."""
+        return self._hum is not None and self._hum["start"] < when and (self._hum["end"] is None or when < self._hum["end"] + 3)
+
+    def _ran(self, when: float, level: float) -> None:
+        """A rush ended a run, unless one just did: it can splutter."""
+        again, self._rushed = 0 <= when - self._rushed < self._takes, when
+        if again:
+            return
+        hum = self._hum if self._ends(when) else None
+        first = hum and not hum["told"]
+        if hum:
+            hum["told"] = True
+        if hum and hum["run"]:
+            self._takes = hum["run"][0]
+            if first:
+                self._tell("run", hum["start"], *hum["run"], level)
+            return
+        start = hum["start"] if first else when - self._takes
+        if not hum:
+            self._tell("on", start)
+            self._tell("off", when)
+        self._tell("run", start, when - start, None, None, level)
 
 
 def errors(settings: dict, names: dict | None = None) -> list[str]:
@@ -181,6 +288,8 @@ def errors(settings: dict, names: dict | None = None) -> list[str]:
             out.append(f"sounds: {key}: no camera called {cfg.get('camera')}" + (f" (the NVR has {', '.join(sorted(names))})" if names else ""))
         for k, (lo, hi) in LIMITS.items():
             v = cfg.get(k, DEFAULTS.get(k))
+            if k in OPTIONAL and k not in cfg:
+                continue
             if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi:
                 out.append(f"sounds: {key}: {k} is a number from {lo} to {hi}")
     return out
@@ -338,7 +447,7 @@ async def async_run_sensors(hass, config_entry) -> list:
             if (old := await self.async_get_last_sensor_data()) and old.native_value is not None:
                 self._attr_native_value = int(old.native_value)
             if state := await self.async_get_last_state():
-                self._attr_extra_state_attributes = {k: state.attributes[k] for k in ("last_run", "seconds", "loudness", "gap") if k in state.attributes}
+                self._attr_extra_state_attributes = {k: state.attributes[k] for k in ("last_run", "seconds", "loudness", "whoosh", "gap") if k in state.attributes}
             self.async_on_remove(async_dispatcher_connect(self.hass, f"{SIGNAL}_{self._key}", self._got))
 
         @callback
@@ -347,12 +456,14 @@ async def async_run_sensors(hass, config_entry) -> list:
                 self._last = None
             if what != "run":
                 return
-            seconds, loudness, _ = run
+            seconds, loudness, _, *rush = run
             self._attr_native_value += 1
             # no gap over a restart or a spell without sound: a run missed meanwhile would double it
             self._attr_extra_state_attributes = {"last_run": dt_util.utc_from_timestamp(at).isoformat(timespec="seconds"),
-                                                 "seconds": round(seconds, 1), "loudness": round(loudness),
+                                                 "seconds": round(seconds, 1), "loudness": None if loudness is None else round(loudness),
                                                  "gap": round(at - self._last) if self._last else None}
+            if rush:
+                self._attr_extra_state_attributes["whoosh"] = None if rush[0] is None else round(rush[0])
             self._last = at
             self.async_write_ha_state()
 
@@ -360,8 +471,8 @@ async def async_run_sensors(hass, config_entry) -> list:
     return [Runs(key, cfg) for key, cfg in sounds.items()]
 
 
-def runs(cfg: dict, path: str) -> list[tuple[float, float, float, float]]:
-    """(seconds in, seconds long, loudness, stands out) of each whole run in a recording. One within 6s of either end isn't counted."""
+def runs(cfg: dict, path: str) -> list[tuple]:
+    """(seconds in, seconds long, loudness, stands out, whoosh) of each whole run in a recording. One within 6s of either end isn't counted."""
     import av
 
     found = []
@@ -384,5 +495,6 @@ if __name__ == "__main__":
     if problems := errors(listed):
         sys.exit("\n".join(problems))
     for recording in sys.argv[3:]:
-        for start, length, loud, beside in runs(listed["sounds"][sys.argv[2]], recording):
-            print(f"{recording}  {int(start // 60)}:{start % 60:04.1f}  {length:.1f}s  loudness {loud:.0f}  stands out {beside:.0f}")
+        for start, length, loud, beside, *rush in runs(listed["sounds"][sys.argv[2]], recording):
+            print(f"{recording}  {int(start // 60)}:{start % 60:04.1f}  {length:.1f}s  "
+                  + ("hum not heard" if loud is None else f"loudness {loud:.0f}  stands out {beside:.0f}") + "".join("  no whoosh" if r is None else f"  whoosh {r:.0f}" for r in rush))
