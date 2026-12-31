@@ -3,9 +3,9 @@
 Not part of upstream HA: added by camera-card. Read at startup from `sounds:` in /config/camera_alerts.yaml
 (shape in alerts/example.yaml). Each is binary_sensor.<key>, on while it runs, and sensor.<key>_runs, how many
 times it has. The first's `maybe` is when something like it was last heard, too muddied to count: an alert about a
-silent machine should wait for that to be silent too (#88). A machine that ends each run in
-a rush of noise (`whoosh`) is counted by a clear hum, or by its rush after a trace of one: noise can drown out the hum, and a sump
-pump's rush was missing for days (#89). No sound is kept. To work out a sound's numbers: .claude/skills/listen-for-a-sound.
+silent machine should wait for that to be silent too (#88). A machine that ends each run in a rush of noise (`whoosh`)
+is counted by a clear hum, or by its rush after a trace of one: noise can drown out the hum, and a sump pump's shorter
+runs had no rush (#89). No sound is kept. To work out a sound's numbers: .claude/skills/listen-for-a-sound.
 
   python3 sounds.py SETTINGS.yaml KEY RECORDING...   the runs it hears in recordings (needs av, numpy, pyyaml)
 """
