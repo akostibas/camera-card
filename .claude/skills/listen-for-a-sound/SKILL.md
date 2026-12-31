@@ -50,6 +50,12 @@ Each line is a time, a length, how loud the hum was and how far it stood out.
 - **Loudness** usually splits them: other motors hum at the same pitch, but further away. Put `loudness`
   midway between the quietest sure run and the loudest lookalike.
 
+**If runs are missed because something drowns out the hum,** look for a second sign at the end of a run: water leaving a
+pipe is a whoosh, a tall block from 2 to 7 kHz that starts at once and fades over a second. Set `whoosh` a few dB under the
+faintest sure one (a loose entry with `whoosh: -60` prints how loud each is), and check it on hours with people working
+nearby. A clear hum counts by itself, as a pump can stop without a whoosh; a whoosh needs a trace of hum before it, as
+people clatter. With both, `loudness` can be stricter: the whoosh covers the faint runs.
+
 Then tighten the rest from the example's values. Set `at_least` clearly under the shortest sure run.
 Loosen a setting only if it brings back a real run; noise such as heavy rain lowers `stands_out`.
 

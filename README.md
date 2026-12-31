@@ -34,7 +34,8 @@ call, capped by `state_checks.daily_limit` apart from the alerts. `uv run alerts
 `python3 custom_components/reolink/describer/state.py SETTINGS.yaml CAMERA PICTURE` tries it by hand (paid). To choose
 questions and spots that work on your cameras, see [docs/tuning.md](docs/tuning.md).
 
-A camera's microphone can tell when a machine is running (a pump, a fan): one that hums at a steady pitch.
+A camera's microphone can tell when a machine is running (a pump, a fan): one that hums at a steady pitch, and perhaps
+ends in a whoosh.
 `sounds:` in the settings lists what to hear (shape in `alerts/example.yaml`), and each becomes
 `binary_sensor.<name>`, on while it runs, and `sensor.<name>_runs`, how many times it has. It uses the picture
 feed already open, costs nothing, and keeps no sound. The numbers differ by machine and camera: the

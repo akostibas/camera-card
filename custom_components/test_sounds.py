@@ -88,6 +88,72 @@ assert [e[0] for e in stuck] == ["on", "off", "run"] and 269 < stuck[2][2] < 271
 live = sounds.Listener(**CFG)
 assert [e[0] for e in live.hear(hum(24, [(20, 30)]))] == ["on"], "on while it's still running, 4s in"
 
+def rush(x: np.ndarray, at: float, db: float = -20, secs: float = 1.0, fall: float = 20, rate: int = 16000) -> np.ndarray:
+    """x with noise that starts at once, and is `fall` dB down after secs."""
+    a, n = int(at * rate), int(secs * rate)
+    x = x.copy()
+    x[a:a + n] += (rng.normal(0, 1, n) * 10 ** ((db - fall * np.arange(n) / n) / 20)).astype(np.float32)
+    return x
+
+
+def rushes(x: np.ndarray, loudness: float = -40, piece: int = 1024) -> list:
+    r = sounds.Rush(loudness)
+    return [e for i in range(0, len(x), piece) for e in r.hear(x[i:i + piece])]
+
+
+quiet = hum(20, [], rate=16000, noise=-70)
+assert len(got := rushes(rush(quiet, 10))) == 1 and abs(got[0][0] - 10) < 0.2, ("a rush, by when it starts", got)
+assert rushes(quiet) == [] and rushes(rush(quiet, 10, db=-45)) == [], "silence, and one too faint"
+assert rushes(rush(quiet, 10, secs=0.15, fall=0)) == [], "a bang"
+assert rushes(rush(quiet, 5, secs=8, fall=0)) == [], "a hose, or a vacuum"
+grows = rush(quiet, 10)
+grows[160_000:176_000] = grows[160_000:176_000][::-1]
+assert rushes(grows) == [], "a rush that grows is a car, or a door"
+whistle = hum(20, [(10, 11)], rate=16000, tone=3000, db=-10, noise=-70)
+assert rushes(whistle) == [], "one pitch, however loud"
+assert len(rushes(rush(rush(quiet, 9, db=-5, secs=0.1, fall=0), 10))) == 1, "a bang before it doesn't hide it"
+assert len(rushes(rush(hum(20, [], rate=16000, noise=-45), 10))) == 1, "nor does rain"
+
+
+def told(x: np.ndarray, reconnect: float | None = None, **cfg) -> list:
+    """What an Ear says of sound at 16 kHz, timed from its start."""
+    import av
+
+    out, n = [], 1024
+    ear = sounds.Ear(CFG | {"at_least": 2.5, "whoosh": -40} | cfg, lambda what, at, *more: out.append((what, at, *more)))
+    for i in range(0, len(x) - n + 1, n):
+        f = av.AudioFrame.from_ndarray((x[i:i + n] * 32767).clip(-32768, 32767).astype("<i2")[None], format="s16", layout="mono")
+        f.sample_rate = 16000
+        if reconnect and i / 16000 <= reconnect < (i + n) / 16000:
+            ear(i / 16000, None)
+        ear((i + n) / 16000, f)
+    return out
+
+
+def ran(events: list) -> list:
+    return [(round(e[1]), round(e[2])) for e in events if e[0] == "run"]
+
+
+both = rush(hum(60, [(20, 25)], rate=16000), 25)
+got = told(both)
+assert [e[0] for e in got] == ["on", "off", "run"] and ran(got) == [(20, 5)] and got[2][5] > -40, ("hum, then rush: one run", got)
+FAINT = -52  # a hum too faint to count
+got = told(rush(hum(60, [(20, 25)], rate=16000, db=FAINT), 25))
+assert [e[0] for e in got] == ["on", "off", "run"] and ran(got) == [(20, 5)] and got[2][3] is None, ("a rush after a faint hum is a run too", got)
+assert told(hum(60, [(20, 25)], rate=16000, db=FAINT)) == [], "which that hum alone isn't"
+got = told(rush(hum(60, [], rate=16000), 25))
+assert [e[0] for e in got] == ["maybe"] and abs(got[0][1] - 25) < 0.3, ("a rush out of nowhere may only be someone at work", got)
+got = told(rush(rush(hum(90, [(20, 24)], rate=16000) + hum(90, [(60, 64)], rate=16000, db=FAINT, noise=-90), 24), 64))
+assert ran(got) == [(20, 4), (60, 4)], ("it takes as long as the last one heard whole", got)
+got = told(hum(60, [(20, 25)], rate=16000))
+assert [e[0] for e in got] == ["on", "off", "run"] and ran(got) == [(20, 5)] and got[2][5] is None, ("and so is a hum that ends without one", got)
+got = told(rush(rush(hum(90, [(20, 80)], rate=16000), 40), 60))
+assert len(ran(got)) == 2 and [e[0] for e in got].count("on") == 1, ("another machine humming all along doesn't hide them", got)
+assert len(ran(told(rush(rush(hum(60, [(20, 28)], rate=16000, db=FAINT), 25), 27.5)))) == 1, "a rush that splutters is one run"
+got = told(both, reconnect=27)
+assert len(ran(got)) == 1, ("the feed reconnecting doesn't lose one", got)
+assert [e[0] for e in told(both, whoosh=None)] == ["on", "off", "run"] and len(told(both, whoosh=None)[2]) == 5, "without the setting, its hum is all there is"
+
 # a listener that fails is dropped, and the camera's pictures keep coming
 with tempfile.TemporaryDirectory() as d:
     wav, mp4 = str(Path(d, "a.wav")), str(Path(d, "a.mp4"))
@@ -96,20 +162,20 @@ with tempfile.TemporaryDirectory() as d:
         w.writeframes((hum(40, [(20, 24.5)], rate=16000) * 32767).astype("<i2").tobytes())
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=gray:s=320x240:r=10:d=40", "-i", wav, "-c:v", "libx264",
                     "-g", "40", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "32k", "-shortest", mp4], check=True)
-    told, calls = [], []
+    said, calls = [], []
 
     def broken(now, frame):
         calls.append(frame)
         raise ValueError("no")
 
-    ear = sounds.Ear(CFG, lambda what, at, *more: told.append((what, at, *more)))
+    ear = sounds.Ear(CFG, lambda what, at, *more: said.append((what, at, *more)))
     ears = [broken, ear]
     feed = rolling.Feed("test", lambda: mp4, ears).start()
     end = time.time() + 20
-    while time.time() < end and not any(x[0] == "run" for x in told):
+    while time.time() < end and not any(x[0] == "run" for x in said):
         time.sleep(0.05)
     feed.stop()
-    assert [x[0] for x in told[:4]] == ["off", "on", "off", "run"] and abs(told[3][2] - 4.5) < 0.4, told
+    assert [x[0] for x in said[:4]] == ["off", "on", "off", "run"] and abs(said[3][2] - 4.5) < 0.4, said
     assert len(calls) == 1 and ears == [ear], "the broken one was dropped"
     assert feed.covers(time.time()), "pictures held all the while"
     assert time.time() - ear.heard < 20
@@ -210,6 +276,9 @@ async def in_home_assistant() -> None:
         assert n.state == "3" and n.attributes["gap"] is None, ("one may have been missed while there was no sound", n)
         _, n = await say("run", 1_000_360, 4.1, -33.2, 25)
         assert n.attributes["gap"] == 90, n
+        assert "whoosh" not in n.attributes
+        _, n = await say("run", 1_000_450, 5.0, None, None, -31.6)
+        assert n.attributes["loudness"] is None and n.attributes["whoosh"] == -32 and n.attributes["gap"] == 90, n
         await hass.async_stop(force=True)
 
 
@@ -218,5 +287,7 @@ asyncio.run(in_home_assistant())
 names = {"garage": 0, "shed": 3}
 assert sounds.errors({}, names) == [] and sounds.errors({"sounds": {"fan": {"camera": "Shed", "tone": 120}}}, names) == []
 errs = sounds.errors({"sounds": {"My Fan": {"camera": "Attic", "tone": True}}}, names)
+assert sounds.errors({"sounds": {"fan": {"camera": "Shed", "tone": 120, "whoosh": -36}}}, names) == []
+assert sounds.errors({"sounds": {"fan": {"camera": "Shed", "tone": 120, "whoosh": 5}}}, names) == ["sounds: fan: whoosh is a number from -100 to 0"]
 assert len(errs) == 3 and "lower-case" in errs[0] and "no camera called Attic" in errs[1] and "tone is a number" in errs[2], errs
 print("sounds: ok")
