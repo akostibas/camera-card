@@ -83,8 +83,8 @@ sounds:
     stands_out: 18     # dB above the pitches beside it
     sharp_edges: 10    # dB it jumps when it starts and drops when it stops; an engine passing by fades
     at_least: 2.5      # seconds; shorter is ignored, so it also turns on, and off, this much late
-    whoosh: -37        # optional, dB: it also ends in a second's rush of noise at least this loud. Either one counts as a
-                       # run, so one whose hum is drowned out isn't missed; that one shows up some 6 seconds late
+    whoosh: -37        # optional, dB: it also ends in a second's rush of noise at least this loud. After even a trace of
+                       # its hum, that counts as a run too, some 6 seconds late: noise can drown out the hum
 
 # Views: what the cameras can tell people about (camera-card#35). A view looks through one camera, at all
 # of its picture or a box in it; one camera can have several (the doorbell's step, and the street behind

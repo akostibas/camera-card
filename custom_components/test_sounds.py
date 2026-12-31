@@ -137,15 +137,19 @@ def ran(events: list) -> list:
 both = rush(hum(60, [(20, 25)], rate=16000), 25)
 got = told(both)
 assert [e[0] for e in got] == ["on", "off", "run"] and ran(got) == [(20, 5)] and got[2][5] > -40, ("hum, then rush: one run", got)
+FAINT = -52  # a hum too faint to count
+got = told(rush(hum(60, [(20, 25)], rate=16000, db=FAINT), 25))
+assert [e[0] for e in got] == ["on", "off", "run"] and ran(got) == [(20, 5)] and got[2][3] is None, ("a rush after a faint hum is a run too", got)
+assert told(hum(60, [(20, 25)], rate=16000, db=FAINT)) == [], "which that hum alone isn't"
 got = told(rush(hum(60, [], rate=16000), 25))
-assert [e[0] for e in got] == ["on", "off", "run"] and ran(got) == [(20, 5)] and got[2][3] is None, ("a rush whose hum was drowned out is a run too", got)
-got = told(rush(rush(hum(90, [(20, 24)], rate=16000), 24), 64))
+assert [e[0] for e in got] == ["maybe"] and abs(got[0][1] - 25) < 0.3, ("a rush out of nowhere may only be someone at work", got)
+got = told(rush(rush(hum(90, [(20, 24)], rate=16000) + hum(90, [(60, 64)], rate=16000, db=FAINT, noise=-90), 24), 64))
 assert ran(got) == [(20, 4), (60, 4)], ("it takes as long as the last one heard whole", got)
 got = told(hum(60, [(20, 25)], rate=16000))
 assert [e[0] for e in got] == ["on", "off", "run"] and ran(got) == [(20, 5)] and got[2][5] is None, ("and so is a hum that ends without one", got)
 got = told(rush(rush(hum(90, [(20, 80)], rate=16000), 40), 60))
 assert len(ran(got)) == 2 and [e[0] for e in got].count("on") == 1, ("another machine humming all along doesn't hide them", got)
-assert len(ran(told(rush(rush(hum(60, [], rate=16000), 25), 27.5)))) == 1, "a rush that splutters is one run"
+assert len(ran(told(rush(rush(hum(60, [(20, 28)], rate=16000, db=FAINT), 25), 27.5)))) == 1, "a rush that splutters is one run"
 got = told(both, reconnect=27)
 assert len(ran(got)) == 1, ("the feed reconnecting doesn't lose one", got)
 assert [e[0] for e in told(both, whoosh=None)] == ["on", "off", "run"] and len(told(both, whoosh=None)[2]) == 5, "without the setting, its hum is all there is"

@@ -4,8 +4,8 @@ Not part of upstream HA: added by camera-card. Read at startup from `sounds:` in
 (shape in alerts/example.yaml). Each is binary_sensor.<key>, on while it runs, and sensor.<key>_runs, how many
 times it has. The first's `maybe` is when something like it was last heard, too muddied to count: an alert about a
 silent machine should wait for that to be silent too (#88). A machine that ends each run in
-a rush of noise (`whoosh`) is counted by its hum or its rush: noise can drown out the one, and a sump pump's other was short,
-faint or missing in a storm (#89). No sound is kept. To work out a sound's numbers: .claude/skills/listen-for-a-sound.
+a rush of noise (`whoosh`) is counted by a clear hum, or by its rush after a trace of one: noise can drown out the hum, and a sump
+pump's rush was missing for days (#89). No sound is kept. To work out a sound's numbers: .claude/skills/listen-for-a-sound.
 
   python3 sounds.py SETTINGS.yaml KEY RECORDING...   the runs it hears in recordings (needs av, numpy, pyyaml)
 """
@@ -23,6 +23,7 @@ OPTIONAL = {"whoosh"}
 LOOKS = 8  # a second, each over one second of sound: 1 Hz steps in pitch
 NEAR, FAR = 7, 16  # Hz either side of the tone that it has to stand out from
 MAYBE = 4  # dB less than stands_out that still may be it, and is if it starts sharply enough
+TRACE = 7  # dB its pitch stands out before a rush that ended a run: under any machine's `stands_out`, over 3 for shovelling (#89)
 STEADY = 30  # seconds: a hum longer than this is some other machine's, not a muddied run
 DEAF = 30  # seconds without sound before the sensor stops claiming to know
 SIGNAL = "reolink_sound"
@@ -132,6 +133,11 @@ class Listener:
                 return [("maybe", end)]
         return []
 
+    def trace(self, end: float, seconds: float) -> float:
+        """dB its pitch stood out in a run of so many seconds up to then, clear of the noise at either end."""
+        near = [look[0] for back, look in enumerate(reversed(self._looks)) if 0.6 < end - self._at(back) <= seconds - 0.8]
+        return float(np.median(near)) if near else 0.0
+
     def _long(self) -> bool:
         return self._at(0) - self._on["start"] > 10
 
@@ -186,7 +192,7 @@ class Rush:
 class Ear:
     """A Listener on a camera feed. The feed calls it with each piece of sound, or None when it reconnects.
 
-    With a `whoosh`, a run is a hum, a rush, or a hum that ends in one."""
+    With a `whoosh`, a run is a hum, or a rush after at least a trace of one. A rush without is a "maybe": people clatter."""
 
     SETTLE = 5  # seconds after a rush by when its hum is known to be over
 
@@ -203,7 +209,7 @@ class Ear:
 
         self._ear, self._got = Listener(**self._cfg), 0
         self._resample = av.AudioResampler(format="flt", layout="mono", rate=self._ear.rate)
-        self._rush, self._got_rush, self._rushes = None if self._whoosh is None else Rush(self._whoosh), 0, []  # (when, dB) not yet counted
+        self._rush, self._got_rush, self._rushes = None if self._whoosh is None else Rush(self._whoosh), 0, []  # (when, dB, trace of hum) not yet counted
         self._wide = self._rush and av.AudioResampler(format="flt", layout="mono", rate=self._rush.rate)
         self._hum = None  # its latest: {start, end, run: (seconds, dB, stands out), told: whether it's been counted}
 
@@ -218,7 +224,7 @@ class Ear:
             for f in self._wide.resample(frame):
                 x = f.to_ndarray().ravel()
                 self._got_rush += len(x)
-                self._rushes += [(now - self._got_rush / self._rush.rate + at, level) for at, level in self._rush.hear(x)]
+                self._rushes += [(now - self._got_rush / self._rush.rate + at, level, self._ear.trace(at, self._takes)) for at, level in self._rush.hear(x)]
         for f in self._resample.resample(frame):
             x = f.to_ndarray().ravel()
             self._got += len(x)
@@ -237,7 +243,7 @@ class Ear:
             self._hum["end"] = at if what == "off" else None
         if what == "run" and self._rush and abs(at - self._hum["start"]) < 0.5:
             self._hum["run"] = more
-            if self._hum["told"] or any(self._ends(when) for when, _ in self._rushes):
+            if self._hum["told"] or any(self._ends(when) for when, *_ in self._rushes):
                 return
             self._hum["told"] = True
             more = [*more, None]
@@ -247,12 +253,15 @@ class Ear:
         """Whether a rush then is the end of its latest hum."""
         return self._hum is not None and self._hum["start"] < when and (self._hum["end"] is None or when < self._hum["end"] + 3)
 
-    def _ran(self, when: float, level: float) -> None:
+    def _ran(self, when: float, level: float, trace: float) -> None:
         """A rush ended a run, unless one just did: it can splutter."""
+        hum = self._hum if self._ends(when) else None
+        if not hum and trace < TRACE:
+            self._tell("maybe", when)
+            return
         again, self._rushed = 0 <= when - self._rushed < self._takes, when
         if again:
             return
-        hum = self._hum if self._ends(when) else None
         first = hum and not hum["told"]
         if hum:
             hum["told"] = True
